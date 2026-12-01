@@ -1,0 +1,629 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Rudy's 2.5D Cozy Cabin</title>
+  <link rel="stylesheet" href="../css/fonts.css?v=20261130-10" />
+  <style>
+    :root {
+      --bg-deep: #0b1119;
+      --glass-bg: rgba(16, 20, 32, 0.86);
+      --glass-border: rgba(255, 255, 255, 0.14);
+      --glass-pill: rgba(255, 255, 255, 0.08);
+      --text-main: #f3f1ec;
+      --text-muted: rgba(243, 241, 236, 0.64);
+      --accent-blue: #0a84ff;
+      --accent-gold: #e4d4a7;
+      --accent-cyan: #38bdf8;
+      --aura-rgb: 10, 132, 255;
+    }
+    html.theme-light {
+      --bg-deep: #d6e0ec;
+      --glass-bg: rgba(255, 255, 255, 0.9);
+      --glass-border: rgba(15, 23, 42, 0.12);
+      --glass-pill: rgba(15, 23, 42, 0.06);
+      --text-main: #181a20;
+      --text-muted: rgba(24, 26, 32, 0.62);
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body {
+      margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+      background: var(--bg-deep);
+      color: var(--text-main);
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      user-select: none;
+    }
+    .font-serif-editorial { font-family: 'Newsreader', Georgia, serif; }
+    .font-mono-code { font-family: 'JetBrains Mono', ui-monospace, monospace; }
+
+    #cabin-aura-layer {
+      position: fixed; inset: 0; pointer-events: none; z-index: 0;
+      background: radial-gradient(circle at 50% 45%, rgba(var(--aura-rgb), 0.18), transparent 64%);
+      opacity: 0; transition: opacity 0.8s ease;
+    }
+    body.is-playing #cabin-aura-layer { opacity: 1; }
+
+    #floor-fade {
+      position: fixed; inset: 0; z-index: 45;
+      background: #050810; opacity: 0; pointer-events: none;
+      transition: opacity 0.34s ease;
+    }
+    #floor-fade.is-dark { opacity: 1; pointer-events: auto; }
+
+    #cabin-viewport {
+      position: fixed; inset: 0; z-index: 1;
+      display: flex; align-items: center; justify-content: center;
+      overflow: hidden;
+      background: radial-gradient(circle at 50% 48%, #15212e 0%, #0b1119 78%);
+    }
+    html.theme-light #cabin-viewport {
+      background: radial-gradient(circle at 50% 48%, #e4ecf5 0%, #ccd7e6 78%);
+    }
+    #cabin-stage { position: relative; will-change: transform; }
+    @keyframes stageRumble {
+      0%, 100% { filter: none; }
+      15% { margin-left: -4px; margin-top: 2px; }
+      35% { margin-left: 4px; margin-top: -2px; }
+      55% { margin-left: -3px; margin-top: 1px; }
+      75% { margin-left: 3px; margin-top: -1px; }
+    }
+    #cabin-stage.is-rumbling { animation: stageRumble 0.42s ease; }
+
+    .room-layer {
+      position: absolute; inset: 0; width: 100%; height: 100%;
+      pointer-events: none; user-select: none; -webkit-user-drag: none;
+      will-change: transform, opacity;
+      border-radius: 16px;
+    }
+    #layer-room-base     { z-index: 1; opacity: 1; transition: opacity 0.25s ease; }
+    #layer-room-trapdoor { z-index: 1; opacity: 0; transition: opacity 0.36s ease; }
+    #layer-b1-base       { z-index: 1; opacity: 0; transition: opacity 0.25s ease; }
+    html.theme-light #layer-room-base,
+    html.theme-light #layer-room-trapdoor { filter: brightness(1.08) saturate(0.96); }
+
+    #cabin-lighting-tint {
+      position: absolute; inset: 0; z-index: 5; border-radius: 16px;
+      pointer-events: none; opacity: 0; transition: opacity 0.45s ease, background 0.45s ease;
+    }
+    #cabin-stage.lighting-amber #cabin-lighting-tint {
+      opacity: 1;
+      background: radial-gradient(circle at 38% 45%, rgba(251, 191, 36, 0.22), rgba(245, 158, 11, 0.09) 62%, transparent 86%);
+      mix-blend-mode: screen;
+    }
+    #cabin-stage.lighting-aurora #cabin-lighting-tint {
+      opacity: 1;
+      background: linear-gradient(135deg, rgba(168, 85, 247, 0.2), rgba(56, 189, 248, 0.16) 55%, rgba(16, 185, 129, 0.12));
+      mix-blend-mode: screen;
+    }
+
+    #cabin-canvas {
+      position: absolute; inset: 0; width: 100%; height: 100%;
+      z-index: 2; display: block; cursor: default; touch-action: none;
+    }
+    #layer-room-chair { z-index: 3; opacity: 0; transition: opacity 0.16s ease; }
+    #layer-room-bed   { z-index: 3; opacity: 0; transition: opacity 0.22s ease; }
+    #layer-b1-chair   { z-index: 3; opacity: 0; transition: opacity 0.16s ease; }
+    #layer-room-glass { z-index: 4; opacity: 1; transition: opacity 0.25s ease; }
+    #layer-b1-glass   { z-index: 4; opacity: 0; transition: opacity 0.25s ease; }
+
+    #cabin-butterfly {
+      position: absolute; left: 0; top: 0; z-index: 6;
+      width: 28px; height: 28px; pointer-events: none;
+      will-change: transform;
+      filter: drop-shadow(0 0 8px rgba(245, 224, 155, 0.72));
+      transition: opacity 0.3s ease;
+    }
+    @keyframes wingFlapL { 0%,100% { transform: scaleX(1); } 50% { transform: scaleX(0.32); } }
+    @keyframes wingFlapR { 0%,100% { transform: scaleX(1); } 50% { transform: scaleX(0.32); } }
+    #cabin-butterfly .wing-l { transform-origin: 32px 32px; animation: wingFlapL 0.42s ease-in-out infinite; }
+    #cabin-butterfly .wing-r { transform-origin: 32px 32px; animation: wingFlapR 0.42s ease-in-out infinite; }
+
+    #glass-sticky-host { position: absolute; inset: 0; z-index: 7; pointer-events: none; }
+    .wall-sticky {
+      position: absolute; pointer-events: auto; cursor: pointer;
+      width: 32px; height: 32px; padding: 4px;
+      border-radius: 6px;
+      border: 1px solid rgba(255, 255, 255, 0.45);
+      box-shadow: 0 5px 14px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255,255,255,0.45);
+      backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px);
+      display: flex; flex-direction: column; justify-content: center; gap: 3px;
+      transition: transform 0.18s ease, box-shadow 0.18s ease;
+    }
+    .wall-sticky:hover {
+      transform: translate(-50%, -50%) scale(1.22) rotate(0deg) !important;
+      box-shadow: 0 10px 22px rgba(228, 212, 167, 0.35);
+      z-index: 12;
+    }
+    .wall-sticky-line { height: 2px; border-radius: 2px; background: rgba(18, 22, 34, 0.48); }
+
+    #stage-labels-host { position: absolute; inset: 0; z-index: 10; pointer-events: none; }
+    .spot-label-pill {
+      position: absolute; transform: translate(-50%, -100%);
+      padding: 5px 12px; border-radius: 999px; white-space: nowrap;
+      background: rgba(13, 17, 28, 0.9);
+      border: 1px solid rgba(228, 212, 167, 0.72);
+      color: #f3f1ec; font-size: 11px;
+      box-shadow: 0 8px 20px rgba(0, 0, 0, 0.42);
+      pointer-events: auto; cursor: pointer;
+      display: inline-flex; align-items: center; gap: 7px;
+      transition: transform 0.15s ease, border-color 0.15s ease;
+    }
+    .spot-label-pill:hover { transform: translate(-50%, -106%); border-color: #f5e6b8; }
+    .spot-label-cta {
+      padding: 2px 7px; border-radius: 999px;
+      background: rgba(228, 212, 167, 0.2);
+      color: var(--accent-gold); font-size: 10px;
+    }
+
+    /* Top & Bottom HUD */
+    .hud-top-right {
+      position: fixed; top: 14px; right: 14px; left: 96px; z-index: 30;
+      display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end;
+      pointer-events: none;
+    }
+    .hud-top-right > * { pointer-events: auto; }
+    .glass-pill {
+      display: inline-flex; align-items: center; gap: 7px;
+      padding: 6px 12px; border-radius: 999px;
+      background: var(--glass-bg); border: 1px solid var(--glass-border);
+      backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+      color: var(--text-main); font-size: 12px; cursor: pointer;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+      transition: transform 0.16s ease, border-color 0.16s ease;
+    }
+    .glass-pill:hover { transform: translateY(-1px); border-color: rgba(228, 212, 167, 0.5); }
+    .glass-pill.is-active { border-color: rgba(228, 212, 167, 0.7); color: var(--accent-gold); }
+    .glass-pill.is-b1-badge {
+      border-color: rgba(56, 189, 248, 0.55);
+      color: #7dd3fc;
+      background: rgba(8, 18, 32, 0.88);
+    }
+    .glass-pill.is-dm-cta {
+      background: linear-gradient(135deg, rgba(10, 132, 255, 0.92), rgba(56, 189, 248, 0.85));
+      border-color: rgba(186, 230, 253, 0.65);
+      color: #ffffff;
+      font-weight: 600;
+      box-shadow: 0 8px 24px rgba(10, 132, 255, 0.42);
+    }
+
+    .hud-bottom {
+      position: fixed; left: 16px; right: 16px; bottom: 14px; z-index: 25;
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      pointer-events: none;
+    }
+    .hud-bottom > * { pointer-events: auto; }
+    .hint-pill {
+      padding: 6px 12px; border-radius: 999px;
+      background: var(--glass-bg); border: 1px solid var(--glass-border);
+      backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+      font-size: 11px; color: var(--text-muted);
+    }
+
+    #welcome-toast {
+      position: fixed; top: 62px; left: 50%; transform: translateX(-50%) translateY(-10px);
+      z-index: 60; padding: 7px 16px; border-radius: 999px;
+      background: var(--glass-bg); border: 1px solid rgba(228, 212, 167, 0.45);
+      backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px);
+      font-size: 12px; color: var(--accent-gold); opacity: 0; pointer-events: none;
+      transition: opacity 0.26s ease, transform 0.26s ease;
+    }
+    #welcome-toast.is-show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+    /* Modals */
+    .modal-backdrop {
+      position: fixed; inset: 0; z-index: 50;
+      background: rgba(6, 9, 16, 0.68);
+      backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+      display: none; align-items: center; justify-content: center; padding: 16px;
+    }
+    .modal-backdrop.is-open { display: flex; }
+    .modal-card {
+      width: 100%; max-width: 680px; max-height: 87vh;
+      display: flex; flex-direction: column;
+      border-radius: 22px; overflow: hidden;
+      background: var(--glass-bg); border: 1px solid var(--glass-border);
+      backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px);
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+      animation: cardPop 0.2s ease;
+    }
+    @keyframes cardPop {
+      from { opacity: 0; transform: scale(0.96) translateY(8px); }
+      to { opacity: 1; transform: scale(1) translateY(0); }
+    }
+    .modal-header {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      padding: 15px 18px; border-bottom: 1px solid var(--glass-border);
+    }
+    .modal-body {
+      padding: 16px 18px; overflow-y: auto; flex: 1;
+      display: flex; flex-direction: column; gap: 12px;
+      user-select: text;
+    }
+    .btn-primary {
+      padding: 8px 15px; border-radius: 12px; border: 0;
+      background: var(--accent-blue); color: #fff; font-size: 12px; font-weight: 600;
+      cursor: pointer; transition: opacity 0.15s ease;
+    }
+    .btn-primary:hover { opacity: 0.9; }
+    .btn-primary:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-ghost {
+      padding: 5px 11px; border-radius: 999px;
+      background: var(--glass-pill); border: 1px solid var(--glass-border);
+      color: var(--text-main); font-size: 11px; cursor: pointer;
+    }
+    .btn-ghost:hover { border-color: rgba(228, 212, 167, 0.5); }
+    .btn-ghost.is-danger:hover { border-color: rgba(251, 113, 133, 0.6); color: #fb7185; }
+    .input-box {
+      width: 100%; padding: 8px 11px; border-radius: 11px;
+      background: rgba(0, 0, 0, 0.28); border: 1px solid var(--glass-border);
+      color: var(--text-main); font-size: 13px; outline: none;
+    }
+    html.theme-light .input-box { background: rgba(255, 255, 255, 0.8); }
+    .input-box:focus { border-color: var(--accent-blue); }
+    .item-card {
+      padding: 12px 14px; border-radius: 14px;
+      background: rgba(255, 255, 255, 0.04); border: 1px solid var(--glass-border);
+      transition: border-color 0.15s ease;
+    }
+    .item-card:hover { border-color: rgba(10, 132, 255, 0.45); }
+    .chip-btn {
+      padding: 6px 11px; border-radius: 10px; font-size: 12px; cursor: pointer;
+      background: var(--glass-pill); border: 1px solid var(--glass-border); color: var(--text-main);
+    }
+    .chip-btn.is-active { background: rgba(10, 132, 255, 0.24); border-color: var(--accent-blue); color: #fff; }
+    html.theme-light .chip-btn.is-active { color: #0a84ff; }
+    .sticky-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 10px; }
+    .sticky-note {
+      padding: 11px 12px; border-radius: 14px; border: 1px solid rgba(255, 255, 255, 0.16);
+      font-size: 12px; line-height: 1.5; display: flex; flex-direction: column; gap: 6px;
+    }
+    .sticky-note.is-pending { border-style: dashed; border-color: rgba(251, 191, 36, 0.7); }
+
+    /* Zero-Hint Secret Keypad Lock */
+    .keypad-card {
+      width: 100%; max-width: 332px;
+      border-radius: 20px; overflow: hidden;
+      background: rgba(10, 15, 26, 0.95);
+      border: 1px solid rgba(148, 163, 184, 0.22);
+      box-shadow: 0 28px 64px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+      padding: 18px;
+      display: flex; flex-direction: column; gap: 13px;
+    }
+    @keyframes keypadShake {
+      0%, 100% { transform: translateX(0); }
+      20% { transform: translateX(-9px); }
+      40% { transform: translateX(9px); }
+      60% { transform: translateX(-6px); }
+      80% { transform: translateX(6px); }
+    }
+    .keypad-card.is-shaking { animation: keypadShake 0.34s ease; }
+    .keypad-led {
+      width: 10px; height: 10px; border-radius: 999px;
+      background: rgba(148, 163, 184, 0.45);
+      box-shadow: 0 0 6px rgba(148, 163, 184, 0.35);
+      transition: background 0.15s ease, box-shadow 0.15s ease;
+    }
+    .keypad-led.is-err { background: #ef4444; box-shadow: 0 0 14px rgba(239, 68, 68, 0.95); }
+    .keypad-led.is-ok  { background: #22c55e; box-shadow: 0 0 14px rgba(34, 197, 94, 0.95); }
+    .keypad-input {
+      width: 100%; padding: 12px 14px; border-radius: 12px;
+      background: rgba(2, 6, 14, 0.85);
+      border: 1px solid rgba(148, 163, 184, 0.24);
+      color: #f8fafc; font-size: 16px; letter-spacing: 0.22em; text-align: center;
+      outline: none;
+    }
+    .keypad-input:focus { border-color: rgba(56, 189, 248, 0.65); }
+    .keypad-unlock-msg {
+      display: none; padding: 9px 12px; border-radius: 12px; text-align: center;
+      background: rgba(34, 197, 94, 0.14); border: 1px solid rgba(34, 197, 94, 0.48);
+      color: #86efac; font-size: 12px; line-height: 1.5;
+    }
+    .keypad-unlock-msg.is-show { display: block; animation: cardPop 0.2s ease; }
+
+    /* B1 CRT CCTV Monitor, Admin IP Funnel & Key Manager */
+    .crt-frame {
+      position: relative; border-radius: 14px; overflow: hidden;
+      border: 1px solid rgba(56, 189, 248, 0.35);
+      background: #040914;
+      aspect-ratio: 16 / 9;
+    }
+    .crt-frame img {
+      width: 100%; height: 100%; object-fit: cover; display: block;
+      filter: contrast(1.08) saturate(0.75) hue-rotate(-8deg);
+      opacity: 0.88;
+    }
+    .crt-scanlines {
+      position: absolute; inset: 0; pointer-events: none;
+      background: repeating-linear-gradient(
+        0deg, rgba(0, 0, 0, 0.22) 0px, rgba(0, 0, 0, 0.22) 1px, transparent 1px, transparent 3px
+      );
+    }
+    .crt-hud {
+      position: absolute; top: 8px; left: 10px; right: 10px;
+      display: flex; justify-content: space-between; align-items: center;
+      font-size: 10px; color: #7dd3fc; text-shadow: 0 1px 4px rgba(0, 0, 0, 0.9);
+      pointer-events: none;
+    }
+    @keyframes recBlink { 0%, 100% { opacity: 1; } 50% { opacity: 0.2; } }
+    .rec-dot {
+      display: inline-block; width: 7px; height: 7px; border-radius: 999px;
+      background: #ef4444; margin-right: 5px;
+      animation: recBlink 1.2s ease-in-out infinite;
+    }
+    .b1-section-box {
+      padding: 12px 14px; border-radius: 16px;
+      background: rgba(255, 255, 255, 0.03);
+      border: 1px solid var(--glass-border);
+      display: flex; flex-direction: column; gap: 10px;
+    }
+    .b1-funnel-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+    .b1-funnel-card {
+      padding: 10px 9px; border-radius: 13px;
+      background: rgba(56, 189, 248, 0.07);
+      border: 1px solid rgba(56, 189, 248, 0.22);
+      display: flex; flex-direction: column; gap: 2px;
+    }
+    .b1-funnel-val { font-size: 20px; font-weight: 600; color: #e0f2fe; line-height: 1.15; }
+    html.theme-light .b1-funnel-val { color: #0369a1; }
+    .b1-funnel-sub { font-size: 10px; color: var(--text-muted); }
+
+    .b1-ip-row {
+      padding: 11px 12px; border-radius: 14px;
+      background: rgba(8, 13, 24, 0.55);
+      border: 1px solid rgba(148, 163, 184, 0.18);
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    html.theme-light .b1-ip-row { background: rgba(255, 255, 255, 0.66); }
+    .b1-id-tag {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 2px 8px; border-radius: 999px; font-size: 10px; font-weight: 600;
+    }
+    .b1-id-friend { background: rgba(168, 85, 247, 0.22); border: 1px solid rgba(192, 132, 252, 0.55); color: #e9d5ff; }
+    .b1-id-master { background: rgba(234, 179, 8, 0.2); border: 1px solid rgba(250, 204, 21, 0.55); color: #fef08a; }
+    .b1-id-temp   { background: rgba(56, 189, 248, 0.16); border: 1px solid rgba(56, 189, 248, 0.45); color: #bae6fd; }
+    .b1-id-fail   { background: rgba(239, 68, 68, 0.2); border: 1px solid rgba(248, 113, 113, 0.55); color: #fecaca; }
+
+    .b1-step-badge {
+      display: inline-flex; align-items: center; gap: 4px;
+      padding: 3px 8px; border-radius: 999px; font-size: 10px;
+      border: 1px solid rgba(148, 163, 184, 0.2);
+      color: var(--text-muted); opacity: 0.42;
+    }
+    .b1-step-badge.is-hit {
+      opacity: 1; color: #bae6fd;
+      background: rgba(14, 165, 233, 0.16);
+      border-color: rgba(56, 189, 248, 0.45);
+    }
+    .b1-step-badge.is-hit-gold {
+      opacity: 1; color: #fef08a;
+      background: rgba(234, 179, 8, 0.16);
+      border-color: rgba(250, 204, 21, 0.45);
+    }
+
+    .b1-seg-bar {
+      display: inline-flex; gap: 4px; padding: 4px; border-radius: 999px;
+      background: rgba(0, 0, 0, 0.28); border: 1px solid var(--glass-border);
+      align-self: flex-start; flex-wrap: wrap;
+    }
+    .b1-seg-btn {
+      padding: 5px 13px; border-radius: 999px; border: 0; cursor: pointer;
+      background: transparent; color: var(--text-muted); font-size: 12px;
+      transition: background 0.16s ease, color 0.16s ease;
+    }
+    .b1-seg-btn.is-active { background: var(--accent-blue); color: #fff; font-weight: 600; }
+
+    /* B1 Comment Thread inside Archive Cards */
+    .b1-comments-wrap {
+      margin-top: 6px; padding-top: 8px;
+      border-top: 1px dashed rgba(255, 255, 255, 0.12);
+      display: flex; flex-direction: column; gap: 6px;
+    }
+    .b1-comment-row {
+      padding: 6px 9px; border-radius: 10px;
+      background: rgba(0, 0, 0, 0.22);
+      font-size: 12px; line-height: 1.5;
+      display: flex; justify-content: space-between; align-items: flex-start; gap: 8px;
+    }
+    html.theme-light .b1-comment-row { background: rgba(15, 23, 42, 0.05); }
+
+    .b1-lockdown-banner {
+      padding: 10px 12px; border-radius: 13px;
+      display: flex; justify-content: space-between; align-items: center; gap: 10px;
+      background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(248, 113, 113, 0.45);
+    }
+    .b1-lockdown-banner.is-open-mode {
+      background: rgba(34, 197, 94, 0.08); border-color: rgba(74, 222, 128, 0.32);
+    }
+
+    @media (max-width: 640px) {
+      .hint-desktop-only { display: none; }
+      .wall-sticky { width: 22px; height: 22px; padding: 3px; }
+      .b1-funnel-grid { grid-template-columns: repeat(2, 1fr); }
+    }
+  </style>
+</head>
+<body>
+  <div id="cabin-aura-layer"></div>
+  <div id="floor-fade"></div>
+
+  <div id="cabin-viewport">
+    <div id="cabin-stage">
+      <img id="layer-room-base" class="room-layer" src="./assets/room-base.jpg?v=20261202-2" alt="" />
+      <img id="layer-room-trapdoor" class="room-layer" src="./assets/room-trapdoor.jpg?v=20261202-2" alt="" />
+      <img id="layer-b1-base" class="room-layer" data-src="./assets/b1-base.jpg?v=20261202-2" alt="" />
+
+      <canvas id="cabin-canvas"></canvas>
+
+      <img id="layer-room-chair" class="room-layer" src="./assets/room-fg-chair.png?v=20261202-2" alt="" />
+      <img id="layer-room-bed" class="room-layer" src="./assets/room-fg-bed.png?v=20261202-2" alt="" />
+      <img id="layer-b1-chair" class="room-layer" data-src="./assets/b1-fg-chair.png?v=20261202-2" alt="" />
+      <img id="layer-room-glass" class="room-layer" src="./assets/room-fg-glass.png?v=20261202-2" alt="" />
+      <img id="layer-b1-glass" class="room-layer" data-src="./assets/b1-fg-glass.png?v=20261202-2" alt="" />
+      <div id="cabin-lighting-tint"></div>
+
+      <div id="cabin-butterfly" aria-hidden="true">
+        <svg viewBox="0 0 64 64" width="28" height="28" fill="none">
+          <defs>
+            <radialGradient id="bflyWing" cx="50%" cy="40%" r="65%">
+              <stop offset="0%" stop-color="#fff6d6" stop-opacity="0.96"/>
+              <stop offset="55%" stop-color="#f0d28a" stop-opacity="0.88"/>
+              <stop offset="100%" stop-color="#c99a45" stop-opacity="0.45"/>
+            </radialGradient>
+          </defs>
+          <g class="wing-l">
+            <path d="M31 31 C22 14, 6 14, 8 28 C10 36, 22 36, 31 33 Z" fill="url(#bflyWing)" stroke="#fff4cc" stroke-width="0.9"/>
+            <path d="M31 34 C23 36, 13 44, 18 50 C23 54, 30 46, 31 36 Z" fill="url(#bflyWing)" stroke="#fff4cc" stroke-width="0.8"/>
+          </g>
+          <g class="wing-r">
+            <path d="M33 31 C42 14, 58 14, 56 28 C54 36, 42 36, 33 33 Z" fill="url(#bflyWing)" stroke="#fff4cc" stroke-width="0.9"/>
+            <path d="M33 34 C41 36, 51 44, 46 50 C41 54, 34 46, 33 36 Z" fill="url(#bflyWing)" stroke="#fff4cc" stroke-width="0.8"/>
+          </g>
+          <ellipse cx="32" cy="34" rx="1.6" ry="7" fill="#fff7dc"/>
+        </svg>
+      </div>
+      <div id="glass-sticky-host"></div>
+      <div id="stage-labels-host"></div>
+    </div>
+  </div>
+
+  <!-- Top-Right HUD -->
+  <div class="hud-top-right">
+    <button id="btn-b1-dm-hud" type="button" class="glass-pill is-dm-cta" onclick="CabinUI.openB1DmModal()" style="display:none;">
+      <span>💬</span>
+      <span class="font-mono-code">Message Rudy</span>
+    </button>
+    <button id="hud-floor-badge" type="button" class="glass-pill is-b1-badge" onclick="CabinEngine.returnUpstairs()" style="display:none;" title="Return to 1F Loft">
+      <span>⬇</span>
+      <span class="font-mono-code">SECTOR B1 · ↑ 1F</span>
+    </button>
+    <button id="btn-ambient-toggle" type="button" class="glass-pill" onclick="CabinUI.cycleAmbient()">
+      <span id="ambient-icon">🌧</span>
+      <span id="ambient-label" class="font-mono-code">Ambient</span>
+    </button>
+    <button id="btn-guestbook-hud" type="button" class="glass-pill" onclick="CabinUI.openGuestbookModal()">
+      <span>📝</span>
+      <span class="font-mono-code">Guestbook</span>
+    </button>
+    <button id="btn-avatar-hud" type="button" class="glass-pill" onclick="CabinUI.openVisitorModal()">
+      <img id="hud-avatar-thumb" src="./assets/mia/idle.png?v=20261202-2" alt="" style="width:18px;height:18px;object-fit:contain;" />
+      <span id="hud-avatar-name" class="font-mono-code">Visitor</span>
+    </button>
+  </div>
+
+  <div id="welcome-toast"></div>
+
+  <!-- Bottom HUD -->
+  <div class="hud-bottom">
+    <div id="hud-hint-text" class="hint-pill font-mono-code">
+      <span class="hint-desktop-only">Click floor or WASD to stroll · </span>Click desk, photos, vinyl, window or bed
+    </div>
+    <div style="display:flex;align-items:center;gap:8px;">
+      <button id="b1-now-playing" type="button" class="glass-pill is-b1-badge" onclick="CabinUI.toggleB1Playback()" style="display:none;">
+        <span id="b1-np-icon">❚❚</span>
+        <span id="b1-np-title" class="font-serif-editorial" style="max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">B1 Track</span>
+        <span class="font-mono-code" style="font-size:10px;color:#7dd3fc;">B1 PRIVATE</span>
+      </button>
+      <button id="hud-now-playing" type="button" class="glass-pill" onclick="CabinUI.openVinylModal()" style="display:none;">
+        <span>♪</span>
+        <span id="hud-track-name" class="font-serif-editorial" style="max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">Vinyl</span>
+        <span class="font-mono-code" style="font-size:10px;color:var(--accent-gold);">PLAYING</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- Visitor Pass Modal -->
+  <div id="avatar-modal" class="modal-backdrop">
+    <div class="modal-card" style="max-width:400px;">
+      <div class="modal-header">
+        <div>
+          <div class="font-mono-code" style="font-size:10px;letter-spacing:0.18em;color:var(--accent-gold);">VISITOR PASS</div>
+          <h2 class="font-serif-editorial" style="margin:2px 0 0;font-size:22px;font-weight:400;">Enter Rudy's Cabin</h2>
+        </div>
+        <button id="btn-close-avatar-x" type="button" class="btn-ghost" onclick="CabinUI.closeVisitorModal()" style="display:none;">✕</button>
+      </div>
+      <div class="modal-body">
+        <div style="display:flex;align-items:center;gap:14px;">
+          <div style="width:82px;height:90px;border-radius:16px;background:rgba(255,255,255,0.05);border:1px solid rgba(228,212,167,0.4);display:flex;align-items:center;justify-content:center;flex-shrink:0;">
+            <img src="./assets/mia/idle.png?v=20261202-2" alt="Mia" style="width:66px;height:76px;object-fit:contain;filter:drop-shadow(0 6px 10px rgba(0,0,0,0.45));" />
+          </div>
+          <div style="flex:1;display:flex;flex-direction:column;gap:8px;">
+            <label class="font-mono-code" style="font-size:10px;color:var(--text-muted);">YOUR NICKNAME</label>
+            <input id="av-name-input" type="text" maxlength="20" class="input-box" placeholder="How should we call you?" />
+            <div class="font-mono-code" style="font-size:10px;color:var(--accent-gold);">Mia · Full Animated Edition</div>
+          </div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;padding-top:4px;">
+          <button type="button" class="btn-primary" onclick="CabinUI.confirmVisitor()">Enter Cabin →</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Zero-Hint Secret Keypad Modal -->
+  <div id="keypad-modal" class="modal-backdrop" onclick="if (event.target === this) CabinUI.closeKeypadModal()">
+    <div id="keypad-card" class="keypad-card">
+      <div style="display:flex;align-items:center;justify-content:space-between;">
+        <div style="display:flex;align-items:center;gap:9px;">
+          <span id="keypad-led" class="keypad-led"></span>
+          <span class="font-mono-code" style="font-size:11px;letter-spacing:0.18em;color:rgba(226,232,240,0.82);">B1 ACCESS LOCK</span>
+        </div>
+        <button type="button" class="btn-ghost" onclick="CabinUI.closeKeypadModal()">✕</button>
+      </div>
+      <div id="keypad-unlock-msg" class="keypad-unlock-msg">
+        <div id="keypad-unlock-cn" style="font-weight:600;">哎呦?! 不错喔</div>
+        <div id="keypad-unlock-en" class="font-mono-code" style="font-size:11px;margin-top:2px;">oops! You got me  XD</div>
+      </div>
+      <form onsubmit="CabinUI.submitKeypad(event)" style="display:flex;flex-direction:column;gap:12px;">
+        <input id="keypad-input" type="password" autocomplete="off" spellcheck="false" maxlength="32" class="keypad-input font-mono-code" aria-label="Access Code" />
+        <button id="keypad-submit-btn" type="submit" class="btn-primary font-mono-code" style="letter-spacing:0.12em;">UNLOCK</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- B1 Direct Telegram Message Modal (Friend & Master Only) -->
+  <div id="b1-dm-modal" class="modal-backdrop" onclick="if (event.target === this) CabinUI.closeB1DmModal()">
+    <div class="modal-card" style="max-width:460px;">
+      <div class="modal-header">
+        <div>
+          <div class="font-mono-code" style="font-size:10px;letter-spacing:0.16em;color:#7dd3fc;">B1 PRIVATE CHANNEL · DIRECT TO RUDY</div>
+          <h3 class="font-serif-editorial" style="margin:2px 0 0;font-size:21px;font-weight:400;">Message Rudy</h3>
+        </div>
+        <button type="button" class="btn-ghost" onclick="CabinUI.closeB1DmModal()">✕</button>
+      </div>
+      <form onsubmit="CabinUI.submitB1Dm(event)" class="modal-body">
+        <div id="b1-dm-sender-badge" class="font-mono-code" style="font-size:11px;color:var(--accent-gold);"></div>
+        <textarea id="b1-dm-text" rows="4" maxlength="1000" class="input-box" placeholder="Say anything directly to Rudy's Telegram..."></textarea>
+        <div style="display:flex;flex-direction:column;gap:6px;">
+          <label class="font-mono-code" style="font-size:10px;color:var(--text-muted);">ATTACH PHOTO / VIDEO / AUDIO (OPTIONAL · MAX 20MB)</label>
+          <input id="b1-dm-file" type="file" accept="image/*,video/*,audio/*" class="input-box" style="font-size:11px;" />
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding-top:4px;">
+          <span id="b1-dm-status" class="font-mono-code" style="font-size:10px;color:var(--text-muted);">Sent directly · Not stored on server</span>
+          <button id="b1-dm-send-btn" type="submit" class="btn-primary">Send to Rudy ↗</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Generic Content Modal -->
+  <div id="content-modal" class="modal-backdrop" onclick="if (event.target === this) CabinUI.closeContentModal()">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div style="min-width:0;">
+          <div id="cm-kicker" class="font-mono-code" style="font-size:10px;letter-spacing:0.18em;color:var(--accent-gold);">CABIN CORNER</div>
+          <h3 id="cm-title" class="font-serif-editorial" style="margin:2px 0 0;font-size:22px;font-weight:400;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Title</h3>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex-shrink:0;">
+          <button id="cm-open-main" type="button" class="btn-ghost" style="display:none;">Open in Main Site ↗</button>
+          <button type="button" class="btn-ghost" onclick="CabinUI.closeContentModal()">✕</button>
+        </div>
+      </div>
+      <div id="cm-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <script src="./ui.js?v=20261202-2"></script>
+  <script src="./engine.js?v=20261202-2"></script>
+</body>
+</html>
