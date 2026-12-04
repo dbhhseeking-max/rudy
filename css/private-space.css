@@ -1,0 +1,367 @@
+/* ==========================================================================
+   LAZY-LOADED PRIVATE SPACES (FRIENDS CIRCLE & COUPLE "TWO OF US")
+   + 3D VINTAGE CINEMA PROJECTOR PHOTO WALL
+   Loaded ONLY after passcode unlock or Admin launch (0 KB main startup cost).
+   ========================================================================== */
+
+#private-space-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 65;
+  overflow-y: auto;
+  overflow-x: hidden;
+  background: radial-gradient(circle at 18% 12%, rgba(28, 34, 48, 0.96) 0%, rgba(10, 12, 16, 0.985) 68%);
+  backdrop-filter: blur(26px) saturate(160%);
+  -webkit-backdrop-filter: blur(26px) saturate(160%);
+  color: #f3f1ec;
+  padding: 18px 14px 48px;
+}
+
+#private-space-overlay.is-couple-space {
+  background:
+    radial-gradient(circle at 18% 10%, rgba(114, 38, 66, 0.44) 0%, transparent 45%),
+    radial-gradient(circle at 82% 85%, rgba(180, 114, 68, 0.22) 0%, transparent 48%),
+    linear-gradient(160deg, #120b10 0%, #160e16 55%, #0d090d 100%);
+}
+
+html.theme-light #private-space-overlay:not(.is-couple-space) {
+  background: radial-gradient(circle at 18% 10%, rgba(242, 245, 250, 0.96) 0%, rgba(232, 236, 244, 0.98) 100%);
+  color: #1d1d1f;
+}
+
+html.theme-light #private-space-overlay.is-couple-space {
+  background:
+    radial-gradient(circle at 18% 12%, rgba(255, 224, 230, 0.72) 0%, transparent 50%),
+    radial-gradient(circle at 85% 88%, rgba(253, 230, 206, 0.58) 0%, transparent 50%),
+    linear-gradient(160deg, #fbf4f2 0%, #f7ece8 60%, #f4e8e6 100%);
+  color: #2b1d22;
+}
+
+.ps-shell {
+  width: 100%;
+  max-width: 960px;
+  margin: 0 auto;
+}
+
+.ps-glass-card {
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 20px;
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.34);
+}
+
+.is-couple-space .ps-glass-card {
+  background: linear-gradient(155deg, rgba(255, 238, 242, 0.065) 0%, rgba(26, 14, 21, 0.72) 100%);
+  border: 1px solid rgba(244, 178, 198, 0.2);
+  box-shadow: 0 22px 54px rgba(10, 2, 6, 0.52);
+}
+
+html.theme-light .ps-glass-card {
+  background: rgba(255, 255, 255, 0.84);
+  border-color: rgba(15, 23, 42, 0.09);
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.07);
+}
+
+html.theme-light .is-couple-space .ps-glass-card {
+  background: rgba(255, 251, 250, 0.86);
+  border-color: rgba(190, 96, 126, 0.18);
+  box-shadow: 0 14px 36px rgba(145, 58, 86, 0.08);
+}
+
+.ps-couple-hero {
+  position: relative;
+  overflow: hidden;
+  border-radius: 24px;
+  padding: 20px 22px;
+  background:
+    radial-gradient(circle at 80% 20%, rgba(244, 143, 177, 0.18) 0%, transparent 55%),
+    linear-gradient(135deg, rgba(44, 20, 32, 0.88) 0%, rgba(24, 13, 21, 0.92) 100%);
+  border: 1px solid rgba(249, 180, 202, 0.24);
+  box-shadow: 0 20px 52px rgba(0, 0, 0, 0.48);
+}
+
+html.theme-light .ps-couple-hero {
+  background:
+    radial-gradient(circle at 80% 20%, rgba(244, 162, 186, 0.24) 0%, transparent 55%),
+    linear-gradient(135deg, rgba(255, 248, 246, 0.94) 0%, rgba(252, 237, 239, 0.94) 100%);
+  border-color: rgba(196, 98, 130, 0.24);
+  box-shadow: 0 16px 38px rgba(157, 74, 102, 0.12);
+}
+
+.ps-couple-avatars {
+  display: inline-flex;
+  align-items: center;
+}
+
+.ps-couple-ring {
+  width: 56px;
+  height: 56px;
+  border-radius: 9999px;
+  padding: 2px;
+  background: linear-gradient(135deg, #f9a8d4, #fcd34d);
+  box-shadow: 0 0 20px rgba(244, 114, 182, 0.34);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.ps-couple-ring + .ps-couple-ring {
+  margin-left: -14px;
+}
+
+.ps-couple-ring img {
+  width: 100%;
+  height: 100%;
+  border-radius: 9999px;
+  object-fit: cover;
+  display: block;
+  background: #1d1117;
+}
+
+.ps-days-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 12px;
+  border-radius: 9999px;
+  font-size: 11px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  background: rgba(244, 114, 182, 0.14);
+  border: 1px solid rgba(249, 168, 212, 0.34);
+  color: #fbcfe8;
+}
+
+html.theme-light .ps-days-badge {
+  background: rgba(225, 29, 72, 0.08);
+  border-color: rgba(225, 29, 72, 0.24);
+  color: #9f1239;
+}
+
+.ps-polaroid-grid {
+  display: grid;
+  grid-template-columns: repeat(1, minmax(0, 1fr));
+  gap: 16px;
+}
+
+@media (min-width: 720px) {
+  .ps-polaroid-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.ps-envelope-card {
+  border-radius: 18px;
+  padding: 16px 18px;
+  border: 1px solid rgba(249, 180, 202, 0.22);
+  background: linear-gradient(160deg, rgba(255, 240, 243, 0.06) 0%, rgba(30, 17, 25, 0.8) 100%);
+  transition: transform 0.24s ease, border-color 0.24s ease;
+  cursor: pointer;
+}
+
+.ps-envelope-card:hover {
+  transform: translateY(-2px);
+  border-color: rgba(249, 168, 212, 0.45);
+}
+
+html.theme-light .ps-envelope-card {
+  background: #fffaf8;
+  border-color: rgba(190, 96, 126, 0.2);
+}
+
+/* ==========================================================================
+   3D VINTAGE CINEMA PROJECTOR PHOTO WALL (COUPLE MOMENTS)
+   ========================================================================== */
+.cinema-stage-wrap {
+  position: relative;
+  border-radius: 24px;
+  overflow: hidden;
+  border: 1px solid rgba(249, 180, 202, 0.22);
+  background:
+    radial-gradient(ellipse at 18% 72%, rgba(245, 158, 11, 0.14) 0%, transparent 48%),
+    radial-gradient(ellipse at 74% 35%, rgba(255, 248, 236, 0.08) 0%, transparent 55%),
+    linear-gradient(180deg, #09080a 0%, #120e12 68%, #1e130c 100%);
+  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  perspective: 1200px;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.cinema-dust-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.cinema-theater-grid {
+  position: relative;
+  z-index: 6;
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 14px;
+  padding: 14px 14px 18px;
+  min-height: 540px;
+  align-items: center;
+  transform-style: preserve-3d;
+}
+
+@media (min-width: 820px) {
+  .cinema-theater-grid {
+    grid-template-columns: minmax(250px, 0.42fr) minmax(0, 0.58fr);
+    gap: 18px;
+    padding: 22px 24px 26px;
+    min-height: 490px;
+  }
+}
+
+/* Silver Screen Panel (Top on mobile, Right background on desktop) */
+.cinema-screen-column {
+  order: 1;
+  transform: translateZ(10px) rotateY(-4deg);
+  transition: transform 0.25s ease-out;
+}
+
+@media (min-width: 820px) {
+  .cinema-screen-column {
+    order: 2;
+    transform: translateZ(-20px) rotateY(-6deg);
+  }
+}
+
+.cinema-screen-frame {
+  position: relative;
+  border-radius: 12px;
+  padding: 10px;
+  background: linear-gradient(145deg, #272324 0%, #141112 100%);
+  border: 2px solid rgba(255, 245, 232, 0.16);
+  box-shadow:
+    0 24px 55px rgba(0, 0, 0, 0.75),
+    0 0 65px rgba(255, 238, 214, 0.14);
+}
+
+.cinema-screen-canvas {
+  position: relative;
+  aspect-ratio: 16 / 10;
+  width: 100%;
+  border-radius: 6px;
+  overflow: hidden;
+  background: #0d0c0b;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.cinema-screen-vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 6;
+  background: radial-gradient(ellipse at center, transparent 58%, rgba(0, 0, 0, 0.52) 100%);
+  box-shadow: inset 0 0 28px rgba(0, 0, 0, 0.65);
+}
+
+@keyframes filmGateJitter {
+  0%, 100% { transform: translate(0, 0); }
+  25% { transform: translate(0.4px, -0.5px); }
+  50% { transform: translate(-0.3px, 0.4px); }
+  75% { transform: translate(0.3px, 0.3px); }
+}
+
+.cinema-screen-media {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  background: #070607;
+  animation: filmGateJitter 0.22s steps(2) infinite;
+}
+
+.cinema-countdown-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 9;
+  background: radial-gradient(circle at center, #c8c4b6 0%, #8f8a7b 58%, #3c3830 100%);
+  color: #201e1a;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  animation: filmGateJitter 0.18s steps(2) infinite;
+}
+
+.cinema-countdown-overlay.hidden {
+  display: none;
+}
+
+@keyframes radarSweepSpin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+.cinema-radar-hand {
+  transform-origin: 100px 100px;
+  animation: radarSweepSpin 1s linear infinite;
+}
+
+/* Foreground 3D Vintage Projector Desk */
+.cinema-projector-column {
+  order: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  transform: translateZ(34px) rotateY(8deg);
+  transition: transform 0.25s ease-out;
+}
+
+@media (min-width: 820px) {
+  .cinema-projector-column {
+    order: 1;
+    align-items: flex-start;
+    padding-left: 6px;
+  }
+}
+
+.cinema-projector-rig {
+  position: relative;
+  width: min(290px, 86vw);
+  touch-action: none;
+  cursor: grab;
+  filter: drop-shadow(0 18px 28px rgba(0, 0, 0, 0.8));
+}
+
+.cinema-projector-rig:active {
+  cursor: grabbing;
+}
+
+@keyframes lampPulse {
+  0%, 100% { opacity: 0.78; filter: drop-shadow(0 0 8px rgba(251, 146, 60, 0.8)); }
+  50% { opacity: 1; filter: drop-shadow(0 0 14px rgba(253, 186, 116, 0.95)); }
+}
+
+.cinema-lamp-slit {
+  animation: lampPulse 0.16s steps(2) infinite;
+}
+
+.cinema-wood-table {
+  width: 100%;
+  height: 16px;
+  margin-top: -6px;
+  border-radius: 6px;
+  background: linear-gradient(180deg, #5c3a21 0%, #3a2212 65%, #1d1007 100%);
+  border-top: 1px solid rgba(255, 214, 170, 0.24);
+  box-shadow: 0 12px 24px rgba(0, 0, 0, 0.8);
+}
+
+.cinema-reel-group {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.cinema-scrub-hint {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: rgba(253, 230, 198, 0.72);
+}

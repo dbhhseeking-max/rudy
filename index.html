@@ -9,7 +9,7 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="Rudy" />
   <link rel="manifest" href="./manifest.json?v=20261130-10" />
-  <link rel="apple-touch-icon" href="./avatar.jpg" />
+  <link rel="apple-touch-icon" href="https://upload.studyenglishwith.me/avatar" />
   <script>
     (function () {
       try {
@@ -31,6 +31,9 @@
           if (parsedCfg && parsedCfg.backgroundUrl && String(parsedCfg.backgroundUrl).trim()) {
             document.documentElement.classList.add('has-site-wallpaper');
           }
+          if (parsedCfg && parsedCfg.winterSnowEnabled) {
+            document.documentElement.classList.add('has-winter-snow');
+          }
         }
       } catch (_e) {}
     })();
@@ -41,11 +44,11 @@
   <meta property="og:title" content="Study English with Rudy — Interactive Press" />
   <meta property="og:description" content="English learning notes, thinking models, daily moments, and vinyl acoustics." />
   <meta property="og:type" content="website" />
-  <meta property="og:image" content="https://studyenglishwith.me/avatar.jpg" />
+  <meta property="og:image" content="https://upload.studyenglishwith.me/avatar" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="Study English with Rudy — Interactive Press" />
   <meta name="twitter:description" content="English learning notes, thinking models, daily moments, and vinyl acoustics." />
-  <meta name="twitter:image" content="https://studyenglishwith.me/avatar.jpg" />
+  <meta name="twitter:image" content="https://upload.studyenglishwith.me/avatar" />
   <!-- DNS Prefetch & Preconnect to Cloudflare R2 Media & Upload Edge for faster Mainland China startup -->
   <link rel="dns-prefetch" href="https://media.studyenglishwith.me" />
   <link rel="dns-prefetch" href="https://upload.studyenglishwith.me" />
@@ -58,7 +61,7 @@
   <link rel="preload" href="./fonts/inter-normal-300-1.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="stylesheet" href="./css/fonts.css?v=20261130-10" />
   <link rel="stylesheet" href="./css/tailwind.min.css?v=20261128" />
-  <link rel="stylesheet" href="./css/styles.css?v=20261207-6" />
+  <link rel="stylesheet" href="./css/styles.css?v=20261208-1" />
 </head>
 <body class="antialiased selection:bg-[#0a84ff]/25 selection:text-white">
   <div id="site-bg-wallpaper" aria-hidden="true"></div>
@@ -525,7 +528,14 @@
       </div>
 
       <!-- Frosted Glass Bookshelf Ledge with Soft Contact Reflection -->
-      <div class="shelf-glass-ledge" aria-hidden="true"></div>
+      <div class="shelf-glass-ledge" aria-hidden="true">
+        <div class="shelf-snow-crest" aria-hidden="true">
+          <svg viewBox="0 0 540 20" preserveAspectRatio="none" class="w-full h-full block">
+            <path d="M8,16 C32,16 42,6 76,8 C108,10 122,4 162,7 C202,10 226,3 272,6 C318,9 348,4 392,8 C432,11 452,5 488,9 C512,11 524,14 532,16 Z" fill="currentColor" opacity="0.95" />
+            <path d="M18,16 C65,12 118,11 180,12 C250,13 325,11 410,12 C465,13 504,14 524,16 Z" fill="#dbeafe" opacity="0.55" />
+          </svg>
+        </div>
+      </div>
 
       <!-- Minimalist Editable Bookshelf Quote (Admin can edit or delete; hidden when empty) -->
       <div id="shelf-quote-bar" class="shelf-quote-bar">
@@ -556,6 +566,27 @@
 
       <!-- Full Editorial Reading Page Container with Circular Frosted Close Button -->
       <article id="reader-folio" class="ios-glass relative rounded-2xl border border-white/12 p-5 sm:p-7 lg:p-8 shadow-2xl">
+
+        <!-- Seasonal Winter Snow Drift Cap (Only active when Admin turns Winter Snow ON) -->
+        <div id="reader-snow-cap" class="reader-snow-cap" aria-hidden="true">
+          <svg viewBox="0 0 800 32" preserveAspectRatio="none" class="reader-snow-cap-svg">
+            <defs>
+              <linearGradient id="readerSnowFill" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stop-color="#ffffff" stop-opacity="0.98" />
+                <stop offset="58%" stop-color="#eff6ff" stop-opacity="0.93" />
+                <stop offset="100%" stop-color="#dbeafe" stop-opacity="0.82" />
+              </linearGradient>
+            </defs>
+            <path
+              d="M2,18 C2,8 14,2 30,2 C76,2 104,5 152,6 C204,7 248,3 310,5 C374,7 418,4 486,6 C552,8 610,4 676,6 C726,7 754,3 776,3 C790,3 798,9 798,18 C793,14 786,15 776,19 C764,23 752,14 736,15 C714,16 692,24 668,16 C642,10 612,18 584,15 C552,11 516,22 482,15 C442,9 398,19 354,14 C308,9 266,22 222,15 C176,8 134,20 92,15 C58,11 32,24 14,17 C8,15 4,16 2,18 Z"
+              fill="url(#readerSnowFill)"
+            />
+            <circle cx="48" cy="24" r="2.2" fill="#ffffff" opacity="0.85" />
+            <circle cx="235" cy="22" r="1.8" fill="#ffffff" opacity="0.8" />
+            <circle cx="496" cy="23" r="2.1" fill="#ffffff" opacity="0.85" />
+            <circle cx="678" cy="24" r="2.3" fill="#ffffff" opacity="0.82" />
+          </svg>
+        </div>
 
         <!-- Top-Right Circular Frosted Close Button -->
         <button
@@ -1480,9 +1511,9 @@
   <!-- ========================================================================
        MODULAR APPLICATION SCRIPTS (LOAD ORDER PRESERVES SHARED STATE & AUDIO)
        ======================================================================== -->
-  <script defer src="./js/core.js?v=20261207-6"></script>
-  <script defer src="./js/profile.js?v=20261207-6"></script>
-  <script defer src="./js/app.js?v=20261207-6"></script>
+  <script defer src="./js/core.js?v=20261208-1"></script>
+  <script defer src="./js/profile.js?v=20261208-1"></script>
+  <script defer src="./js/app.js?v=20261208-1"></script>
   <script>
     if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
       window.addEventListener('load', function () {

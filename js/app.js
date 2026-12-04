@@ -2019,6 +2019,10 @@ function bindBookShelfEvents() {
         closeAdminSettingsModal();
         return;
       }
+      if (typeof psOverlayOpen !== 'undefined' && psOverlayOpen && typeof closePrivateSpacePortal === 'function') {
+        closePrivateSpacePortal();
+        return;
+      }
       closeButterflyBubbleEditor();
       closeAuthorLoginModal();
       if (typeof toggleTurntableSheet === 'function') toggleTurntableSheet(false);
@@ -2048,7 +2052,8 @@ function bindBookShelfEvents() {
         (typeof isDirectMessageModalOpen !== 'undefined' && isDirectMessageModalOpen) ||
         (typeof isAdminSettingsModalOpen !== 'undefined' && isAdminSettingsModalOpen) ||
         (typeof visitorLogsState !== 'undefined' && visitorLogsState.isOpen) ||
-        (typeof isFriendsSkyOpen !== 'undefined' && isFriendsSkyOpen);
+        (typeof isFriendsSkyOpen !== 'undefined' && isFriendsSkyOpen) ||
+        (typeof psOverlayOpen !== 'undefined' && psOverlayOpen);
 
       if (!isTypingTarget && !isAnyOtherModalOpen && (isArtActive || isTurntableOpen)) {
         if ((e.code === 'Space' || e.key === ' ') && tagName !== 'BUTTON' && tagName !== 'A') {
@@ -2432,9 +2437,47 @@ function handleGlobalSearchKeydown(event) {
     }
   } else if (event.key === 'Enter') {
     event.preventDefault();
+    const inp = document.getElementById('global-search-input');
+    const rawVal = inp ? inp.value.trim() : '';
+    if (spotlightVisibleItems.length === 0 || event.shiftKey) {
+      if (rawVal.length >= 2) {
+        tryUnlockPrivateSpaceViaSearch(rawVal);
+      }
+      return;
+    }
     if (spotlightVisibleItems.length > 0) {
       executeSpotlightItem(spotlightActiveIndex);
     }
+  }
+}
+
+let isCheckingPrivateSearchUnlock = false;
+async function tryUnlockPrivateSpaceViaSearch(rawCode) {
+  if (isCheckingPrivateSearchUnlock) return;
+  const code = String(rawCode || '').trim();
+  if (!code || code.length < 2) return;
+  isCheckingPrivateSearchUnlock = true;
+  try {
+    const res = await fetch(`${R2_UPLOAD_ENDPOINT}/private-unlock`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ code })
+    });
+    const json = await res.json().catch(() => ({}));
+    if (res.ok && json && json.unlocked && json.token) {
+      const inp = document.getElementById('global-search-input');
+      if (inp) inp.value = '';
+      closeGlobalSearchModal(false, true);
+      if (typeof loadPrivateSpaceBundle === 'function') {
+        await loadPrivateSpaceBundle();
+      }
+      if (typeof openPrivateSpacePortal === 'function') {
+        openPrivateSpacePortal(json);
+      }
+    }
+  } catch (_e) {
+  } finally {
+    isCheckingPrivateSearchUnlock = false;
   }
 }
 

@@ -55,7 +55,7 @@ let wsReorderMode = false;
 let wsEmbedInsertType = null; // null | 'image' | 'video' | 'audio' | 'web'
 let wsIsFullscreen = false;
 let wsMobileSidebarInitialized = false;
-let wsMediaStorageTarget = 'r2'; // 'r2' | 'github'
+let wsMediaStorageTarget = 'github'; // 'r2' | 'github'
 let wsMediaGhFolder = 'work-media';
 let wsGhFolders = ['work-media', 'moments', 'work-vault'];
 let wsHasLoadedGhFolders = false;
@@ -1851,12 +1851,14 @@ async function wsUploadMediaToR2(event) {
       });
     }
     const isVideo = rawFile.type && rawFile.type.startsWith('video/');
+    const isAudio = rawFile.type && rawFile.type.startsWith('audio/');
     const isImage = (rawFile.type && rawFile.type.startsWith('image/')) || (typeof isHeicLikeFile === 'function' && isHeicLikeFile(rawFile));
     const file = (isImage && typeof compressImageFileForSpeed === 'function')
       ? await compressImageFileForSpeed(rawFile, 1600, 0.84)
       : rawFile;
 
-    const uploadTargetFn = wsMediaStorageTarget === 'github'
+    // Audio always uses R2 random URL; images & videos default to private GitHub vault
+    const uploadTargetFn = (!isAudio && wsMediaStorageTarget === 'github')
       ? (f) => uploadSingleFileToGitHub(f, wsMediaGhFolder)
       : (f) => uploadSingleFileToR2(f);
 
@@ -1882,7 +1884,7 @@ async function wsUploadMediaToR2(event) {
       snippet = `\n![${cleanName}](${uploaded.url})\n`;
     }
     wsInsertAtCursor(snippet);
-    wsCloudSyncState = wsMediaStorageTarget === 'github' ? 'GH UPLOADED' : 'R2 SYNCED';
+    wsCloudSyncState = (!isAudio && wsMediaStorageTarget === 'github') ? 'GH UPLOADED' : 'R2 SYNCED';
   } catch (err) {
     console.error('Vault media upload failed:', err);
     wsCloudSyncState = 'UPLOAD ERROR';

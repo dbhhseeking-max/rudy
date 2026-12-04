@@ -664,7 +664,7 @@ function openAdminSettingsModal(tab = 'appearance') {
   if (!isAuthorAuthenticated) return;
   const modal = document.getElementById('admin-settings-modal');
   if (!modal) return;
-  if (tab === 'appearance' || tab === 'copy') {
+  if (tab === 'appearance' || tab === 'copy' || tab === 'private') {
     adminSettingsActiveTab = tab;
   }
   const wasOpen = isAdminSettingsModalOpen;
@@ -673,6 +673,9 @@ function openAdminSettingsModal(tab = 'appearance') {
   profileConfigSaveMsg = '';
   if (!wasOpen && typeof pushOverlayHistoryMarker === 'function') {
     pushOverlayHistoryMarker('admin-settings');
+  }
+  if (adminSettingsActiveTab === 'private') {
+    loadPrivateSpacesConfigForAdmin();
   }
   renderAdminSettingsModalBody();
   modal.classList.remove('hidden');
@@ -698,7 +701,10 @@ function closeAdminSettingsModal(fromPopstate = false) {
 }
 
 function switchAdminSettingsTab(tab) {
-  adminSettingsActiveTab = tab === 'copy' ? 'copy' : 'appearance';
+  adminSettingsActiveTab = (tab === 'copy' || tab === 'private') ? tab : 'appearance';
+  if (adminSettingsActiveTab === 'private') {
+    loadPrivateSpacesConfigForAdmin();
+  }
   renderAdminSettingsModalBody();
 }
 
@@ -711,6 +717,7 @@ function renderAdminSettingsModalBody() {
   const hasCustomWallpaper = Boolean(siteConfig && siteConfig.backgroundUrl);
   const currentDefaultBook = sanitizeDefaultBookId(siteConfig && siteConfig.defaultBookId, 'profile');
   const isSendMessageEnabled = !(siteConfig && siteConfig.showSendMessage === false);
+  const isWinterSnowOn = Boolean(siteConfig && siteConfig.winterSnowEnabled);
   const unifiedBubbleText = typeof siteConfig.butterflyBubbleText === 'string' ? siteConfig.butterflyBubbleText : '';
   const shelfQuoteText = typeof siteConfig.shelfQuoteText === 'string' ? siteConfig.shelfQuoteText : '';
   const midnightQuoteText = typeof siteConfig.midnightQuoteText === 'string' ? siteConfig.midnightQuoteText : '';
@@ -721,8 +728,9 @@ function renderAdminSettingsModalBody() {
 
   const tabSwitcherHtml = `
     <div class="admin-seg-tabs" role="tablist">
-      <button type="button" role="tab" aria-selected="${adminSettingsActiveTab === 'appearance' ? 'true' : 'false'}" onclick="switchAdminSettingsTab('appearance')" class="admin-seg-btn ${adminSettingsActiveTab === 'appearance' ? 'is-active' : ''}">Appearance &amp; Controls</button>
+      <button type="button" role="tab" aria-selected="${adminSettingsActiveTab === 'appearance' ? 'true' : 'false'}" onclick="switchAdminSettingsTab('appearance')" class="admin-seg-btn ${adminSettingsActiveTab === 'appearance' ? 'is-active' : ''}">Appearance</button>
       <button type="button" role="tab" aria-selected="${adminSettingsActiveTab === 'copy' ? 'true' : 'false'}" onclick="switchAdminSettingsTab('copy')" class="admin-seg-btn ${adminSettingsActiveTab === 'copy' ? 'is-active' : ''}">Copy &amp; Tags</button>
+      <button type="button" role="tab" aria-selected="${adminSettingsActiveTab === 'private' ? 'true' : 'false'}" onclick="switchAdminSettingsTab('private')" class="admin-seg-btn ${adminSettingsActiveTab === 'private' ? 'is-active' : ''}">Private Vaults</button>
     </div>
   `;
 
@@ -808,6 +816,157 @@ function renderAdminSettingsModalBody() {
               class="admin-ios-switch ${isSendMessageEnabled ? 'is-on' : ''}"
               aria-label="Toggle Send Message"
             ><span class="admin-ios-switch-thumb"></span></button>
+          </div>
+
+          <div class="admin-group-row">
+            <div class="min-w-0">
+              <span class="admin-row-title">Winter Snow ❄</span>
+              <span class="admin-row-sub">${isWinterSnowOn ? 'Snowfall + snow-capped frames &amp; bookshelf active' : 'Seasonal snowfall &amp; frosted edges off'}</span>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked="${isWinterSnowOn ? 'true' : 'false'}"
+              onclick="handleToggleWinterSnow()"
+              class="admin-ios-switch ${isWinterSnowOn ? 'is-on' : ''}"
+              aria-label="Toggle Winter Snow"
+            ><span class="admin-ios-switch-thumb"></span></button>
+          </div>
+        </div>
+      </div>
+
+      <div class="admin-section-block">
+        <p class="admin-section-label">Media Maintenance (On-Demand)</p>
+        <div class="admin-group-card">
+          <div class="admin-group-row">
+            <div class="min-w-0">
+              <span class="admin-row-title">Backfill Legacy Moments Media</span>
+              <span id="legacy-media-opt-status" class="admin-row-sub">${escapeHtmlSafely(legacyOptimizerStatusText || 'Compress large old photos to WebP &amp; capture old video posters')}</span>
+            </div>
+            <button
+              id="legacy-media-opt-btn"
+              type="button"
+              onclick="handleStartMomentsLegacyOptimizer()"
+              ${isLegacyOptimizerRunning ? 'disabled' : ''}
+              class="admin-pill-btn is-accent shrink-0"
+            >${isLegacyOptimizerRunning ? 'Running...' : 'Auto Fix'}</button>
+          </div>
+        </div>
+      </div>
+    `;
+  } else if (adminSettingsActiveTab === 'private') {
+    const pCfg = privateSpacesAdminConfig || {
+      couplePasscode: '',
+      partnerDisplayName: 'Her',
+      coupleStartDate: '',
+      coupleSubtitle: 'Our quiet corner under the stars',
+      friendCodes: [],
+    };
+    const fRowsHtml = (Array.isArray(pCfg.friendCodes) && pCfg.friendCodes.length > 0)
+      ? pCfg.friendCodes.map((fc, idx) => `
+          <div class="flex items-center gap-2">
+            <input
+              type="text"
+              maxlength="40"
+              value="${escapeHtmlSafely(fc.name || '')}"
+              onchange="updatePrivateFriendCodeField(${idx}, 'name', this.value)"
+              placeholder="Friend name (fixed)"
+              class="admin-input w-[38%] min-w-0"
+            />
+            <input
+              type="text"
+              maxlength="64"
+              value="${escapeHtmlSafely(fc.code || '')}"
+              onchange="updatePrivateFriendCodeField(${idx}, 'code', this.value)"
+              placeholder="Secret passcode"
+              class="admin-input flex-1 min-w-0 font-mono-code"
+            />
+            <button
+              type="button"
+              onclick="removePrivateFriendCodeRow(${idx})"
+              aria-label="Remove friend code"
+              class="admin-icon-clear"
+            >✕</button>
+          </div>
+        `).join('')
+      : `<p class="admin-row-sub py-0.5">No friend passcodes yet. Add a friend &amp; passcode below.</p>`;
+
+    paneHtml = `
+      <div class="admin-section-block">
+        <div class="flex items-center justify-between gap-2">
+          <p class="admin-section-label">Couple Space ("Two of Us")</p>
+          <button type="button" onclick="adminLaunchPrivateSpaceDirectly('couple')" class="admin-pill-btn is-accent">Enter Space ↗</button>
+        </div>
+        <div class="admin-group-card">
+          <div class="admin-group-row is-column space-y-2">
+            <div class="w-full flex items-center justify-between gap-2">
+              <span class="admin-row-title">Couple Passcode (⌘K Search)</span>
+              <span class="admin-row-sub">Partner co-edits &amp; edits name</span>
+            </div>
+            <input
+              id="admin-couple-passcode-input"
+              type="text"
+              maxlength="64"
+              value="${escapeHtmlSafely(pCfg.couplePasscode || '')}"
+              oninput="if (privateSpacesAdminConfig) privateSpacesAdminConfig.couplePasscode = this.value.trim()"
+              placeholder="Set unique secret phrase (e.g. #us1314)"
+              class="admin-input w-full font-mono-code"
+            />
+          </div>
+          <div class="admin-group-row is-column space-y-2">
+            <div class="w-full grid grid-cols-2 gap-2">
+              <div>
+                <span class="admin-row-sub block mb-1">Partner Initial Name</span>
+                <input
+                  type="text"
+                  maxlength="40"
+                  value="${escapeHtmlSafely(pCfg.partnerDisplayName || 'Her')}"
+                  oninput="if (privateSpacesAdminConfig) privateSpacesAdminConfig.partnerDisplayName = this.value"
+                  class="admin-input w-full"
+                />
+              </div>
+              <div>
+                <span class="admin-row-sub block mb-1">Anniversary Date</span>
+                <input
+                  type="date"
+                  value="${escapeHtmlSafely(pCfg.coupleStartDate || '')}"
+                  oninput="if (privateSpacesAdminConfig) privateSpacesAdminConfig.coupleStartDate = this.value"
+                  class="admin-input w-full"
+                />
+              </div>
+            </div>
+            <div class="w-full">
+              <span class="admin-row-sub block mb-1">Romantic Subtitle</span>
+              <input
+                type="text"
+                maxlength="140"
+                value="${escapeHtmlSafely(pCfg.coupleSubtitle || '')}"
+                oninput="if (privateSpacesAdminConfig) privateSpacesAdminConfig.coupleSubtitle = this.value"
+                placeholder="Our quiet corner under the stars"
+                class="admin-input w-full"
+              />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="admin-section-block">
+        <div class="flex items-center justify-between gap-2">
+          <p class="admin-section-label">Friends Circle Passcodes (Locked Name · 100/day)</p>
+          <button type="button" onclick="adminLaunchPrivateSpaceDirectly('friends')" class="admin-pill-btn is-subtle">Enter Space ↗</button>
+        </div>
+        <div class="admin-group-card">
+          <div class="admin-group-row is-column space-y-2">
+            <div class="w-full space-y-2">${fRowsHtml}</div>
+            <form onsubmit="addPrivateFriendCodeRow(event)" class="w-full flex items-center gap-2 pt-1">
+              <input id="new-pf-name" type="text" maxlength="40" placeholder="Friend name..." class="admin-input w-[38%] min-w-0" />
+              <input id="new-pf-code" type="text" maxlength="64" placeholder="Unique passcode..." class="admin-input flex-1 min-w-0 font-mono-code" />
+              <button type="submit" class="admin-pill-btn is-accent">Add</button>
+            </form>
+            <div class="w-full flex items-center justify-between gap-2 pt-1.5 border-t border-white/10">
+              <span class="admin-row-sub">${isLoadingPrivateAdminCfg ? 'Loading from R2...' : 'Tip: unique codes avoid colliding with normal search results'}</span>
+              <button type="button" onclick="savePrivateSpacesAdminConfig()" class="admin-pill-btn is-primary shrink-0">Save Passcodes</button>
+            </div>
           </div>
         </div>
       </div>
@@ -1454,5 +1613,161 @@ async function handleDirectMessageSubmit(event) {
   } finally {
     btn.disabled = false;
     btn.textContent = 'SEND NOTE ↵';
+  }
+}
+
+/* ========================================================================
+   WINTER SNOW TOGGLE, LEGACY MEDIA BACKFILL TRIGGER & PRIVATE VAULT ADMIN
+   ======================================================================== */
+let isLegacyOptimizerRunning = false;
+let legacyOptimizerStatusText = '';
+let privateSpacesAdminConfig = null;
+let isLoadingPrivateAdminCfg = false;
+
+async function handleToggleWinterSnow() {
+  if (!isAuthorAuthenticated) return;
+  const nextVal = !(siteConfig && siteConfig.winterSnowEnabled);
+  await persistProfileConfigChange(
+    { winterSnowEnabled: nextVal },
+    nextVal ? 'Winter Snow ON' : 'Winter Snow OFF'
+  );
+}
+
+async function handleStartMomentsLegacyOptimizer() {
+  if (!isAuthorAuthenticated || isLegacyOptimizerRunning) return;
+  isLegacyOptimizerRunning = true;
+  legacyOptimizerStatusText = 'Loading Moments optimizer module...';
+  if (isAdminSettingsModalOpen) renderAdminSettingsModalBody();
+
+  try {
+    if (typeof loadFeatureModule === 'function') {
+      await loadFeatureModule('moment');
+    }
+    if (typeof runMomentsLegacyMediaBackfill !== 'function') {
+      throw new Error('Optimizer unavailable');
+    }
+    await runMomentsLegacyMediaBackfill((msg) => {
+      legacyOptimizerStatusText = msg;
+      const el = document.getElementById('legacy-media-opt-status');
+      if (el) el.textContent = msg;
+    });
+  } catch (err) {
+    legacyOptimizerStatusText = `Stopped: ${err && err.message ? err.message : 'Error'}`;
+    const el = document.getElementById('legacy-media-opt-status');
+    if (el) el.textContent = legacyOptimizerStatusText;
+  } finally {
+    isLegacyOptimizerRunning = false;
+    if (isAdminSettingsModalOpen) renderAdminSettingsModalBody();
+  }
+}
+
+async function loadPrivateSpacesConfigForAdmin() {
+  if (!isAuthorAuthenticated || isLoadingPrivateAdminCfg) return;
+  isLoadingPrivateAdminCfg = true;
+  try {
+    const client = ensureSupabaseClient();
+    const { data: sData } = await client.auth.getSession();
+    const token = sData && sData.session ? sData.session.access_token : '';
+    const res = await fetch(`${R2_UPLOAD_ENDPOINT}/private-spaces-config`, {
+      headers: { 'Authorization': `Bearer ${token}` },
+      cache: 'no-store'
+    });
+    if (res.ok) {
+      privateSpacesAdminConfig = await res.json();
+    }
+  } catch (_e) {} finally {
+    isLoadingPrivateAdminCfg = false;
+    if (isAdminSettingsModalOpen && adminSettingsActiveTab === 'private') {
+      renderAdminSettingsModalBody();
+    }
+  }
+}
+
+function updatePrivateFriendCodeField(idx, field, val) {
+  if (!privateSpacesAdminConfig || !Array.isArray(privateSpacesAdminConfig.friendCodes)) return;
+  const item = privateSpacesAdminConfig.friendCodes[idx];
+  if (!item) return;
+  item[field] = String(val || '').trim();
+}
+
+function removePrivateFriendCodeRow(idx) {
+  if (!privateSpacesAdminConfig || !Array.isArray(privateSpacesAdminConfig.friendCodes)) return;
+  privateSpacesAdminConfig.friendCodes.splice(idx, 1);
+  renderAdminSettingsModalBody();
+}
+
+function addPrivateFriendCodeRow(event) {
+  event.preventDefault();
+  if (!privateSpacesAdminConfig) {
+    privateSpacesAdminConfig = { couplePasscode: '', partnerDisplayName: 'Her', coupleStartDate: '', coupleSubtitle: '', friendCodes: [] };
+  }
+  const nameEl = document.getElementById('new-pf-name');
+  const codeEl = document.getElementById('new-pf-code');
+  const name = nameEl ? nameEl.value.trim().slice(0, 40) : '';
+  const code = codeEl ? codeEl.value.trim().slice(0, 64) : '';
+  if (!name || !code) return;
+  if (!Array.isArray(privateSpacesAdminConfig.friendCodes)) privateSpacesAdminConfig.friendCodes = [];
+  privateSpacesAdminConfig.friendCodes.push({
+    id: `fc-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+    name,
+    code
+  });
+  if (nameEl) nameEl.value = '';
+  if (codeEl) codeEl.value = '';
+  renderAdminSettingsModalBody();
+}
+
+async function savePrivateSpacesAdminConfig() {
+  if (!isAuthorAuthenticated || !privateSpacesAdminConfig) return;
+  profileConfigSaveMsg = 'Saving private passcodes...';
+  profileConfigSaveTone = 'muted';
+  renderAdminSettingsModalBody();
+  try {
+    const client = ensureSupabaseClient();
+    const { data: sData } = await client.auth.getSession();
+    const token = sData && sData.session ? sData.session.access_token : '';
+    const res = await fetch(`${R2_UPLOAD_ENDPOINT}/private-spaces-config`, {
+      method: 'PUT',
+      headers: {
+        'Authorization': `Bearer ${token}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify(privateSpacesAdminConfig)
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || !json.ok) throw new Error(json.error || 'Save failed');
+    privateSpacesAdminConfig = json.config;
+    profileConfigSaveMsg = '✓ Private passcodes saved safely';
+    profileConfigSaveTone = 'ok';
+  } catch (err) {
+    profileConfigSaveMsg = `Save failed: ${err.message || 'Check Worker'}`;
+    profileConfigSaveTone = 'err';
+  }
+  renderAdminSettingsModalBody();
+}
+
+async function adminLaunchPrivateSpaceDirectly(targetSpace) {
+  if (!isAuthorAuthenticated) return;
+  try {
+    const client = ensureSupabaseClient();
+    const { data: sData } = await client.auth.getSession();
+    const token = sData && sData.session ? sData.session.access_token : '';
+    const res = await fetch(`${R2_UPLOAD_ENDPOINT}/private-unlock`, {
+      method: 'POST',
+      headers: {
+        'Authorization': `Bearer ${token}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ targetSpace })
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || !json.unlocked) throw new Error('Unlock failed');
+    closeAdminSettingsModal();
+    await loadPrivateSpaceBundle();
+    openPrivateSpacePortal(json);
+  } catch (err) {
+    profileConfigSaveMsg = `Open failed: ${err.message || 'Deploy worker.js'}`;
+    profileConfigSaveTone = 'err';
+    renderAdminSettingsModalBody();
   }
 }

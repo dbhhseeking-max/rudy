@@ -13,7 +13,7 @@ let hasFetchedLiveMoments = false;
 let hasStartedMomentsFetch = false;
 let hasFetchedMomentComments = false;
 let composerPreviewUrls = [];
-let selectedMomentStorage = 'r2'; // 'r2' | 'github'
+let selectedMomentStorage = 'github'; // 'r2' | 'github'
 let selectedMomentGhFolder = 'moments';
 let momentGhFolders = ['moments', 'work-media', 'work-vault'];
 let hasLoadedMomentGhFolders = false;
@@ -3498,6 +3498,119 @@ async function approvePendingComment(commentId, momentKey) {
   }
 }
 
+async function runMomentsLegacyMediaBackfill(onProgress) {
+  const report = (msg) => { if (typeof onProgress === 'function') onProgress(msg); };
+  const client = ensureSupabaseClient();
+  if (!client || !isAuthorAuthenticated) {
+    throw new Error('Admin login required.');
+  }
+
+  report('Scanning all Moments rows...');
+  const { data: rows, error } = await client
+    .from('moments')
+    .select('id,media_urls,media_type,created_at')
+    .order('created_at', { ascending: false });
+  if (error) throw error;
+
+  const list = Array.isArray(rows) ? rows : [];
+  let fixedVideos = 0;
+  let fixedImages = 0;
+  let savedBytes = 0;
+
+  for (let rIdx = 0; rIdx < list.length; rIdx++) {
+    const row = list[rIdx];
+    const origList = Array.isArray(row && row.media_urls) ? row.media_urls : [];
+    if (origList.length === 0) continue;
+
+    report(`Checking post ${rIdx + 1}/${list.length} (${fixedVideos} posters, ${fixedImages} WebP)...`);
+    let rowChanged = false;
+    const nextList = [];
+    const retiredUrls = [];
+
+    for (let mIdx = 0; mIdx < origList.length; mIdx++) {
+      const rawUrl = origList[mIdx];
+      if (!rawUrl || typeof rawUrl !== 'string') continue;
+
+      if (isVideoMediaUrl(rawUrl, row.media_type)) {
+        const parsed = typeof parseVideoUrlAndPoster === 'function'
+          ? parseVideoUrlAndPoster(rawUrl)
+          : { cleanUrl: rawUrl, posterUrl: '' };
+        if (!parsed.posterUrl && typeof extractVideoPosterFile === 'function') {
+          try {
+            report(`Generating video poster (${rIdx + 1}/${list.length})...`);
+            const vidRes = await fetch(parsed.cleanUrl, { mode: 'cors' });
+            if (vidRes.ok) {
+              const vidBlob = await vidRes.blob();
+              const vidFile = new File([vidBlob], 'legacy-video.mp4', { type: vidBlob.type || 'video/mp4' });
+              const posterFile = await extractVideoPosterFile(vidFile, 960);
+              if (posterFile) {
+                const up = await uploadSingleFileToGitHub(posterFile, 'moments');
+                if (up && up.url) {
+                  nextList.push(`${parsed.cleanUrl}#poster=${encodeURIComponent(up.url)}`);
+                  fixedVideos += 1;
+                  rowChanged = true;
+                  continue;
+                }
+              }
+            }
+          } catch (_vidErr) {}
+        }
+        nextList.push(rawUrl);
+        continue;
+      }
+
+      // Non-WebP / oversized photo check
+      const cleanPathOnly = rawUrl.split(/[?#]/)[0].toLowerCase();
+      const isAlreadyWebpOrGif = cleanPathOnly.endsWith('.webp') || cleanPathOnly.endsWith('.gif');
+      if (!isAlreadyWebpOrGif && typeof compressImageFileForSpeed === 'function') {
+        try {
+          const imgRes = await fetch(rawUrl, { mode: 'cors' });
+          if (imgRes.ok) {
+            const imgBlob = await imgRes.blob();
+            if (imgBlob.size > 220 * 1024) {
+              report(`Compressing photo ${rIdx + 1}/${list.length} (${(imgBlob.size / 1048576).toFixed(1)} MB)...`);
+              const rawExt = (cleanPathOnly.split('.').pop() || 'jpg').slice(0, 6);
+              const rawFile = new File([imgBlob], `moment.${rawExt}`, { type: imgBlob.type || 'image/jpeg' });
+              const compressed = await compressImageFileForSpeed(rawFile, 1600, 0.84);
+              if (compressed && compressed.size < imgBlob.size * 0.88) {
+                const upImg = await uploadSingleFileToGitHub(compressed, 'moments');
+                if (upImg && upImg.url) {
+                  nextList.push(upImg.url);
+                  retiredUrls.push(rawUrl);
+                  fixedImages += 1;
+                  savedBytes += Math.max(0, imgBlob.size - compressed.size);
+                  rowChanged = true;
+                  continue;
+                }
+              }
+            }
+          }
+        } catch (_imgErr) {}
+      }
+      nextList.push(rawUrl);
+    }
+
+    if (rowChanged) {
+      const { error: upErr } = await client
+        .from('moments')
+        .update({ media_urls: nextList })
+        .eq('id', row.id);
+      if (!upErr && retiredUrls.length > 0 && typeof cleanupMomentRemoteMedia === 'function') {
+        cleanupMomentRemoteMedia(retiredUrls);
+      }
+    }
+  }
+
+  const savedMb = (savedBytes / 1048576).toFixed(1);
+  report(`Done! Added ${fixedVideos} video posters, compressed ${fixedImages} images (-${savedMb} MB).`);
+  if (fixedVideos > 0 || fixedImages > 0) {
+    await fetchLiveMoments(true);
+    if (typeof fetchProfileHeatmapMomentsIndex === 'function') {
+      fetchProfileHeatmapMomentsIndex(true);
+    }
+  }
+}
+
 async function deleteMomentComment(commentId) {
   const client = ensureSupabaseClient();
   if (!client || !isAuthorAuthenticated || !commentId) return;
@@ -3509,5 +3622,118 @@ async function deleteMomentComment(commentId) {
 
   if (!error) {
     await fetchMomentComments();
+  }
+}
+
+async function runMomentsLegacyMediaBackfill(onProgress) {
+  const report = (msg) => { if (typeof onProgress === 'function') onProgress(msg); };
+  const client = ensureSupabaseClient();
+  if (!client || !isAuthorAuthenticated) {
+    throw new Error('Admin login required.');
+  }
+
+  report('Scanning all Moments rows...');
+  const { data: rows, error } = await client
+    .from('moments')
+    .select('id,media_urls,media_type,created_at')
+    .order('created_at', { ascending: false });
+  if (error) throw error;
+
+  const list = Array.isArray(rows) ? rows : [];
+  let fixedVideos = 0;
+  let fixedImages = 0;
+  let savedBytes = 0;
+
+  for (let rIdx = 0; rIdx < list.length; rIdx++) {
+    const row = list[rIdx];
+    const origList = Array.isArray(row && row.media_urls) ? row.media_urls : [];
+    if (origList.length === 0) continue;
+
+    report(`Checking post ${rIdx + 1}/${list.length} (${fixedVideos} posters, ${fixedImages} WebP)...`);
+    let rowChanged = false;
+    const nextList = [];
+    const retiredUrls = [];
+
+    for (let mIdx = 0; mIdx < origList.length; mIdx++) {
+      const rawUrl = origList[mIdx];
+      if (!rawUrl || typeof rawUrl !== 'string') continue;
+
+      if (isVideoMediaUrl(rawUrl, row.media_type)) {
+        const parsed = typeof parseVideoUrlAndPoster === 'function'
+          ? parseVideoUrlAndPoster(rawUrl)
+          : { cleanUrl: rawUrl, posterUrl: '' };
+        if (!parsed.posterUrl && typeof extractVideoPosterFile === 'function') {
+          try {
+            report(`Generating video poster (${rIdx + 1}/${list.length})...`);
+            const vidRes = await fetch(parsed.cleanUrl, { mode: 'cors' });
+            if (vidRes.ok) {
+              const vidBlob = await vidRes.blob();
+              const vidFile = new File([vidBlob], 'legacy-video.mp4', { type: vidBlob.type || 'video/mp4' });
+              const posterFile = await extractVideoPosterFile(vidFile, 960);
+              if (posterFile) {
+                const up = await uploadSingleFileToGitHub(posterFile, 'moments');
+                if (up && up.url) {
+                  nextList.push(`${parsed.cleanUrl}#poster=${encodeURIComponent(up.url)}`);
+                  fixedVideos += 1;
+                  rowChanged = true;
+                  continue;
+                }
+              }
+            }
+          } catch (_vidErr) {}
+        }
+        nextList.push(rawUrl);
+        continue;
+      }
+
+      // Non-WebP / oversized photo check
+      const cleanPathOnly = rawUrl.split(/[?#]/)[0].toLowerCase();
+      const isAlreadyWebpOrGif = cleanPathOnly.endsWith('.webp') || cleanPathOnly.endsWith('.gif');
+      if (!isAlreadyWebpOrGif && typeof compressImageFileForSpeed === 'function') {
+        try {
+          const imgRes = await fetch(rawUrl, { mode: 'cors' });
+          if (imgRes.ok) {
+            const imgBlob = await imgRes.blob();
+            if (imgBlob.size > 220 * 1024) {
+              report(`Compressing photo ${rIdx + 1}/${list.length} (${(imgBlob.size / 1048576).toFixed(1)} MB)...`);
+              const rawExt = (cleanPathOnly.split('.').pop() || 'jpg').slice(0, 6);
+              const rawFile = new File([imgBlob], `moment.${rawExt}`, { type: imgBlob.type || 'image/jpeg' });
+              const compressed = await compressImageFileForSpeed(rawFile, 1600, 0.84);
+              if (compressed && compressed.size < imgBlob.size * 0.88) {
+                const upImg = await uploadSingleFileToGitHub(compressed, 'moments');
+                if (upImg && upImg.url) {
+                  nextList.push(upImg.url);
+                  retiredUrls.push(rawUrl);
+                  fixedImages += 1;
+                  savedBytes += Math.max(0, imgBlob.size - compressed.size);
+                  rowChanged = true;
+                  continue;
+                }
+              }
+            }
+          }
+        } catch (_imgErr) {}
+      }
+      nextList.push(rawUrl);
+    }
+
+    if (rowChanged) {
+      const { error: upErr } = await client
+        .from('moments')
+        .update({ media_urls: nextList })
+        .eq('id', row.id);
+      if (!upErr && retiredUrls.length > 0 && typeof cleanupMomentRemoteMedia === 'function') {
+        cleanupMomentRemoteMedia(retiredUrls);
+      }
+    }
+  }
+
+  const savedMb = (savedBytes / 1048576).toFixed(1);
+  report(`Done! Added ${fixedVideos} video posters, compressed ${fixedImages} images (-${savedMb} MB).`);
+  if (fixedVideos > 0 || fixedImages > 0) {
+    await fetchLiveMoments(true);
+    if (typeof fetchProfileHeatmapMomentsIndex === 'function') {
+      fetchProfileHeatmapMomentsIndex(true);
+    }
   }
 }
