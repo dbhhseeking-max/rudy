@@ -1,20 +1,17 @@
 /* ==========================================================================
-   TRULY PRIVATE SPACES (FRIENDS CIRCLE & COUPLE "TWO OF US")
-   + 3D VINTAGE CINEMA PROJECTOR PHOTO WALL (LAZY-LOADED)
-   Zero bytes loaded on main site startup; all photos/videos encrypted via
-   private GitHub + Worker token proxy, music stored on R2 random keys.
+   TRULY PRIVATE FRIENDS CIRCLE (LAZY-LOADED)
+   Zero bytes loaded on main site startup; all photos/videos gated via
+   private GitHub + Worker HMAC token proxy; music stored on R2 random keys.
    ========================================================================== */
 
 let psOverlayOpen = false;
-let psSpace = 'friends'; // 'friends' | 'couple'
-let psRole = 'friend';   // 'friend' | 'partner' | 'admin'
+let psRole = 'friend';   // 'friend' | 'admin'
 let psAuthorName = 'Guest';
+let psMemberId = '';
 let psToken = '';
 let psTab = 'moment';    // 'moment' | 'art' | 'work'
 let psVault = { moments: [], tracks: [], notes: { folders: [], notes: [] } };
 let psMeta = {};
-let psCoupleMomentMode = 'feed'; // 'feed' | 'cinema'
-let psEditingCoupleProfile = false;
 let psSelectedNoteId = '';
 let psEditingNoteMode = false;
 let psReplyDrafts = {};
@@ -27,18 +24,13 @@ let psShowAddTrack = false;
 let psActiveAudioId = '';
 let psAudioEl = null;
 let psIsPlayingAudio = false;
+let psAudioCurrentTime = 0;
+let psAudioDuration = 0;
+let psRulesDismissed = false;
 
-// 3D Cinema Projector State
-let psCinemaSlides = [];
-let psCinemaIdx = 0;
-let psCinemaSoundOn = true; // Softly ON by default per user preference
-let psCinemaCountdownTimer = null;
-let psCinemaDustRaf = 0;
-let psCinemaReelAngle = 0;
-let psCinemaSpinRaf = 0;
-let psCinemaInertia = 0;
-let psCinemaVideoPlaying = false;
-let psAudioCtx = null;
+try {
+  psRulesDismissed = localStorage.getItem('rudy_ps_rules_dismissed_v1') === '1';
+} catch (_e) {}
 
 function psGetHeaders(extra = {}) {
   const h = { ...extra };
@@ -63,7 +55,7 @@ async function psGetAdminOrPrivateHeaders(extra = {}) {
 }
 
 function psCanEdit() {
-  return psRole === 'admin' || (psSpace === 'couple' && psRole === 'partner');
+  return psRole === 'admin';
 }
 
 function psResolveMediaUrl(rawUri) {
@@ -71,7 +63,7 @@ function psResolveMediaUrl(rawUri) {
   if (!s) return '';
   if (s.startsWith('private-gh://')) {
     const repoPath = s.slice('private-gh://'.length).split('#')[0];
-    return `${R2_UPLOAD_ENDPOINT}/private-media?space=${encodeURIComponent(psSpace)}&path=${encodeURIComponent(repoPath)}&pt=${encodeURIComponent(psToken)}`;
+    return `${R2_UPLOAD_ENDPOINT}/private-media?space=friends&path=${encodeURIComponent(repoPath)}&pt=${encodeURIComponent(psToken)}`;
   }
   return typeof sanitizeSafeMediaUrl === 'function' ? sanitizeSafeMediaUrl(s, '') : s;
 }
@@ -99,6 +91,20 @@ function psIsVideoRef(rawUri, mediaType = '') {
   return mediaType === 'video' && !/\.(jpg|jpeg|png|webp|gif|avif)$/.test(mainPart);
 }
 
+function psFormatTimeShort(iso) {
+  try {
+    const d = new Date(iso);
+    return d.toLocaleString('en-US', { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+  } catch (_e) { return 'RECENT'; }
+}
+
+function psFormatAudioClock(sec) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${m}:${String(r).padStart(2, '0')}`;
+}
+
 function psEnsureOverlayShell() {
   let el = document.getElementById('private-space-overlay');
   if (!el) {
@@ -111,41 +117,75 @@ function psEnsureOverlayShell() {
 }
 
 async function openPrivateSpacePortal(unlockInfo) {
-  if (!unlockInfo || !unlockInfo.space || !unlockInfo.token) return;
-  psSpace = unlockInfo.space === 'couple' ? 'couple' : 'friends';
-  psRole = unlockInfo.role || (psSpace === 'couple' ? 'partner' : 'friend');
+  if (!unlockInfo || !unlockInfo.token) return;
+  psRole = unlockInfo.role === 'admin' ? 'admin' : 'friend';
   psAuthorName = unlockInfo.authorName || (psRole === 'admin' ? 'Rudy' : 'Guest');
+  psMemberId = unlockInfo.memberId || (psRole === 'admin' ? 'admin' : '');
   psToken = unlockInfo.token;
   psTab = 'moment';
-  psCoupleMomentMode = 'feed';
   psOverlayOpen = true;
   psComposerFiles = [];
   psComposerStatus = '';
   psShowComposer = false;
   psShowAddTrack = false;
-  psEditingCoupleProfile = false;
   psEditingNoteMode = false;
 
   const el = psEnsureOverlayShell();
   el.classList.remove('hidden');
-  el.classList.toggle('is-couple-space', psSpace === 'couple');
   document.body.style.overflow = 'hidden';
   if (typeof pushOverlayHistoryMarker === 'function') {
     pushOverlayHistoryMarker('private-space');
   }
 
-  el.innerHTML = `<div class="ps-shell py-14 text-center font-mono-code text-xs opacity-65">Unlocking ${psSpace === 'couple' ? 'Two of Us' : 'Friends Circle'}...</div>`;
-  await psFetchSpaceVault();
-  psRenderSpace();
+  await psLoadAndRenderPortal();
+}
+
+async function psLoadAndRenderPortal() {
+  const el = psEnsureOverlayShell();
+  if (!psOverlayOpen) return;
+  el.innerHTML = `
+    <div class="ps-accent-strip"></div>
+    <div class="ps-shell" style="padding-top: 84px;">
+      <div class="ps-card ps-empty-state font-mono-code">Unlocking Friends Circle...</div>
+    </div>
+  `;
+  try {
+    await psFetchSpaceVault();
+    if (psOverlayOpen) psRenderSpace();
+  } catch (err) {
+    if (!psOverlayOpen) return;
+    el.innerHTML = `
+      <div class="ps-accent-strip"></div>
+      <div class="ps-shell" style="padding-top: 84px;">
+        <div class="ps-card ps-empty-state" style="display:flex;flex-direction:column;align-items:center;gap:12px;">
+          <p style="margin:0;font-weight:600;color:var(--ps-text);">Could not load Friends Circle</p>
+          <p class="font-mono-code" style="margin:0;font-size:12px;">${escapeHtmlSafely((err && err.message) || 'Network or token error')}</p>
+          <div style="display:flex;gap:8px;margin-top:4px;">
+            <button type="button" onclick="psLoadAndRenderPortal()" class="ps-btn-primary">Retry</button>
+            <button type="button" onclick="closePrivateSpacePortal()" class="ps-btn-ghost">Lock &amp; Exit</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
 }
 
 function closePrivateSpacePortal(fromPopstate = false) {
-  psStopCinemaProjector();
   if (psAudioEl) {
-    try { psAudioEl.pause(); } catch (_e) {}
+    try {
+      psAudioEl.pause();
+      psAudioEl.removeAttribute('src');
+      psAudioEl.load();
+    } catch (_e) {}
   }
   psIsPlayingAudio = false;
+  psActiveAudioId = '';
+  psAudioCurrentTime = 0;
+  psAudioDuration = 0;
   psOverlayOpen = false;
+  psToken = '';
+  psMemberId = '';
+  psVault = { moments: [], tracks: [], notes: { folders: [], notes: [] } };
   const el = document.getElementById('private-space-overlay');
   if (el) {
     el.classList.add('hidden');
@@ -161,7 +201,7 @@ function closePrivateSpacePortal(fromPopstate = false) {
 
 async function psFetchSpaceVault() {
   const headers = await psGetAdminOrPrivateHeaders();
-  const res = await fetch(`${R2_UPLOAD_ENDPOINT}/private-space?space=${encodeURIComponent(psSpace)}`, {
+  const res = await fetch(`${R2_UPLOAD_ENDPOINT}/private-space?space=friends`, {
     headers,
     cache: 'no-store'
   });
@@ -172,21 +212,20 @@ async function psFetchSpaceVault() {
   psVault = json.vault || { moments: [], tracks: [], notes: { folders: [], notes: [] } };
   psMeta = json.meta || {};
   if (json.authorName) psAuthorName = json.authorName;
+  if (json.memberId) psMemberId = json.memberId;
   if (!psSelectedNoteId && psVault.notes && Array.isArray(psVault.notes.notes) && psVault.notes.notes.length > 0) {
     psSelectedNoteId = psVault.notes.notes[0].id;
   }
 }
 
-async function psSaveSpaceVault(partnerProfile = null) {
+async function psSaveSpaceVault() {
   if (!psCanEdit()) return;
   psIsSaving = true;
   const headers = await psGetAdminOrPrivateHeaders({ 'Content-Type': 'application/json' });
-  const body = { vault: psVault };
-  if (partnerProfile) body.partnerProfile = partnerProfile;
-  const res = await fetch(`${R2_UPLOAD_ENDPOINT}/private-space?space=${encodeURIComponent(psSpace)}`, {
+  const res = await fetch(`${R2_UPLOAD_ENDPOINT}/private-space?space=friends`, {
     method: 'PUT',
     headers,
-    body: JSON.stringify(body)
+    body: JSON.stringify({ vault: psVault })
   });
   psIsSaving = false;
   const json = await res.json().catch(() => ({}));
@@ -194,7 +233,6 @@ async function psSaveSpaceVault(partnerProfile = null) {
     throw new Error(json.error || 'Save failed');
   }
   if (json.vault) psVault = json.vault;
-  if (json.token) psToken = json.token;
   if (json.authorName) psAuthorName = json.authorName;
 }
 
@@ -214,7 +252,7 @@ async function psUploadEncryptedMedia(rawFile) {
       'Content-Type': f.type || 'application/octet-stream',
       'X-File-Name': encodeURIComponent(f.name || 'media.webp')
     });
-    const r = await fetch(`${R2_UPLOAD_ENDPOINT}/private-media?space=${encodeURIComponent(psSpace)}`, {
+    const r = await fetch(`${R2_UPLOAD_ENDPOINT}/private-media?space=friends`, {
       method: 'POST',
       headers,
       body: f
@@ -271,194 +309,183 @@ async function psDeleteRemoteAssetIfOwned(rawUri) {
   }
 }
 
-function psGetDaysTogether() {
-  const start = psMeta && psMeta.coupleStartDate ? psMeta.coupleStartDate : '';
-  if (!start) return null;
-  const ms = Date.parse(`${start}T00:00:00Z`);
-  if (!Number.isFinite(ms)) return null;
-  return Math.max(1, Math.floor((Date.now() - ms) / 86400000) + 1);
-}
-
-function psFormatTimeShort(iso) {
-  try {
-    const d = new Date(iso);
-    return d.toLocaleString('en-US', { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
-  } catch (_e) { return 'RECENT'; }
-}
-
 function psSwitchTab(tab) {
-  if (tab !== 'moment' && psCoupleMomentMode === 'cinema') {
-    psStopCinemaProjector();
-    psCoupleMomentMode = 'feed';
-  }
   psTab = tab;
   psRenderSpace();
+}
+
+function psToggleTheme() {
+  if (typeof toggleSiteTheme === 'function') {
+    toggleSiteTheme();
+  }
+  const btn = document.getElementById('ps-theme-btn');
+  if (btn) {
+    const isLight = typeof getSiteTheme === 'function' ? getSiteTheme() === 'light' : document.documentElement.classList.contains('theme-light');
+    btn.textContent = isLight ? '☾' : '☀';
+    btn.title = isLight ? 'Switch to Dark Mode' : 'Switch to Light Mode';
+  }
+}
+
+function psSetRulesDismissed(dismissed) {
+  psRulesDismissed = Boolean(dismissed);
+  try {
+    localStorage.setItem('rudy_ps_rules_dismissed_v1', psRulesDismissed ? '1' : '0');
+  } catch (_e) {}
+  psRenderSpace();
+}
+
+function psGetQuotaInfo() {
+  const q = (psMeta && psMeta.dailyQuota) || {};
+  const count = Math.max(0, Number(q.count) || 0);
+  const limit = Math.max(1, Number(q.limit) || 100);
+  return { count, limit };
 }
 
 function psRenderSpace() {
   const el = document.getElementById('private-space-overlay');
   if (!el || !psOverlayOpen) return;
 
-  const isCouple = psSpace === 'couple';
-  const rudyAvatar = (isCouple && psMeta.rudyAvatarUri) ? psResolveMediaUrl(psMeta.rudyAvatarUri) : (typeof getRudyAvatarUrl === 'function' ? getRudyAvatarUrl() : '');
-  const partnerAvatar = (isCouple && psMeta.partnerAvatarUri)
-    ? psResolveMediaUrl(psMeta.partnerAvatarUri)
-    : (typeof getInlineSvgFallbackDataUri === 'function' ? getInlineSvgFallbackDataUri(psMeta.partnerDisplayName || 'Her') : '');
-  const daysTogether = psGetDaysTogether();
+  const isLight = typeof getSiteTheme === 'function'
+    ? getSiteTheme() === 'light'
+    : document.documentElement.classList.contains('theme-light');
+  const { count: qCount, limit: qLimit } = psGetQuotaInfo();
+  const quotaClass = qCount >= qLimit ? 'is-full' : (qCount >= Math.floor(qLimit * 0.9) ? 'is-warn' : '');
+  const roleTag = psRole === 'admin' ? 'Admin' : 'Fixed ID';
 
-  const headerHtml = isCouple
-    ? `
-      <div class="ps-couple-hero space-y-4">
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <div class="flex items-center gap-3.5">
-            <div class="ps-couple-avatars">
-              <div class="ps-couple-ring"><img src="${escapeHtmlSafely(rudyAvatar)}" alt="Rudy" /></div>
-              <div class="ps-couple-ring"><img src="${escapeHtmlSafely(partnerAvatar)}" alt="${escapeHtmlSafely(psMeta.partnerDisplayName || 'Her')}" /></div>
-            </div>
-            <div>
-              <div class="flex flex-wrap items-center gap-2">
-                <h2 class="font-serif-editorial text-2xl sm:text-3xl tracking-tight">Rudy &amp; ${escapeHtmlSafely(psMeta.partnerDisplayName || 'Her')}</h2>
-                ${daysTogether ? `<span class="ps-days-badge font-mono-code">♥ Day ${daysTogether}</span>` : ''}
-              </div>
-              <p class="text-xs sm:text-sm opacity-75 mt-0.5">${escapeHtmlSafely(psMeta.coupleSubtitle || 'Our quiet corner under the stars')}</p>
-            </div>
-          </div>
-          <div class="flex items-center gap-2">
-            <button type="button" onclick="psEditingCoupleProfile = !psEditingCoupleProfile; psRenderSpace();" class="px-3 py-1.5 rounded-full text-xs border border-rose-300/30 bg-rose-400/12 hover:bg-rose-400/20 transition cursor-pointer">
-              ✎ ${psRole === 'partner' ? 'Edit My Name / Profile' : 'Couple Profile'}
-            </button>
-            <button type="button" onclick="closePrivateSpacePortal()" class="px-3 py-1.5 rounded-full text-xs border border-white/18 bg-white/8 hover:bg-white/15 transition cursor-pointer">
-              Lock &amp; Exit ✕
-            </button>
-          </div>
+  const topbarHtml = `
+    <div class="ps-accent-strip"></div>
+    <header class="ps-topbar">
+      <div class="ps-topbar-inner">
+        <div class="ps-brand-badge">
+          <span aria-hidden="true">🔒</span>
+          <span>Friends Circle</span>
         </div>
-        ${psEditingCoupleProfile ? `
-          <form onsubmit="psSaveCoupleProfileForm(event)" class="pt-3 border-t border-white/12 grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-            <div>
-              <label class="block opacity-65 mb-1">Partner Display Name</label>
-              <input id="ps-cp-name" type="text" maxlength="40" value="${escapeHtmlSafely(psMeta.partnerDisplayName || 'Her')}" class="admin-input w-full" />
-            </div>
-            <div>
-              <label class="block opacity-65 mb-1">Anniversary Date</label>
-              <input id="ps-cp-date" type="date" value="${escapeHtmlSafely(psMeta.coupleStartDate || '')}" class="admin-input w-full" />
-            </div>
-            <div class="sm:col-span-2">
-              <label class="block opacity-65 mb-1">Subtitle / Motto</label>
-              <input id="ps-cp-sub" type="text" maxlength="140" value="${escapeHtmlSafely(psMeta.coupleSubtitle || '')}" class="admin-input w-full" />
-            </div>
-            <div class="sm:col-span-2 flex flex-wrap items-center justify-between gap-2 pt-1">
-              <label class="px-3 py-1.5 rounded-lg border border-rose-300/30 bg-rose-500/15 cursor-pointer text-xs">
-                📷 Upload Partner Avatar (Encrypted)
-                <input type="file" accept="image/*" onchange="psUploadPartnerAvatar(event)" class="hidden" />
-              </label>
-              <div class="flex items-center gap-2">
-                <button type="button" onclick="psEditingCoupleProfile = false; psRenderSpace();" class="px-3 py-1.5 rounded-lg border border-white/15 text-xs cursor-pointer">Cancel</button>
-                <button type="submit" class="px-4 py-1.5 rounded-lg bg-rose-500 text-white text-xs font-medium cursor-pointer">Save Profile</button>
-              </div>
-            </div>
-          </form>
-        ` : ''}
+
+        <nav class="ps-seg-nav" aria-label="Friends Circle sections">
+          <button type="button" onclick="psSwitchTab('moment')" class="ps-seg-tab ${psTab === 'moment' ? 'is-active' : ''}">Moments</button>
+          <button type="button" onclick="psSwitchTab('art')" class="ps-seg-tab ${psTab === 'art' ? 'is-active' : ''}">Music</button>
+          <button type="button" onclick="psSwitchTab('work')" class="ps-seg-tab ${psTab === 'work' ? 'is-active' : ''}">Notes</button>
+        </nav>
+
+        <div class="ps-topbar-actions">
+          <span class="ps-identity-pill" title="Your comment signature is locked by the server">
+            <span class="ps-identity-dot"></span>
+            <span>${escapeHtmlSafely(psAuthorName)}</span>
+            <span class="ps-identity-meta">· ${roleTag}</span>
+          </span>
+          <button
+            id="ps-theme-btn"
+            type="button"
+            onclick="psToggleTheme()"
+            class="ps-btn-icon"
+            title="${isLight ? 'Switch to Dark Mode' : 'Switch to Light Mode'}"
+            aria-label="Toggle Light or Dark mode"
+          >${isLight ? '☾' : '☀'}</button>
+          <button type="button" onclick="closePrivateSpacePortal()" class="ps-btn-ghost">Lock &amp; Exit</button>
+        </div>
+      </div>
+    </header>
+  `;
+
+  const rulesHtml = psRulesDismissed
+    ? `
+      <div class="ps-rules-strip is-compact">
+        <span class="ps-quota-pill font-mono-code ${quotaClass}" title="Resets daily at 00:00 Beijing time">Today ${qCount} / ${qLimit}</span>
+        <button type="button" onclick="psSetRulesDismissed(false)" class="ps-btn-text">Show rules</button>
       </div>
     `
     : `
-      <div class="ps-glass-card px-5 py-4 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <p class="font-mono-code text-[10px] tracking-[0.2em] uppercase text-amber-300">PRIVATE CIRCLE · FRIENDS ONLY</p>
-          <h2 class="font-serif-editorial text-2xl mt-0.5">Welcome back, ${escapeHtmlSafely(psAuthorName)}</h2>
-          <p class="font-mono-code text-[11px] opacity-65 mt-0.5">
-            Signed in as fixed identity · Daily circle comments: ${Number((psMeta.dailyQuota && psMeta.dailyQuota.count) || 0)}/${Number((psMeta.dailyQuota && psMeta.dailyQuota.limit) || 100)}
-          </p>
+      <div class="ps-rules-strip">
+        <span>Rudy posts only · Friends comment &amp; like live · Fixed display name</span>
+        <div class="ps-rules-right">
+          <span class="ps-quota-pill font-mono-code ${quotaClass}" title="Resets daily at 00:00 Beijing time">Today ${qCount} / ${qLimit}</span>
+          <button type="button" onclick="psSetRulesDismissed(true)" class="ps-btn-text" aria-label="Dismiss rules notice" title="Hide notice">✕</button>
         </div>
-        <button type="button" onclick="closePrivateSpacePortal()" class="px-3.5 py-1.5 rounded-full text-xs border border-white/18 bg-white/8 hover:bg-white/15 transition cursor-pointer">
-          Lock &amp; Exit ✕
-        </button>
       </div>
     `;
 
-  const tabsHtml = `
-    <div class="flex flex-wrap items-center justify-between gap-3 py-4">
-      <div class="ios-segmented-nav inline-flex">
-        <button type="button" onclick="psSwitchTab('moment')" class="ios-seg-tab ${psTab === 'moment' ? 'is-active' : ''}">${isCouple ? 'Our Moments' : 'Moments'}</button>
-        <button type="button" onclick="psSwitchTab('art')" class="ios-seg-tab ${psTab === 'art' ? 'is-active' : ''}">${isCouple ? 'Our Soundtrack' : 'Art Music'}</button>
-        <button type="button" onclick="psSwitchTab('work')" class="ios-seg-tab ${psTab === 'work' ? 'is-active' : ''}">${isCouple ? 'Love Letters' : 'Private Notes'}</button>
-      </div>
-      ${psTab === 'moment' ? `
-        <div class="flex items-center gap-2">
-          ${isCouple ? `
-            <button type="button" onclick="psToggleCoupleCinemaMode()" class="px-3.5 py-1.5 rounded-full text-xs font-medium border ${psCoupleMomentMode === 'cinema' ? 'border-amber-300/60 bg-amber-400/20 text-amber-200' : 'border-rose-300/35 bg-rose-400/15 hover:bg-rose-400/25'} transition cursor-pointer">
-              ${psCoupleMomentMode === 'cinema' ? '▤ 返回普通列表' : '🎬 影院照片墙'}
-            </button>
-          ` : ''}
-          ${psCanEdit() && psCoupleMomentMode !== 'cinema' ? `
-            <button type="button" onclick="psShowComposer = !psShowComposer; psRenderSpace();" class="px-3.5 py-1.5 rounded-full text-xs font-medium ${isCouple ? 'bg-rose-500 text-white' : 'bg-[#0a84ff] text-white'} transition cursor-pointer">
-              ${psShowComposer ? 'Close Composer' : '+ New Memory'}
-            </button>
-          ` : ''}
-        </div>
+  let bodyHtml = '';
+  if (psTab === 'moment') {
+    bodyHtml = psBuildMomentsTabHtml();
+  } else if (psTab === 'art') {
+    bodyHtml = psBuildArtTabHtml();
+  } else {
+    bodyHtml = psBuildNotesTabHtml();
+  }
+
+  el.innerHTML = `
+    ${topbarHtml}
+    <main class="ps-shell ${psTab === 'work' ? 'is-wide' : ''}">
+      ${rulesHtml}
+      ${bodyHtml}
+    </main>
+  `;
+}
+
+/* ========================================================================
+   FRIENDS CIRCLE MOMENTS FEED + 1-LIKE-PER-FRIEND + LIVE COMMENTS
+   ======================================================================== */
+function psBuildMomentsTabHtml() {
+  const posts = Array.isArray(psVault.moments) ? psVault.moments : [];
+  const rudyAvatar = typeof getRudyAvatarUrl === 'function' ? getRudyAvatarUrl() : '';
+  const { count: qCount, limit: qLimit } = psGetQuotaInfo();
+  const quotaReached = psRole !== 'admin' && qCount >= qLimit;
+
+  const sectionBar = `
+    <div class="ps-section-bar">
+      <span class="ps-count-label font-mono-code">${posts.length} ${posts.length === 1 ? 'private moment' : 'private moments'}</span>
+      ${psCanEdit() ? `
+        <button type="button" onclick="psShowComposer = !psShowComposer; psRenderSpace();" class="ps-btn-primary">
+          ${psShowComposer ? 'Close Composer' : '+ New Moment'}
+        </button>
       ` : ''}
     </div>
   `;
 
-  let bodyHtml = '';
-  if (psTab === 'moment') {
-    bodyHtml = (isCouple && psCoupleMomentMode === 'cinema')
-      ? psBuildCinemaProjectorHtml()
-      : psBuildMomentsTabHtml(isCouple);
-  } else if (psTab === 'art') {
-    bodyHtml = psBuildArtTabHtml(isCouple);
-  } else {
-    bodyHtml = psBuildNotesTabHtml(isCouple);
-  }
-
-  el.innerHTML = `
-    <div class="ps-shell space-y-2">
-      ${headerHtml}
-      ${tabsHtml}
-      ${bodyHtml}
-    </div>
-  `;
-
-  if (psTab === 'moment' && isCouple && psCoupleMomentMode === 'cinema') {
-    psInitCinemaAfterRender();
-  }
-}
-
-/* ========================================================================
-   COUPLE / FRIENDS MOMENTS FEED + COMMENTS + ENCRYPTED GITHUB UPLOADS
-   ======================================================================== */
-function psBuildMomentsTabHtml(isCouple) {
   const composerHtml = (psCanEdit() && psShowComposer)
     ? `
-      <form onsubmit="psSubmitNewMoment(event)" class="ps-glass-card p-5 space-y-3 mb-5">
-        <div class="flex items-center justify-between">
-          <span class="font-mono-code text-[10px] tracking-[0.16em] uppercase opacity-70">POSTING AS ${escapeHtmlSafely(psAuthorName)} · MEDIA ENCRYPTED VIA GITHUB</span>
+      <form onsubmit="psSubmitNewMoment(event)" class="ps-card" style="display:flex;flex-direction:column;gap:12px;">
+        <div class="ps-section-bar">
+          <span class="font-mono-code" style="font-size:10.5px;letter-spacing:0.12em;text-transform:uppercase;color:var(--ps-muted);">
+            Posting as ${escapeHtmlSafely(psAuthorName)} · Encrypted via GitHub
+          </span>
         </div>
-        <textarea id="ps-moment-text" rows="3" placeholder="${isCouple ? 'Write a memory just for the two of us...' : 'Share something with your inner circle...'}" class="admin-input w-full text-sm resize-y"></textarea>
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div class="flex flex-wrap items-center gap-2">
-            <label class="px-3 py-1.5 rounded-lg border border-white/15 bg-white/5 hover:bg-white/10 text-xs cursor-pointer">
-              📷 + Photo / Video
+        <textarea id="ps-moment-text" rows="3" placeholder="Share something with your inner circle..." class="ps-textarea"></textarea>
+        <div class="ps-section-bar">
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px;">
+            <label class="ps-btn-ghost" style="cursor:pointer;">
+              + Photo / Video
               <input type="file" accept="image/*,video/*" multiple onchange="psPickComposerMedia(event)" class="hidden" />
             </label>
-            <input id="ps-moment-tag" type="text" maxlength="32" value="${isCouple ? '#OurMemory' : '#InnerCircle'}" class="admin-input w-36 text-xs" />
+            <input id="ps-moment-tag" type="text" maxlength="32" value="#InnerCircle" class="ps-input" style="width:140px;padding:5px 10px;font-size:12px;" />
           </div>
-          <button type="submit" ${psIsSaving ? 'disabled' : ''} class="px-4 py-1.5 rounded-lg text-xs font-medium ${isCouple ? 'bg-rose-500 text-white' : 'bg-[#0a84ff] text-white'} cursor-pointer">
-            Publish ↵
-          </button>
+          <button type="submit" ${psIsSaving ? 'disabled' : ''} class="ps-btn-primary">Publish ↵</button>
         </div>
-        ${psComposerFiles.length > 0 ? `<p class="font-mono-code text-[11px] opacity-75">Ready to encrypt &amp; upload: ${psComposerFiles.map(f => escapeHtmlSafely(f.name)).join(', ')}</p>` : ''}
-        ${psComposerStatus ? `<p class="font-mono-code text-[11px] text-amber-300">${escapeHtmlSafely(psComposerStatus)}</p>` : ''}
+        ${psComposerFiles.length > 0 ? `<p class="font-mono-code" style="margin:0;font-size:11px;color:var(--ps-muted);">Ready to encrypt: ${psComposerFiles.map(f => escapeHtmlSafely(f.name)).join(', ')}</p>` : ''}
+        ${psComposerStatus ? `<p class="font-mono-code" style="margin:0;font-size:11px;color:var(--ps-accent-text);">${escapeHtmlSafely(psComposerStatus)}</p>` : ''}
       </form>
     `
     : '';
 
-  const posts = Array.isArray(psVault.moments) ? psVault.moments : [];
   if (posts.length === 0) {
-    return `${composerHtml}<div class="ps-glass-card p-10 text-center text-sm opacity-65">No private memories posted yet.</div>`;
+    return `${sectionBar}${composerHtml}<div class="ps-card ps-empty-state">No private moments posted yet.</div>`;
   }
 
   const cardsHtml = posts.map((m) => {
-    const mediaHtml = (Array.isArray(m.mediaUrls) ? m.mediaUrls : []).map((rawRef) => {
+    const rawMedia = Array.isArray(m.mediaUrls) ? m.mediaUrls : [];
+    const postImages = [];
+    rawMedia.forEach((rawRef) => {
+      if (!psIsVideoRef(rawRef, m.mediaType)) {
+        const u = psResolveMediaUrl(rawRef);
+        if (u) postImages.push(u);
+      }
+    });
+
+    const isSingle = rawMedia.length === 1;
+    const gridClass = isSingle ? 'is-single' : (rawMedia.length <= 4 ? 'is-grid-2' : 'is-grid-3');
+    let imgIdx = 0;
+
+    const mediaItemsHtml = rawMedia.map((rawRef) => {
       if (psIsVideoRef(rawRef, m.mediaType)) {
         const p = psParseVideoAndPoster(rawRef);
         return `
@@ -468,70 +495,111 @@ function psBuildMomentsTabHtml(isCouple) {
             controls
             playsinline
             preload="${p.posterUrl ? 'none' : 'metadata'}"
-            class="w-full rounded-xl border border-white/12 max-h-80 bg-black/70"
+            class="ps-media-video"
           ></video>
         `;
       }
       const resolvedImg = psResolveMediaUrl(rawRef);
-      return `<img src="${escapeHtmlSafely(resolvedImg)}" loading="lazy" alt="Private moment" class="w-full max-h-80 object-cover rounded-xl border border-white/12 cursor-zoom-in" onclick="psOpenSingleLightbox('${escapeHtmlSafely(resolvedImg)}')" />`;
+      const currentImgIdx = imgIdx++;
+      return `
+        <img
+          src="${escapeHtmlSafely(resolvedImg)}"
+          loading="lazy"
+          alt="Private moment"
+          class="${isSingle ? 'ps-media-img-single' : 'ps-media-tile'}"
+          onclick="psOpenMomentLightbox('${escapeHtmlSafely(m.id)}', ${currentImgIdx})"
+        />
+      `;
     }).join('');
 
     const comments = Array.isArray(m.comments) ? m.comments : [];
     const replyTarget = psReplyTargets[m.id] || null;
+    const likedByMe = Array.isArray(m.likedBy) && Boolean(psMemberId) && m.likedBy.includes(psMemberId);
 
     return `
-      <article class="ps-glass-card p-5 space-y-3">
-        <div class="flex items-center justify-between gap-2">
-          <div class="flex items-center gap-2 font-mono-code text-[11px] opacity-75">
-            <span class="${isCouple ? 'text-rose-300' : 'text-amber-300'} font-semibold">${escapeHtmlSafely(m.authorName || 'Rudy')}</span>
-            <span>·</span>
-            <span>${psFormatTimeShort(m.createdAt)}</span>
-            <span class="px-2 py-0.5 rounded-full border border-white/12 text-[10px]">${escapeHtmlSafely(m.tag || '')}</span>
+      <article class="ps-card">
+        <div class="ps-moment-head">
+          <div class="ps-author-row">
+            ${rudyAvatar ? `<img src="${escapeHtmlSafely(rudyAvatar)}" alt="${escapeHtmlSafely(m.authorName || 'Rudy')}" class="ps-avatar" />` : ''}
+            <div style="min-width:0;">
+              <div class="ps-author-name">${escapeHtmlSafely(m.authorName || 'Rudy')}</div>
+              <div class="ps-meta-line font-mono-code">
+                <span>${psFormatTimeShort(m.createdAt)}</span>
+                ${m.tag ? `<span class="ps-tag-pill">${escapeHtmlSafely(m.tag)}</span>` : ''}
+              </div>
+            </div>
           </div>
-          ${psCanEdit() ? `<button type="button" onclick="psDeleteMoment('${escapeHtmlSafely(m.id)}')" class="text-xs opacity-55 hover:text-rose-400 cursor-pointer">Delete</button>` : ''}
+          ${psCanEdit() ? `<button type="button" onclick="psDeleteMoment('${escapeHtmlSafely(m.id)}')" class="ps-btn-text is-danger">Delete</button>` : ''}
         </div>
-        ${m.content ? `<p class="text-sm leading-relaxed whitespace-pre-wrap">${escapeHtmlSafely(m.content)}</p>` : ''}
-        ${mediaHtml ? `<div class="grid ${m.mediaUrls.length > 1 ? 'grid-cols-2' : 'grid-cols-1'} gap-2">${mediaHtml}</div>` : ''}
-        <div class="pt-2 border-t border-white/10 flex items-center justify-between text-xs">
-          <button type="button" onclick="psToggleLikeMoment('${escapeHtmlSafely(m.id)}')" class="px-2.5 py-1 rounded-full border border-white/12 hover:border-rose-300/45 transition cursor-pointer">
-            ♥ ${Number(m.likes) || 0}
+
+        ${m.content ? `<div class="ps-moment-body">${escapeHtmlSafely(m.content)}</div>` : ''}
+        ${mediaItemsHtml ? `<div class="ps-media-grid ${gridClass}">${mediaItemsHtml}</div>` : ''}
+
+        <div class="ps-moment-foot">
+          <button
+            type="button"
+            onclick="psToggleLikeMoment('${escapeHtmlSafely(m.id)}')"
+            class="ps-like-btn ${likedByMe ? 'is-liked' : ''}"
+            ${likedByMe ? 'disabled aria-pressed="true" title="Already liked (1 like per friend)"' : 'aria-pressed="false" title="Like"'}
+          >
+            <span>${likedByMe ? '♥' : '♡'}</span>
+            <span>${Number(m.likes) || 0}</span>
           </button>
-          <span class="font-mono-code text-[10px] opacity-55">${comments.length} replies</span>
+          <span class="font-mono-code" style="font-size:11px;color:var(--ps-muted);">${comments.length} ${comments.length === 1 ? 'reply' : 'replies'}</span>
         </div>
+
         ${comments.length > 0 ? `
-          <div class="space-y-1.5 pt-1">
+          <div class="ps-comments-wrap">
             ${comments.map(c => `
-              <div class="rounded-xl px-3 py-2 bg-black/20 border border-white/8 text-xs flex items-start justify-between gap-2">
-                <div>
-                  <span class="font-medium ${c.authorRole === 'partner' ? 'text-rose-300' : 'text-amber-200'}">${escapeHtmlSafely(c.authorName)}</span>
-                  ${c.replyToAuthor ? `<span class="opacity-55"> ↳ @${escapeHtmlSafely(c.replyToAuthor)}</span>` : ''}
-                  <span class="opacity-90 ml-1">${escapeHtmlSafely(c.content)}</span>
+              <div class="ps-comment-item">
+                <div style="min-width:0;flex:1;">
+                  <span class="ps-comment-author ${c.authorRole === 'admin' ? 'is-admin' : ''}">${escapeHtmlSafely(c.authorName)}</span>
+                  ${c.replyToAuthor ? `<span class="ps-comment-reply-tag"> ↳ @${escapeHtmlSafely(c.replyToAuthor)}</span>` : ''}
+                  <span style="margin-left:6px;">${escapeHtmlSafely(c.content)}</span>
                 </div>
-                <div class="flex items-center gap-2 shrink-0 opacity-60">
-                  <button type="button" onclick="psSetReplyTarget('${escapeHtmlSafely(m.id)}', '${escapeHtmlSafely(c.id)}', '${escapeHtmlSafely(c.authorName)}')" class="hover:opacity-100 cursor-pointer">Reply</button>
-                  ${psCanEdit() ? `<button type="button" onclick="psDeletePrivateComment('${escapeHtmlSafely(m.id)}', '${escapeHtmlSafely(c.id)}')" class="hover:text-rose-400 cursor-pointer">✕</button>` : ''}
+                <div style="display:inline-flex;align-items:center;gap:6px;flex-shrink:0;">
+                  <button type="button" onclick="psSetReplyTarget('${escapeHtmlSafely(m.id)}', '${escapeHtmlSafely(c.id)}', '${escapeHtmlSafely(c.authorName)}')" class="ps-btn-text">Reply</button>
+                  ${psCanEdit() ? `<button type="button" onclick="psDeletePrivateComment('${escapeHtmlSafely(m.id)}', '${escapeHtmlSafely(c.id)}')" class="ps-btn-text is-danger" aria-label="Delete comment">✕</button>` : ''}
                 </div>
               </div>
             `).join('')}
           </div>
         ` : ''}
-        <form onsubmit="psSubmitPrivateComment(event, '${escapeHtmlSafely(m.id)}')" class="flex items-center gap-2 pt-1">
+
+        <form onsubmit="psSubmitPrivateComment(event, '${escapeHtmlSafely(m.id)}')" class="ps-comment-form">
           <input
             type="text"
             maxlength="800"
+            ${quotaReached ? 'disabled' : ''}
             value="${escapeHtmlSafely(psReplyDrafts[m.id] || '')}"
             oninput="psReplyDrafts['${escapeHtmlSafely(m.id)}'] = this.value"
-            placeholder="${replyTarget ? `Reply to @${replyTarget.name} as ${psAuthorName}...` : `Comment as ${psAuthorName}${psSpace === 'friends' ? ' (locked)' : ''}...`}"
-            class="admin-input flex-1 text-xs"
+            placeholder="${quotaReached ? `Daily limit (${qLimit}) reached · resets 00:00 Beijing time` : (replyTarget ? `Reply to @${replyTarget.name} as ${psAuthorName}...` : `Comment as ${psAuthorName} (fixed name)...`)}"
+            class="ps-input"
           />
-          ${replyTarget ? `<button type="button" onclick="delete psReplyTargets['${escapeHtmlSafely(m.id)}']; psRenderSpace();" class="text-[11px] opacity-60 cursor-pointer">✕</button>` : ''}
-          <button type="submit" class="px-3 py-1.5 rounded-lg border border-white/15 bg-white/8 hover:bg-white/14 text-xs cursor-pointer">Send</button>
+          ${replyTarget ? `<button type="button" onclick="delete psReplyTargets['${escapeHtmlSafely(m.id)}']; psRenderSpace();" class="ps-btn-text" title="Cancel reply">✕</button>` : ''}
+          <button type="submit" ${quotaReached ? 'disabled' : ''} class="ps-btn-ghost">Send</button>
         </form>
       </article>
     `;
   }).join('');
 
-  return `${composerHtml}<div class="${isCouple ? 'ps-polaroid-grid' : 'space-y-4'}">${cardsHtml}</div>`;
+  return `${sectionBar}${composerHtml}<div style="display:flex;flex-direction:column;gap:14px;">${cardsHtml}</div>`;
+}
+
+function psOpenMomentLightbox(momentId, startIdx = 0) {
+  const m = (psVault.moments || []).find(x => x.id === momentId);
+  if (!m) return;
+  const images = (Array.isArray(m.mediaUrls) ? m.mediaUrls : [])
+    .filter(rawRef => !psIsVideoRef(rawRef, m.mediaType))
+    .map(rawRef => psResolveMediaUrl(rawRef))
+    .filter(Boolean)
+    .map(src => ({ src, caption: m.content || '' }));
+  if (images.length === 0) return;
+  if (typeof openImageLightbox === 'function') {
+    openImageLightbox(images, '', startIdx);
+  } else {
+    window.open(images[startIdx] ? images[startIdx].src : images[0].src, '_blank', 'noopener');
+  }
 }
 
 function psPickComposerMedia(event) {
@@ -547,7 +615,7 @@ async function psSubmitNewMoment(event) {
   const textEl = document.getElementById('ps-moment-text');
   const tagEl = document.getElementById('ps-moment-tag');
   const content = textEl ? textEl.value.trim() : '';
-  const tag = tagEl ? tagEl.value.trim() : (psSpace === 'couple' ? '#OurMemory' : '#InnerCircle');
+  const tag = tagEl ? tagEl.value.trim() : '#InnerCircle';
   if (!content && psComposerFiles.length === 0) return;
 
   psIsSaving = true;
@@ -571,6 +639,7 @@ async function psSubmitNewMoment(event) {
       tag,
       mediaUrls,
       mediaType,
+      likedBy: [],
       likes: 0,
       authorName: psAuthorName,
       authorRole: psRole,
@@ -592,6 +661,7 @@ async function psSubmitNewMoment(event) {
 
 async function psDeleteMoment(momentId) {
   if (!psCanEdit()) return;
+  if (!window.confirm('Delete this private moment and its media?')) return;
   const target = psVault.moments.find(m => m.id === momentId);
   if (!target) return;
   psVault.moments = psVault.moments.filter(m => m.id !== momentId);
@@ -601,11 +671,15 @@ async function psDeleteMoment(momentId) {
 }
 
 async function psToggleLikeMoment(momentId) {
+  const target = (psVault.moments || []).find(m => m.id === momentId);
+  if (target && Array.isArray(target.likedBy) && psMemberId && target.likedBy.includes(psMemberId)) {
+    return;
+  }
   const headers = await psGetAdminOrPrivateHeaders({ 'Content-Type': 'application/json' });
   const res = await fetch(`${R2_UPLOAD_ENDPOINT}/private-interact`, {
     method: 'POST',
     headers,
-    body: JSON.stringify({ space: psSpace, action: 'like', momentId })
+    body: JSON.stringify({ space: 'friends', action: 'like', momentId })
   });
   const json = await res.json().catch(() => ({}));
   if (res.ok && json.ok && json.moment) {
@@ -630,7 +704,7 @@ async function psSubmitPrivateComment(event, momentId) {
     method: 'POST',
     headers,
     body: JSON.stringify({
-      space: psSpace,
+      space: 'friends',
       action: 'comment',
       momentId,
       content,
@@ -657,7 +731,7 @@ async function psDeletePrivateComment(momentId, commentId) {
   const res = await fetch(`${R2_UPLOAD_ENDPOINT}/private-interact`, {
     method: 'POST',
     headers,
-    body: JSON.stringify({ space: psSpace, action: 'deleteComment', momentId, commentId })
+    body: JSON.stringify({ space: 'friends', action: 'deleteComment', momentId, commentId })
   });
   const json = await res.json().catch(() => ({}));
   if (res.ok && json.ok && json.moment) {
@@ -667,112 +741,113 @@ async function psDeletePrivateComment(momentId, commentId) {
   }
 }
 
-async function psSaveCoupleProfileForm(event) {
-  event.preventDefault();
-  if (!psCanEdit() || psSpace !== 'couple') return;
-  const partnerDisplayName = (document.getElementById('ps-cp-name')?.value || '').trim().slice(0, 40) || 'Her';
-  const coupleStartDate = (document.getElementById('ps-cp-date')?.value || '').trim();
-  const coupleSubtitle = (document.getElementById('ps-cp-sub')?.value || '').trim().slice(0, 140);
-  await psSaveSpaceVault({ partnerDisplayName, coupleStartDate, coupleSubtitle });
-  psMeta.partnerDisplayName = partnerDisplayName;
-  psMeta.coupleStartDate = coupleStartDate;
-  psMeta.coupleSubtitle = coupleSubtitle;
-  psEditingCoupleProfile = false;
-  psRenderSpace();
-}
-
-async function psUploadPartnerAvatar(event) {
-  const file = event.target.files && event.target.files[0];
-  event.target.value = '';
-  if (!file || !psCanEdit() || psSpace !== 'couple') return;
-  const uri = await psUploadEncryptedMedia(file);
-  if (psMeta.partnerAvatarUri) psDeleteRemoteAssetIfOwned(psMeta.partnerAvatarUri);
-  psMeta.partnerAvatarUri = uri;
-  await psSaveSpaceVault({ partnerAvatarUri: uri });
-  psRenderSpace();
-}
-
 function psOpenSingleLightbox(url) {
   if (typeof openImageLightbox === 'function') {
-    openImageLightbox([{ src: url, caption: '' }], 0);
+    openImageLightbox([{ src: url, caption: '' }], '', 0);
   } else {
     window.open(url, '_blank', 'noopener');
   }
 }
 
 /* ========================================================================
-   COUPLE / FRIENDS ART MUSIC & PRIVATE NOTES (WITH R2 AUDIO + GH COVERS)
+   FRIENDS CIRCLE MUSIC (R2 AUDIO + ENCRYPTED GITHUB COVERS)
    ======================================================================== */
-function psBuildArtTabHtml(isCouple) {
+function psBuildArtTabHtml() {
   const tracks = Array.isArray(psVault.tracks) ? psVault.tracks : [];
   const active = tracks.find(t => t.id === psActiveAudioId) || tracks[0] || null;
-  const addPanel = psCanEdit()
-    ? `
-      <div class="flex justify-end mb-3">
-        <button type="button" onclick="psShowAddTrack = !psShowAddTrack; psRenderSpace();" class="px-3.5 py-1.5 rounded-full text-xs font-medium ${isCouple ? 'bg-rose-500 text-white' : 'bg-[#0a84ff] text-white'} cursor-pointer">
-          ${psShowAddTrack ? 'Close Form' : '+ Add Vinyl / Song'}
+  const pct = psAudioDuration > 0 ? Math.min(100, Math.round((psAudioCurrentTime / psAudioDuration) * 1000) / 10) : 0;
+
+  const sectionBar = `
+    <div class="ps-section-bar">
+      <span class="ps-count-label font-mono-code">${tracks.length} ${tracks.length === 1 ? 'private track' : 'private tracks'}</span>
+      ${psCanEdit() ? `
+        <button type="button" onclick="psShowAddTrack = !psShowAddTrack; psRenderSpace();" class="ps-btn-primary">
+          ${psShowAddTrack ? 'Close Form' : '+ Add Track'}
         </button>
-      </div>
-      ${psShowAddTrack ? `
-        <form onsubmit="psSubmitNewTrack(event)" class="ps-glass-card p-5 space-y-3 mb-5 text-xs">
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-            <input id="ps-tr-title" type="text" required maxlength="100" placeholder="Song title..." class="admin-input w-full" />
-            <input id="ps-tr-artist" type="text" maxlength="80" placeholder="Artist..." class="admin-input w-full" />
-          </div>
-          <textarea id="ps-tr-review" rows="2" maxlength="1200" placeholder="Why this song belongs here..." class="admin-input w-full"></textarea>
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex flex-wrap gap-2">
-              <label class="px-3 py-1.5 rounded-lg border border-white/15 cursor-pointer">🎵 Audio File (R2) <input id="ps-tr-audio" type="file" accept="audio/*" required class="hidden" /></label>
-              <label class="px-3 py-1.5 rounded-lg border border-white/15 cursor-pointer">🖼 Cover (Encrypted GH) <input id="ps-tr-cover" type="file" accept="image/*" class="hidden" /></label>
-            </div>
-            <button type="submit" class="px-4 py-1.5 rounded-lg bg-rose-500 text-white font-medium cursor-pointer">Upload &amp; Add ↵</button>
-          </div>
-          <p id="ps-tr-status" class="font-mono-code text-[11px] text-amber-300"></p>
-        </form>
       ` : ''}
+    </div>
+  `;
+
+  const addForm = (psCanEdit() && psShowAddTrack)
+    ? `
+      <form onsubmit="psSubmitNewTrack(event)" class="ps-card" style="display:flex;flex-direction:column;gap:12px;">
+        <div class="ps-tracks-grid">
+          <input id="ps-tr-title" type="text" required maxlength="100" placeholder="Song title..." class="ps-input" />
+          <input id="ps-tr-artist" type="text" maxlength="80" placeholder="Artist..." class="ps-input" />
+        </div>
+        <textarea id="ps-tr-review" rows="2" maxlength="1200" placeholder="Why this song belongs here..." class="ps-textarea"></textarea>
+        <div class="ps-section-bar">
+          <div style="display:flex;flex-wrap:wrap;gap:8px;">
+            <label class="ps-btn-ghost" style="cursor:pointer;">🎵 Audio File (R2) <input id="ps-tr-audio" type="file" accept="audio/*" required class="hidden" /></label>
+            <label class="ps-btn-ghost" style="cursor:pointer;">🖼 Cover (Encrypted GH) <input id="ps-tr-cover" type="file" accept="image/*" class="hidden" /></label>
+          </div>
+          <button type="submit" class="ps-btn-primary">Upload &amp; Add ↵</button>
+        </div>
+        <p id="ps-tr-status" class="font-mono-code" style="margin:0;font-size:11px;color:var(--ps-accent-text);"></p>
+      </form>
     `
     : '';
 
   const playerBar = active
     ? `
-      <div class="ps-glass-card p-4 mb-4 flex items-center justify-between gap-3">
-        <div class="flex items-center gap-3 min-w-0">
-          <div class="w-12 h-12 rounded-xl overflow-hidden bg-black/40 border border-white/15 shrink-0">
-            ${active.coverUrl ? `<img src="${escapeHtmlSafely(psResolveMediaUrl(active.coverUrl))}" class="w-full h-full object-cover" />` : `<div class="w-full h-full flex items-center justify-center text-sm">♫</div>`}
+      <div class="ps-card ps-card-sm ps-player-bar">
+        <div class="ps-player-top">
+          <div style="display:flex;align-items:center;gap:12px;min-width:0;">
+            <div class="ps-track-cover">
+              ${active.coverUrl ? `<img src="${escapeHtmlSafely(psResolveMediaUrl(active.coverUrl))}" alt="${escapeHtmlSafely(active.title)}" />` : '♫'}
+            </div>
+            <div style="min-width:0;">
+              <div style="font-weight:600;font-size:14px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtmlSafely(active.title)}</div>
+              <div style="font-size:12px;color:var(--ps-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtmlSafely(active.artist || 'Curated')}</div>
+            </div>
           </div>
-          <div class="min-w-0">
-            <p class="font-medium text-sm truncate">${escapeHtmlSafely(active.title)}</p>
-            <p class="text-xs opacity-65 truncate">${escapeHtmlSafely(active.artist || 'Curated')}</p>
-          </div>
+          <button type="button" onclick="psPlayTrackById('${escapeHtmlSafely(active.id)}')" class="ps-btn-primary">
+            ${psIsPlayingAudio && psActiveAudioId === active.id ? '❚❚ Pause' : '▶ Play'}
+          </button>
         </div>
-        <button type="button" onclick="psPlayTrackById('${escapeHtmlSafely(active.id)}')" class="px-4 py-2 rounded-full text-xs font-medium ${isCouple ? 'bg-rose-500 text-white' : 'bg-[#0a84ff] text-white'} shrink-0 cursor-pointer">
-          ${psIsPlayingAudio && psActiveAudioId === active.id ? '❚❚ Pause' : '▶ Play'}
-        </button>
+        <div class="ps-player-progress font-mono-code">
+          <span id="ps-audio-cur">${psFormatAudioClock(psAudioCurrentTime)}</span>
+          <input
+            id="ps-audio-range"
+            type="range"
+            min="0"
+            max="100"
+            step="0.1"
+            value="${pct}"
+            oninput="psSeekAudioPercent(this.value)"
+            class="ps-range"
+            aria-label="Audio progress"
+          />
+          <span id="ps-audio-dur">${psFormatAudioClock(psAudioDuration)}</span>
+        </div>
       </div>
     `
     : '';
 
   const listHtml = tracks.length > 0
-    ? `<div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-        ${tracks.map(t => `
-          <div class="ps-glass-card p-4 flex items-start gap-3">
-            <button type="button" onclick="psPlayTrackById('${escapeHtmlSafely(t.id)}')" class="w-14 h-14 rounded-xl overflow-hidden bg-black/50 border border-white/15 shrink-0 relative cursor-pointer">
-              ${t.coverUrl ? `<img src="${escapeHtmlSafely(psResolveMediaUrl(t.coverUrl))}" class="w-full h-full object-cover" />` : `<div class="w-full h-full flex items-center justify-center">♫</div>`}
-            </button>
-            <div class="min-w-0 flex-1">
-              <div class="flex items-center justify-between gap-2">
-                <h4 class="font-medium text-sm truncate">${escapeHtmlSafely(t.title)}</h4>
-                ${psCanEdit() ? `<button type="button" onclick="psDeleteTrack('${escapeHtmlSafely(t.id)}')" class="text-[11px] opacity-55 hover:text-rose-400 cursor-pointer">✕</button>` : ''}
+    ? `<div class="ps-tracks-grid">
+        ${tracks.map(t => {
+          const isCurrent = psActiveAudioId === t.id;
+          return `
+            <div class="ps-card ps-card-sm ps-track-card ${isCurrent ? 'is-playing' : ''}">
+              <button type="button" onclick="psPlayTrackById('${escapeHtmlSafely(t.id)}')" class="ps-track-thumb-btn" title="Play ${escapeHtmlSafely(t.title)}">
+                ${t.coverUrl ? `<img src="${escapeHtmlSafely(psResolveMediaUrl(t.coverUrl))}" alt="${escapeHtmlSafely(t.title)}" />` : '♫'}
+              </button>
+              <div style="min-width:0;flex:1;">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                  <div style="font-weight:600;font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtmlSafely(t.title)}</div>
+                  ${psCanEdit() ? `<button type="button" onclick="psDeleteTrack('${escapeHtmlSafely(t.id)}')" class="ps-btn-text is-danger" aria-label="Delete track">✕</button>` : ''}
+                </div>
+                <div style="font-size:12px;color:var(--ps-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtmlSafely(t.artist)}</div>
+                ${t.review ? `<p style="margin:6px 0 0;font-size:12.5px;line-height:1.55;color:var(--ps-text);opacity:0.88;">${escapeHtmlSafely(t.review)}</p>` : ''}
               </div>
-              <p class="text-xs opacity-65 truncate">${escapeHtmlSafely(t.artist)}</p>
-              ${t.review ? `<p class="text-xs opacity-80 mt-1.5 leading-relaxed">${escapeHtmlSafely(t.review)}</p>` : ''}
             </div>
-          </div>
-        `).join('')}
+          `;
+        }).join('')}
       </div>`
-    : `<div class="ps-glass-card p-10 text-center text-sm opacity-65">No private tracks added yet.</div>`;
+    : `<div class="ps-card ps-empty-state">No private tracks added yet.</div>`;
 
-  return `${addPanel}${playerBar}${listHtml}`;
+  return `${sectionBar}${addForm}${playerBar}${listHtml}`;
 }
 
 async function psSubmitNewTrack(event) {
@@ -800,12 +875,12 @@ async function psSubmitNewTrack(event) {
       id: `ptr-${Date.now()}`,
       title,
       artist,
-      mood: psSpace === 'couple' ? 'OUR SOUNDTRACK' : 'PRIVATE VINYL',
+      mood: 'PRIVATE VINYL',
       review,
       audioUrl: audioUp.url,
       audioKey: audioUp.key || '',
       coverUrl,
-      accent: psSpace === 'couple' ? '#9e3b5c' : '#b8944f',
+      accent: '#5e5ce6',
       createdAt: new Date().toISOString()
     });
     await psSaveSpaceVault();
@@ -816,25 +891,63 @@ async function psSubmitNewTrack(event) {
   }
 }
 
+function psEnsureAudioEl() {
+  if (psAudioEl) return psAudioEl;
+  psAudioEl = new Audio();
+  psAudioEl.preload = 'none';
+  psAudioEl.addEventListener('loadedmetadata', () => {
+    psAudioDuration = Number(psAudioEl.duration) || 0;
+    psUpdateAudioClockDom();
+  });
+  psAudioEl.addEventListener('timeupdate', () => {
+    psAudioCurrentTime = Number(psAudioEl.currentTime) || 0;
+    if (!psAudioDuration && psAudioEl.duration) psAudioDuration = Number(psAudioEl.duration) || 0;
+    psUpdateAudioClockDom();
+  });
+  psAudioEl.addEventListener('ended', () => {
+    psIsPlayingAudio = false;
+    psAudioCurrentTime = 0;
+    psRenderSpace();
+  });
+  return psAudioEl;
+}
+
+function psUpdateAudioClockDom() {
+  const curEl = document.getElementById('ps-audio-cur');
+  const durEl = document.getElementById('ps-audio-dur');
+  const rangeEl = document.getElementById('ps-audio-range');
+  if (curEl) curEl.textContent = psFormatAudioClock(psAudioCurrentTime);
+  if (durEl) durEl.textContent = psFormatAudioClock(psAudioDuration);
+  if (rangeEl && psAudioDuration > 0) {
+    rangeEl.value = String(Math.min(100, (psAudioCurrentTime / psAudioDuration) * 100));
+  }
+}
+
+function psSeekAudioPercent(val) {
+  if (!psAudioEl || !psAudioDuration) return;
+  const ratio = Math.max(0, Math.min(1, Number(val) / 100));
+  psAudioEl.currentTime = ratio * psAudioDuration;
+  psAudioCurrentTime = psAudioEl.currentTime;
+  psUpdateAudioClockDom();
+}
+
 function psPlayTrackById(trackId) {
   const track = (psVault.tracks || []).find(t => t.id === trackId);
   if (!track || !track.audioUrl) return;
-  if (!psAudioEl) {
-    psAudioEl = new Audio();
-    psAudioEl.preload = 'none';
-    psAudioEl.addEventListener('ended', () => { psIsPlayingAudio = false; psRenderSpace(); });
-  }
+  const audio = psEnsureAudioEl();
   if (psActiveAudioId === track.id && psIsPlayingAudio) {
-    psAudioEl.pause();
+    audio.pause();
     psIsPlayingAudio = false;
     psRenderSpace();
     return;
   }
   if (psActiveAudioId !== track.id) {
-    psAudioEl.src = track.audioUrl;
+    audio.src = track.audioUrl;
     psActiveAudioId = track.id;
+    psAudioCurrentTime = 0;
+    psAudioDuration = 0;
   }
-  psAudioEl.play().then(() => {
+  audio.play().then(() => {
     psIsPlayingAudio = true;
     psRenderSpace();
   }).catch(() => {});
@@ -842,8 +955,14 @@ function psPlayTrackById(trackId) {
 
 async function psDeleteTrack(trackId) {
   if (!psCanEdit()) return;
+  if (!window.confirm('Delete this private track?')) return;
   const target = psVault.tracks.find(t => t.id === trackId);
   if (!target) return;
+  if (psActiveAudioId === trackId && psAudioEl) {
+    try { psAudioEl.pause(); } catch (_e) {}
+    psIsPlayingAudio = false;
+    psActiveAudioId = '';
+  }
   psVault.tracks = psVault.tracks.filter(t => t.id !== trackId);
   if (target.coverUrl) psDeleteRemoteAssetIfOwned(target.coverUrl);
   if (target.audioKey && /^pa-/.test(target.audioKey)) {
@@ -854,48 +973,52 @@ async function psDeleteTrack(trackId) {
   psRenderSpace();
 }
 
-function psBuildNotesTabHtml(isCouple) {
+/* ========================================================================
+   FRIENDS CIRCLE PRIVATE NOTES
+   ======================================================================== */
+function psBuildNotesTabHtml() {
   const notes = (psVault.notes && Array.isArray(psVault.notes.notes)) ? psVault.notes.notes : [];
   const active = notes.find(n => n.id === psSelectedNoteId) || notes[0] || null;
   if (active) psSelectedNoteId = active.id;
 
   const listHtml = `
-    <div class="space-y-2.5">
+    <div class="ps-notes-sidebar">
       ${psCanEdit() ? `
-        <button type="button" onclick="psCreateNewPrivateNote()" class="w-full py-2.5 rounded-xl text-xs font-medium ${isCouple ? 'bg-rose-500 text-white' : 'bg-[#0a84ff] text-white'} cursor-pointer">
-          + ${isCouple ? 'Write a New Letter' : 'New Private Note'}
+        <button type="button" onclick="psCreateNewPrivateNote()" class="ps-btn-primary" style="width:100%;padding:8px 14px;">
+          + New Private Note
         </button>
       ` : ''}
-      ${notes.length === 0 ? `<div class="ps-glass-card p-6 text-center text-xs opacity-65">No notes yet.</div>` : notes.map(n => `
-        <div
+      ${notes.length === 0 ? `<div class="ps-card ps-empty-state" style="padding:24px 14px;">No notes yet.</div>` : notes.map(n => `
+        <button
+          type="button"
           onclick="psSelectedNoteId = '${escapeHtmlSafely(n.id)}'; psEditingNoteMode = false; psRenderSpace();"
-          class="${isCouple ? 'ps-envelope-card' : 'ps-glass-card p-3.5 cursor-pointer'} ${active && active.id === n.id ? 'ring-2 ring-rose-400/50' : ''}"
+          class="ps-note-item ${active && active.id === n.id ? 'is-active' : ''}"
         >
-          <div class="flex items-center justify-between gap-2">
-            <span class="font-medium text-sm truncate">${isCouple ? '✉ ' : ''}${escapeHtmlSafely(n.title)}</span>
-            <span class="font-mono-code text-[10px] opacity-55 shrink-0">${escapeHtmlSafely(n.authorName || 'Rudy')}</span>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <span style="font-weight:600;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtmlSafely(n.title)}</span>
+            <span class="font-mono-code" style="font-size:10px;color:var(--ps-muted);flex-shrink:0;">${escapeHtmlSafely(n.authorName || 'Rudy')}</span>
           </div>
-          <p class="text-xs opacity-65 truncate mt-1">${escapeHtmlSafely(String(n.content || '').slice(0, 70))}</p>
-        </div>
+          <p style="margin:4px 0 0;font-size:11.5px;color:var(--ps-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtmlSafely(String(n.content || '').slice(0, 70))}</p>
+        </button>
       `).join('')}
     </div>
   `;
 
-  let detailHtml = `<div class="ps-glass-card p-10 text-center text-xs opacity-60">Select a letter or note to read.</div>`;
+  let detailHtml = `<div class="ps-card ps-empty-state">Select a note to read.</div>`;
   if (active) {
     if (psCanEdit() && psEditingNoteMode) {
       detailHtml = `
-        <form onsubmit="psSaveCurrentNoteForm(event)" class="ps-glass-card p-5 space-y-3">
-          <input id="ps-note-title-inp" type="text" maxlength="120" value="${escapeHtmlSafely(active.title)}" class="admin-input w-full text-sm font-medium" />
-          <textarea id="ps-note-body-inp" rows="12" class="admin-input w-full text-sm font-mono-code">${escapeHtmlSafely(active.content || '')}</textarea>
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <label class="px-3 py-1.5 rounded-lg border border-white/15 text-xs cursor-pointer">
+        <form onsubmit="psSaveCurrentNoteForm(event)" class="ps-card" style="display:flex;flex-direction:column;gap:12px;">
+          <input id="ps-note-title-inp" type="text" maxlength="120" value="${escapeHtmlSafely(active.title)}" class="ps-input" style="font-weight:600;" />
+          <textarea id="ps-note-body-inp" rows="12" class="ps-textarea font-mono-code">${escapeHtmlSafely(active.content || '')}</textarea>
+          <div class="ps-section-bar">
+            <label class="ps-btn-ghost" style="cursor:pointer;">
               📎 Insert Encrypted Photo / Video
               <input type="file" accept="image/*,video/*" onchange="psInsertMediaIntoNote(event)" class="hidden" />
             </label>
-            <div class="flex items-center gap-2">
-              <button type="button" onclick="psEditingNoteMode = false; psRenderSpace();" class="px-3 py-1.5 rounded-lg border border-white/15 text-xs cursor-pointer">Cancel</button>
-              <button type="submit" class="px-4 py-1.5 rounded-lg ${isCouple ? 'bg-rose-500 text-white' : 'bg-[#0a84ff] text-white'} text-xs font-medium cursor-pointer">Save</button>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <button type="button" onclick="psEditingNoteMode = false; psRenderSpace();" class="ps-btn-ghost">Cancel</button>
+              <button type="submit" class="ps-btn-primary">Save</button>
             </div>
           </div>
         </form>
@@ -903,39 +1026,41 @@ function psBuildNotesTabHtml(isCouple) {
     } else {
       const rendered = psRenderSafeNoteMarkdown(active.content || '');
       detailHtml = `
-        <div class="ps-glass-card p-6 space-y-4">
-          <div class="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-white/10">
+        <div class="ps-card" style="display:flex;flex-direction:column;gap:16px;">
+          <div class="ps-section-bar" style="padding-bottom:12px;border-bottom:1px solid var(--ps-border);">
             <div>
-              <h3 class="font-serif-editorial text-2xl">${escapeHtmlSafely(active.title)}</h3>
-              <p class="font-mono-code text-[10px] opacity-60 mt-0.5">By ${escapeHtmlSafely(active.authorName || 'Rudy')} · ${psFormatTimeShort(active.updatedAt)}</p>
+              <h3 class="font-serif-editorial" style="margin:0;font-size:24px;line-height:1.25;">${escapeHtmlSafely(active.title)}</h3>
+              <p class="font-mono-code" style="margin:4px 0 0;font-size:10.5px;color:var(--ps-muted);">By ${escapeHtmlSafely(active.authorName || 'Rudy')} · ${psFormatTimeShort(active.updatedAt)}</p>
             </div>
             ${psCanEdit() ? `
-              <div class="flex items-center gap-2">
-                <button type="button" onclick="psEditingNoteMode = true; psRenderSpace();" class="px-3 py-1 rounded-lg border border-white/15 text-xs cursor-pointer">Edit</button>
-                <button type="button" onclick="psDeletePrivateNote('${escapeHtmlSafely(active.id)}')" class="px-3 py-1 rounded-lg border border-rose-400/30 text-rose-300 text-xs cursor-pointer">Delete</button>
+              <div style="display:flex;align-items:center;gap:8px;">
+                <button type="button" onclick="psEditingNoteMode = true; psRenderSpace();" class="ps-btn-ghost">Edit</button>
+                <button type="button" onclick="psDeletePrivateNote('${escapeHtmlSafely(active.id)}')" class="ps-btn-text is-danger">Delete</button>
               </div>
             ` : ''}
           </div>
-          <div class="text-sm leading-relaxed space-y-3 whitespace-pre-wrap">${rendered}</div>
+          <div class="ps-note-prose" style="white-space:pre-wrap;">${rendered}</div>
         </div>
       `;
     }
   }
 
-  return `<div class="grid grid-cols-1 md:grid-cols-[270px_minmax(0,1fr)] gap-4 items-start">${listHtml}${detailHtml}</div>`;
+  return `<div class="ps-notes-grid">${listHtml}${detailHtml}</div>`;
 }
 
 function psRenderSafeNoteMarkdown(md) {
   let html = escapeHtmlSafely(md || '');
+  html = html.replace(/^###\s+(.+)$/gm, '<h3>$1</h3>');
+  html = html.replace(/^##\s+(.+)$/gm, '<h2>$1</h2>');
   html = html.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (_m, alt, url) => {
     const resolved = psResolveMediaUrl(url);
     if (!resolved) return '';
-    return `<img src="${escapeHtmlSafely(resolved)}" alt="${alt}" class="max-h-96 rounded-xl border border-white/15 my-2" loading="lazy" />`;
+    return `<img src="${escapeHtmlSafely(resolved)}" alt="${alt}" loading="lazy" onclick="psOpenSingleLightbox('${escapeHtmlSafely(resolved)}')" />`;
   });
   html = html.replace(/@\[video\|([^|\]]*)(?:\|([^\]]*))?\]\(([^)\s]+)\)/g, (_m, _cap, poster, vid) => {
     const resolvedVid = psResolveMediaUrl(vid);
     const resolvedPoster = poster ? psResolveMediaUrl(poster) : '';
-    return `<video src="${escapeHtmlSafely(resolvedVid)}#t=0.1" ${resolvedPoster ? `poster="${escapeHtmlSafely(resolvedPoster)}"` : ''} controls playsinline preload="metadata" class="w-full max-h-80 rounded-xl border border-white/15 my-2 bg-black/70"></video>`;
+    return `<video src="${escapeHtmlSafely(resolvedVid)}#t=0.1" ${resolvedPoster ? `poster="${escapeHtmlSafely(resolvedPoster)}"` : ''} controls playsinline preload="metadata"></video>`;
   });
   html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
   return html;
@@ -946,7 +1071,7 @@ async function psCreateNewPrivateNote() {
   if (!psVault.notes || !Array.isArray(psVault.notes.notes)) psVault.notes = { folders: [], notes: [] };
   const newNote = {
     id: `pn-${Date.now()}`,
-    title: psSpace === 'couple' ? 'Untitled Letter' : 'Untitled Private Note',
+    title: 'Untitled Private Note',
     content: '',
     folderId: null,
     authorName: psAuthorName,
@@ -988,483 +1113,9 @@ async function psInsertMediaIntoNote(event) {
 
 async function psDeletePrivateNote(noteId) {
   if (!psCanEdit()) return;
+  if (!window.confirm('Delete this private note?')) return;
   psVault.notes.notes = (psVault.notes.notes || []).filter(n => n.id !== noteId);
   psSelectedNoteId = (psVault.notes.notes[0] && psVault.notes.notes[0].id) || '';
   await psSaveSpaceVault().catch(() => {});
   psRenderSpace();
-}
-
-/* ========================================================================
-   COUPLE 3D VINTAGE CINEMA PROJECTOR PHOTO WALL + SMPTE 3-2-1 + SCRUBBING
-   ======================================================================== */
-function psCollectCinemaSlides() {
-  const slides = [];
-  for (const m of (psVault.moments || [])) {
-    for (const rawRef of (m.mediaUrls || [])) {
-      const isVid = psIsVideoRef(rawRef, m.mediaType);
-      const parsed = isVid ? psParseVideoAndPoster(rawRef) : { cleanUrl: psResolveMediaUrl(rawRef), posterUrl: '' };
-      if (!parsed.cleanUrl) continue;
-      slides.push({
-        id: m.id,
-        isVideo: isVid,
-        src: parsed.cleanUrl,
-        poster: parsed.posterUrl,
-        caption: m.content || '',
-        date: psFormatTimeShort(m.createdAt),
-        authorName: m.authorName || 'Rudy',
-        likes: Number(m.likes) || 0
-      });
-    }
-  }
-  return slides;
-}
-
-function psToggleCoupleCinemaMode() {
-  if (psCoupleMomentMode === 'cinema') {
-    psStopCinemaProjector();
-    psCoupleMomentMode = 'feed';
-  } else {
-    psCinemaSlides = psCollectCinemaSlides();
-    psCinemaIdx = 0;
-    psCinemaReelAngle = 0;
-    psCoupleMomentMode = 'cinema';
-  }
-  psRenderSpace();
-}
-
-function psPlaySynthTone(kind) {
-  if (!psCinemaSoundOn) return;
-  try {
-    const AudioCtor = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtor) return;
-    if (!psAudioCtx) psAudioCtx = new AudioCtor();
-    if (psAudioCtx.state === 'suspended') psAudioCtx.resume().catch(() => {});
-
-    const now = psAudioCtx.currentTime;
-    const osc = psAudioCtx.createOscillator();
-    const gain = psAudioCtx.createGain();
-    if (kind === 'beep') {
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(520, now);
-      gain.gain.setValueAtTime(0.055, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
-      osc.connect(gain); gain.connect(psAudioCtx.destination);
-      osc.start(now); osc.stop(now + 0.15);
-    } else if (kind === 'start') {
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(880, now);
-      gain.gain.setValueAtTime(0.05, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
-      osc.connect(gain); gain.connect(psAudioCtx.destination);
-      osc.start(now); osc.stop(now + 0.23);
-    } else {
-      // Gentle mechanical ratchet click when rotating reels
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(210, now);
-      osc.frequency.exponentialRampToValueAtTime(95, now + 0.03);
-      gain.gain.setValueAtTime(0.045, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.035);
-      osc.connect(gain); gain.connect(psAudioCtx.destination);
-      osc.start(now); osc.stop(now + 0.04);
-    }
-  } catch (_e) {}
-}
-
-function psToggleCinemaSound() {
-  psCinemaSoundOn = !psCinemaSoundOn;
-  const btn = document.getElementById('cinema-sound-btn');
-  if (btn) btn.textContent = psCinemaSoundOn ? '🔊 Sound ON' : '🔇 Muted';
-}
-
-function psBuildCinemaProjectorHtml() {
-  if (psCinemaSlides.length === 0) {
-    return `
-      <div class="ps-glass-card p-10 text-center space-y-3">
-        <p class="text-sm opacity-75">Add a photo or video moment first to start your 3D Private Screening Room.</p>
-        <button type="button" onclick="psToggleCoupleCinemaMode()" class="px-4 py-1.5 rounded-full bg-rose-500 text-white text-xs cursor-pointer">▤ 返回普通列表</button>
-      </div>
-    `;
-  }
-
-  return `
-    <div id="cinema-stage-wrap" class="cinema-stage-wrap">
-      <canvas id="cinema-dust-canvas" class="cinema-dust-canvas" aria-hidden="true"></canvas>
-
-      <div class="relative z-10 flex flex-wrap items-center justify-between gap-2 px-4 pt-3.5">
-        <div class="flex items-center gap-2">
-          <button type="button" onclick="psToggleCoupleCinemaMode()" class="px-3 py-1 rounded-full text-[11px] border border-white/18 bg-black/45 hover:bg-white/15 text-amber-100 cursor-pointer">▤ 返回普通列表</button>
-          <button id="cinema-sound-btn" type="button" onclick="psToggleCinemaSound()" class="px-3 py-1 rounded-full text-[11px] border border-white/15 bg-black/45 hover:bg-white/15 text-amber-100 cursor-pointer">${psCinemaSoundOn ? '🔊 Sound ON' : '🔇 Muted'}</button>
-        </div>
-        <div class="flex items-center gap-2 font-mono-code text-[11px] text-amber-100/80">
-          <span id="cinema-counter-badge">REEL 01 / ${String(psCinemaSlides.length).padStart(2, '0')}</span>
-          <button type="button" onclick="psOpenCurrentCinemaFullscreen()" class="px-2.5 py-1 rounded-full border border-white/18 bg-black/45 hover:bg-white/15 cursor-pointer">⛶ 大图</button>
-        </div>
-      </div>
-
-      <div id="cinema-theater-grid" class="cinema-theater-grid">
-        <!-- Silver Screen -->
-        <div id="cinema-screen-col" class="cinema-screen-column">
-          <div class="cinema-screen-frame">
-            <div class="cinema-screen-canvas">
-              <div id="cinema-media-slot" class="w-full h-full flex items-center justify-center"></div>
-              <div class="cinema-screen-vignette"></div>
-
-              <!-- SMPTE 3-2-1 Countdown Leader Overlay -->
-              <div id="cinema-countdown-overlay" class="cinema-countdown-overlay">
-                <svg viewBox="0 0 200 200" class="w-40 h-40">
-                  <line x1="100" y1="0" x2="100" y2="200" stroke="#222" stroke-width="1.2" opacity="0.55" />
-                  <line x1="0" y1="100" x2="200" y2="100" stroke="#222" stroke-width="1.2" opacity="0.55" />
-                  <circle cx="100" cy="100" r="78" fill="none" stroke="#f5f1e6" stroke-width="2.5" opacity="0.88" />
-                  <circle cx="100" cy="100" r="64" fill="none" stroke="#222" stroke-width="1.5" opacity="0.65" />
-                  <line x1="100" y1="100" x2="178" y2="100" stroke="#1c1917" stroke-width="2.2" class="cinema-radar-hand" />
-                  <text id="cinema-countdown-digit" x="100" y="124" text-anchor="middle" font-family="Georgia, serif" font-weight="bold" font-size="74" fill="#1c1917">3</text>
-                </svg>
-                <button type="button" onclick="psSkipCinemaCountdown()" class="absolute bottom-2.5 right-2.5 px-2.5 py-1 rounded bg-black/65 text-amber-100 font-mono-code text-[10px] tracking-wider uppercase cursor-pointer">SKIP ⏭</button>
-              </div>
-            </div>
-            <div class="mt-2.5 px-1 flex items-center justify-between gap-2 text-xs text-amber-50/85">
-              <p id="cinema-caption-text" class="truncate opacity-90"></p>
-              <span id="cinema-date-text" class="font-mono-code text-[10px] opacity-60 shrink-0"></span>
-            </div>
-          </div>
-        </div>
-
-        <!-- Interactive 3D Vintage Dual-Reel Projector -->
-        <div id="cinema-projector-col" class="cinema-projector-column">
-          <div id="cinema-projector-rig" class="cinema-projector-rig" title="Drag left/right or scrub reels to browse photos & videos">
-            <svg viewBox="0 0 280 230" class="w-full h-auto block">
-              <defs>
-                <linearGradient id="projMetal" x1="0" y1="0" x2="1" y2="1">
-                  <stop offset="0%" stop-color="#4b4744" />
-                  <stop offset="55%" stop-color="#272422" />
-                  <stop offset="100%" stop-color="#151312" />
-                </linearGradient>
-                <linearGradient id="reelRim" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" stop-color="#a8a29e" />
-                  <stop offset="50%" stop-color="#57534e" />
-                  <stop offset="100%" stop-color="#292524" />
-                </linearGradient>
-              </defs>
-
-              <!-- Supply Reel (Left) & Take-up Reel (Right) -->
-              <g id="cinema-reel-left" class="cinema-reel-group">
-                <circle cx="72" cy="58" r="46" fill="#181615" stroke="url(#reelRim)" stroke-width="5" />
-                <circle id="cinema-spool-left" cx="72" cy="58" r="36" fill="#090807" opacity="0.92" />
-                <path d="M72,14 L72,102 M28,58 L116,58 M41,27 L103,89 M103,27 L41,89" stroke="url(#reelRim)" stroke-width="5.5" stroke-linecap="round" />
-                <circle cx="72" cy="58" r="11" fill="#78716c" stroke="#1c1917" stroke-width="2" />
-                <circle cx="72" cy="58" r="3.5" fill="#e7e5e4" />
-              </g>
-
-              <g id="cinema-reel-right" class="cinema-reel-group">
-                <circle cx="182" cy="54" r="44" fill="#181615" stroke="url(#reelRim)" stroke-width="5" />
-                <circle id="cinema-spool-right" cx="182" cy="54" r="22" fill="#090807" opacity="0.92" />
-                <path d="M182,12 L182,96 M140,54 L224,54 M152,24 L212,84 M212,24 L152,84" stroke="url(#reelRim)" stroke-width="5" stroke-linecap="round" />
-                <circle cx="182" cy="54" r="10.5" fill="#78716c" stroke="#1c1917" stroke-width="2" />
-                <circle cx="182" cy="54" r="3.2" fill="#e7e5e4" />
-              </g>
-
-              <!-- Film Strip Path between Reels -->
-              <path d="M72,100 Q112,118 145,112 T182,96" fill="none" stroke="#1f1d1b" stroke-width="4" stroke-dasharray="4 3" />
-
-              <!-- Projector Main Casting + Glowing Incandescent Slits -->
-              <rect x="76" y="108" width="112" height="76" rx="8" fill="url(#projMetal)" stroke="#78716c" stroke-width="1.5" />
-              <rect x="118" y="96" width="28" height="12" rx="3" fill="#3f3b38" stroke="#78716c" stroke-width="1" />
-              <g class="cinema-lamp-slit" fill="#fb923c">
-                <rect x="116" y="122" width="4" height="32" rx="1.5" />
-                <rect x="124" y="122" width="4" height="32" rx="1.5" />
-                <rect x="132" y="122" width="4" height="32" rx="1.5" />
-                <rect x="140" y="122" width="4" height="32" rx="1.5" />
-                <rect x="148" y="122" width="4" height="32" rx="1.5" />
-              </g>
-
-              <!-- Projection Lens Barrel -->
-              <polygon points="188,128 218,122 218,154 188,148" fill="#57534e" stroke="#a8a29e" stroke-width="1.5" />
-              <ellipse cx="218" cy="138" rx="4" ry="16" fill="#fef3c7" opacity="0.88" />
-
-              <!-- Heavy Cast Base -->
-              <path d="M58,184 L204,184 L216,204 L46,204 Z" fill="url(#projMetal)" stroke="#78716c" stroke-width="1.5" />
-              <circle cx="72" cy="166" r="20" fill="#292524" stroke="#78716c" stroke-width="2" />
-              <line x1="72" y1="166" x2="104" y2="112" stroke="#1c1917" stroke-width="3.5" />
-            </svg>
-            <div class="cinema-wood-table"></div>
-          </div>
-          <div class="mt-2.5 flex items-center gap-3">
-            <button type="button" onclick="psStepCinemaSlide(-1)" class="px-2.5 py-1 rounded-full border border-white/18 bg-black/45 hover:bg-white/15 text-xs text-amber-100 cursor-pointer">◀ Prev</button>
-            <span class="cinema-scrub-hint">Swipe Reels to Scrub</span>
-            <button type="button" onclick="psStepCinemaSlide(1)" class="px-2.5 py-1 rounded-full border border-white/18 bg-black/45 hover:bg-white/15 text-xs text-amber-100 cursor-pointer">Next ▶</button>
-          </div>
-        </div>
-      </div>
-    </div>
-  `;
-}
-
-function psInitCinemaAfterRender() {
-  psRenderCinemaSlideContent();
-  psStartCinemaCountdown();
-  psStartCinemaDustBeamCanvas();
-  psBindCinemaReelScrubbing();
-  psStartCinemaReelLoop();
-}
-
-function psStartCinemaCountdown() {
-  clearInterval(psCinemaCountdownTimer);
-  const overlay = document.getElementById('cinema-countdown-overlay');
-  const digitEl = document.getElementById('cinema-countdown-digit');
-  if (!overlay || !digitEl) return;
-  overlay.classList.remove('hidden');
-  let step = 3;
-  digitEl.textContent = '3';
-  psPlaySynthTone('beep');
-  psCinemaCountdownTimer = setInterval(() => {
-    step -= 1;
-    if (step >= 1) {
-      digitEl.textContent = String(step);
-      psPlaySynthTone('beep');
-    } else {
-      clearInterval(psCinemaCountdownTimer);
-      psCinemaCountdownTimer = null;
-      overlay.classList.add('hidden');
-      psPlaySynthTone('start');
-    }
-  }, 850);
-}
-
-function psSkipCinemaCountdown() {
-  clearInterval(psCinemaCountdownTimer);
-  psCinemaCountdownTimer = null;
-  const overlay = document.getElementById('cinema-countdown-overlay');
-  if (overlay) overlay.classList.add('hidden');
-}
-
-function psRenderCinemaSlideContent() {
-  const slide = psCinemaSlides[psCinemaIdx];
-  const slot = document.getElementById('cinema-media-slot');
-  const capEl = document.getElementById('cinema-caption-text');
-  const dateEl = document.getElementById('cinema-date-text');
-  const badgeEl = document.getElementById('cinema-counter-badge');
-  if (!slide || !slot) return;
-
-  psCinemaVideoPlaying = false;
-  if (slide.isVideo) {
-    slot.innerHTML = `
-      <video
-        id="cinema-active-video"
-        src="${escapeHtmlSafely(slide.src)}${slide.src.includes('#') ? '' : '#t=0.1'}"
-        ${slide.poster ? `poster="${escapeHtmlSafely(slide.poster)}"` : ''}
-        controls
-        playsinline
-        preload="${slide.poster ? 'none' : 'metadata'}"
-        class="cinema-screen-media"
-      ></video>
-    `;
-    const vid = document.getElementById('cinema-active-video');
-    if (vid) {
-      vid.addEventListener('play', () => { psCinemaVideoPlaying = true; });
-      vid.addEventListener('pause', () => { psCinemaVideoPlaying = false; });
-      vid.addEventListener('ended', () => { psCinemaVideoPlaying = false; });
-    }
-  } else {
-    slot.innerHTML = `<img src="${escapeHtmlSafely(slide.src)}" alt="Screening slide" class="cinema-screen-media" />`;
-  }
-
-  if (capEl) capEl.textContent = slide.caption || `${slide.authorName}'s Memory`;
-  if (dateEl) dateEl.textContent = slide.date || '';
-  if (badgeEl) badgeEl.textContent = `REEL ${String(psCinemaIdx + 1).padStart(2, '0')} / ${String(psCinemaSlides.length).padStart(2, '0')}`;
-
-  // Adjust left supply & right take-up film spool thickness dynamically
-  const ratio = psCinemaSlides.length > 1 ? psCinemaIdx / (psCinemaSlides.length - 1) : 0.5;
-  const spoolL = document.getElementById('cinema-spool-left');
-  const spoolR = document.getElementById('cinema-spool-right');
-  if (spoolL) spoolL.setAttribute('r', String((38 - ratio * 18).toFixed(1)));
-  if (spoolR) spoolR.setAttribute('r', String((18 + ratio * 18).toFixed(1)));
-}
-
-function psStepCinemaSlide(delta, targetDeltaAngle = 42) {
-  if (!psCinemaSlides.length) return;
-  const next = (psCinemaIdx + delta + psCinemaSlides.length) % psCinemaSlides.length;
-  if (next === psCinemaIdx && psCinemaSlides.length === 1) return;
-  psCinemaIdx = next;
-  psCinemaReelAngle += (delta >= 0 ? targetDeltaAngle : -targetDeltaAngle);
-  psPlaySynthTone('click');
-  psRenderCinemaSlideContent();
-}
-
-function psOpenCurrentCinemaFullscreen() {
-  const slide = psCinemaSlides[psCinemaIdx];
-  if (!slide) return;
-  if (!slide.isVideo && typeof openImageLightbox === 'function') {
-    openImageLightbox([{ src: slide.src, caption: slide.caption }], 0);
-  } else {
-    window.open(slide.src, '_blank', 'noopener');
-  }
-}
-
-function psBindCinemaReelScrubbing() {
-  const rig = document.getElementById('cinema-projector-rig');
-  const stage = document.getElementById('cinema-stage-wrap');
-  const grid = document.getElementById('cinema-theater-grid');
-  if (!rig) return;
-
-  let dragging = false;
-  let lastX = 0;
-  let accumPx = 0;
-
-  rig.addEventListener('pointerdown', (e) => {
-    dragging = true;
-    lastX = e.clientX;
-    accumPx = 0;
-    try { rig.setPointerCapture(e.pointerId); } catch (_e) {}
-  });
-  rig.addEventListener('pointermove', (e) => {
-    if (!dragging) return;
-    const dx = e.clientX - lastX;
-    lastX = e.clientX;
-    psCinemaReelAngle += dx * 1.4;
-    psCinemaInertia = dx * 0.45;
-    accumPx += dx;
-    if (Math.abs(accumPx) >= 42) {
-      const steps = accumPx > 0 ? 1 : -1;
-      accumPx = 0;
-      psStepCinemaSlide(steps, 0);
-    }
-  });
-  const endDrag = () => { dragging = false; };
-  rig.addEventListener('pointerup', endDrag);
-  rig.addEventListener('pointercancel', endDrag);
-
-  if (stage) {
-    stage.addEventListener('wheel', (e) => {
-      if (Math.abs(e.deltaY) + Math.abs(e.deltaX) < 12) return;
-      e.preventDefault();
-      const dir = (Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX) > 0 ? 1 : -1;
-      psStepCinemaSlide(dir, 36);
-    }, { passive: false });
-
-    // Subtle 3D tilt parallax on mouse move
-    stage.addEventListener('mousemove', (e) => {
-      if (!grid) return;
-      const rect = stage.getBoundingClientRect();
-      const nx = ((e.clientX - rect.left) / Math.max(1, rect.width) - 0.5) * 6;
-      const ny = ((e.clientY - rect.top) / Math.max(1, rect.height) - 0.5) * 4;
-      const projCol = document.getElementById('cinema-projector-col');
-      const scrCol = document.getElementById('cinema-screen-col');
-      if (projCol) projCol.style.transform = `translateZ(34px) rotateY(${8 + nx}deg) rotateX(${-ny * 0.6}deg)`;
-      if (scrCol) scrCol.style.transform = `translateZ(-20px) rotateY(${-6 + nx * 0.6}deg) rotateX(${-ny * 0.4}deg)`;
-    });
-  }
-}
-
-function psStartCinemaReelLoop() {
-  cancelAnimationFrame(psCinemaSpinRaf);
-  const loop = () => {
-    if (!psOverlayOpen || psCoupleMomentMode !== 'cinema' || psTab !== 'moment') {
-      psCinemaSpinRaf = 0;
-      return;
-    }
-    if (psCinemaVideoPlaying) {
-      psCinemaReelAngle += 1.25;
-    } else if (Math.abs(psCinemaInertia) > 0.1) {
-      psCinemaReelAngle += psCinemaInertia;
-      psCinemaInertia *= 0.92;
-    }
-    const left = document.getElementById('cinema-reel-left');
-    const right = document.getElementById('cinema-reel-right');
-    if (left) left.style.transform = `rotate(${psCinemaReelAngle}deg)`;
-    if (right) right.style.transform = `rotate(${psCinemaReelAngle}deg)`;
-    psCinemaSpinRaf = requestAnimationFrame(loop);
-  };
-  psCinemaSpinRaf = requestAnimationFrame(loop);
-}
-
-function psStartCinemaDustBeamCanvas() {
-  cancelAnimationFrame(psCinemaDustRaf);
-  const canvas = document.getElementById('cinema-dust-canvas');
-  const stage = document.getElementById('cinema-stage-wrap');
-  if (!canvas || !stage) return;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return;
-
-  const dust = Array.from({ length: 42 }, () => ({
-    t: Math.random(),
-    s: (Math.random() - 0.5) * 0.9,
-    r: 0.7 + Math.random() * 1.7,
-    v: 0.08 + Math.random() * 0.14,
-    phase: Math.random() * Math.PI * 2
-  }));
-
-  const beamColors = [
-    '255, 244, 224',
-    '253, 224, 185',
-    '244, 208, 226',
-    '219, 234, 254'
-  ];
-
-  let last = performance.now();
-  const renderBeam = (now) => {
-    if (!psOverlayOpen || psCoupleMomentMode !== 'cinema' || psTab !== 'moment') {
-      psCinemaDustRaf = 0;
-      return;
-    }
-    const rect = stage.getBoundingClientRect();
-    const w = Math.max(1, rect.width);
-    const h = Math.max(1, rect.height);
-    if (canvas.width !== Math.floor(w) || canvas.height !== Math.floor(h)) {
-      canvas.width = Math.floor(w);
-      canvas.height = Math.floor(h);
-    }
-    const dt = Math.min(0.05, (now - last) / 1000);
-    last = now;
-    ctx.clearRect(0, 0, w, h);
-
-    const isWide = w >= 820;
-    const lx = isWide ? w * 0.25 : w * 0.5;
-    const ly = isWide ? h * 0.62 : h * 0.66;
-    const sx = isWide ? w * 0.7 : w * 0.5;
-    const sy = isWide ? h * 0.36 : h * 0.28;
-    const sw = isWide ? w * 0.24 : w * 0.42;
-    const sh = isWide ? h * 0.24 : h * 0.16;
-
-    const rgb = beamColors[psCinemaIdx % beamColors.length];
-    const grad = ctx.createLinearGradient(lx, ly, sx, sy);
-    grad.addColorStop(0, `rgba(${rgb}, 0.46)`);
-    grad.addColorStop(0.55, `rgba(${rgb}, 0.18)`);
-    grad.addColorStop(1, `rgba(${rgb}, 0.03)`);
-
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.moveTo(lx - 4, ly - 4);
-    ctx.lineTo(sx - sw, sy - sh);
-    ctx.lineTo(sx + sw, sy + sh);
-    ctx.lineTo(lx + 4, ly + 4);
-    ctx.closePath();
-    ctx.fill();
-
-    for (let i = 0; i < dust.length; i++) {
-      const p = dust[i];
-      p.phase += dt * 1.6;
-      p.t += p.v * dt;
-      if (p.t > 1) p.t = 0.05;
-      const px = lx + (sx - lx) * p.t + p.s * sw * p.t * 0.8 + Math.sin(p.phase) * 4;
-      const py = ly + (sy - ly) * p.t + p.s * sh * p.t * 0.8 + Math.cos(p.phase) * 3;
-      const alpha = Math.sin(p.t * Math.PI) * 0.65;
-      ctx.fillStyle = `rgba(255, 250, 235, ${alpha.toFixed(2)})`;
-      ctx.beginPath();
-      ctx.arc(px, py, p.r, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    psCinemaDustRaf = requestAnimationFrame(renderBeam);
-  };
-  psCinemaDustRaf = requestAnimationFrame(renderBeam);
-}
-
-function psStopCinemaProjector() {
-  clearInterval(psCinemaCountdownTimer);
-  psCinemaCountdownTimer = null;
-  cancelAnimationFrame(psCinemaDustRaf);
-  psCinemaDustRaf = 0;
-  cancelAnimationFrame(psCinemaSpinRaf);
-  psCinemaSpinRaf = 0;
-  psCinemaVideoPlaying = false;
 }

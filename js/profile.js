@@ -730,7 +730,7 @@ function renderAdminSettingsModalBody() {
     <div class="admin-seg-tabs" role="tablist">
       <button type="button" role="tab" aria-selected="${adminSettingsActiveTab === 'appearance' ? 'true' : 'false'}" onclick="switchAdminSettingsTab('appearance')" class="admin-seg-btn ${adminSettingsActiveTab === 'appearance' ? 'is-active' : ''}">Appearance</button>
       <button type="button" role="tab" aria-selected="${adminSettingsActiveTab === 'copy' ? 'true' : 'false'}" onclick="switchAdminSettingsTab('copy')" class="admin-seg-btn ${adminSettingsActiveTab === 'copy' ? 'is-active' : ''}">Copy &amp; Tags</button>
-      <button type="button" role="tab" aria-selected="${adminSettingsActiveTab === 'private' ? 'true' : 'false'}" onclick="switchAdminSettingsTab('private')" class="admin-seg-btn ${adminSettingsActiveTab === 'private' ? 'is-active' : ''}">Private Vaults</button>
+      <button type="button" role="tab" aria-selected="${adminSettingsActiveTab === 'private' ? 'true' : 'false'}" onclick="switchAdminSettingsTab('private')" class="admin-seg-btn ${adminSettingsActiveTab === 'private' ? 'is-active' : ''}">Friends Circle</button>
     </div>
   `;
 
@@ -856,10 +856,6 @@ function renderAdminSettingsModalBody() {
     `;
   } else if (adminSettingsActiveTab === 'private') {
     const pCfg = privateSpacesAdminConfig || {
-      couplePasscode: '',
-      partnerDisplayName: 'Her',
-      coupleStartDate: '',
-      coupleSubtitle: 'Our quiet corner under the stars',
       friendCodes: [],
     };
     const fRowsHtml = (Array.isArray(pCfg.friendCodes) && pCfg.friendCodes.length > 0)
@@ -894,66 +890,8 @@ function renderAdminSettingsModalBody() {
     paneHtml = `
       <div class="admin-section-block">
         <div class="flex items-center justify-between gap-2">
-          <p class="admin-section-label">Couple Space ("Two of Us")</p>
-          <button type="button" onclick="adminLaunchPrivateSpaceDirectly('couple')" class="admin-pill-btn is-accent">Enter Space ↗</button>
-        </div>
-        <div class="admin-group-card">
-          <div class="admin-group-row is-column space-y-2">
-            <div class="w-full flex items-center justify-between gap-2">
-              <span class="admin-row-title">Couple Passcode (⌘K Search)</span>
-              <span class="admin-row-sub">Partner co-edits &amp; edits name</span>
-            </div>
-            <input
-              id="admin-couple-passcode-input"
-              type="text"
-              maxlength="64"
-              value="${escapeHtmlSafely(pCfg.couplePasscode || '')}"
-              oninput="if (privateSpacesAdminConfig) privateSpacesAdminConfig.couplePasscode = this.value.trim()"
-              placeholder="Set unique secret phrase (e.g. #us1314)"
-              class="admin-input w-full font-mono-code"
-            />
-          </div>
-          <div class="admin-group-row is-column space-y-2">
-            <div class="w-full grid grid-cols-2 gap-2">
-              <div>
-                <span class="admin-row-sub block mb-1">Partner Initial Name</span>
-                <input
-                  type="text"
-                  maxlength="40"
-                  value="${escapeHtmlSafely(pCfg.partnerDisplayName || 'Her')}"
-                  oninput="if (privateSpacesAdminConfig) privateSpacesAdminConfig.partnerDisplayName = this.value"
-                  class="admin-input w-full"
-                />
-              </div>
-              <div>
-                <span class="admin-row-sub block mb-1">Anniversary Date</span>
-                <input
-                  type="date"
-                  value="${escapeHtmlSafely(pCfg.coupleStartDate || '')}"
-                  oninput="if (privateSpacesAdminConfig) privateSpacesAdminConfig.coupleStartDate = this.value"
-                  class="admin-input w-full"
-                />
-              </div>
-            </div>
-            <div class="w-full">
-              <span class="admin-row-sub block mb-1">Romantic Subtitle</span>
-              <input
-                type="text"
-                maxlength="140"
-                value="${escapeHtmlSafely(pCfg.coupleSubtitle || '')}"
-                oninput="if (privateSpacesAdminConfig) privateSpacesAdminConfig.coupleSubtitle = this.value"
-                placeholder="Our quiet corner under the stars"
-                class="admin-input w-full"
-              />
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div class="admin-section-block">
-        <div class="flex items-center justify-between gap-2">
           <p class="admin-section-label">Friends Circle Passcodes (Locked Name · 100/day)</p>
-          <button type="button" onclick="adminLaunchPrivateSpaceDirectly('friends')" class="admin-pill-btn is-subtle">Enter Space ↗</button>
+          <button type="button" onclick="adminLaunchPrivateSpaceDirectly()" class="admin-pill-btn is-accent">Enter Space ↗</button>
         </div>
         <div class="admin-group-card">
           <div class="admin-group-row is-column space-y-2">
@@ -1699,7 +1637,7 @@ function removePrivateFriendCodeRow(idx) {
 function addPrivateFriendCodeRow(event) {
   event.preventDefault();
   if (!privateSpacesAdminConfig) {
-    privateSpacesAdminConfig = { couplePasscode: '', partnerDisplayName: 'Her', coupleStartDate: '', coupleSubtitle: '', friendCodes: [] };
+    privateSpacesAdminConfig = { friendCodes: [] };
   }
   const nameEl = document.getElementById('new-pf-name');
   const codeEl = document.getElementById('new-pf-code');
@@ -1746,7 +1684,7 @@ async function savePrivateSpacesAdminConfig() {
   renderAdminSettingsModalBody();
 }
 
-async function adminLaunchPrivateSpaceDirectly(targetSpace) {
+async function adminLaunchPrivateSpaceDirectly() {
   if (!isAuthorAuthenticated) return;
   try {
     const client = ensureSupabaseClient();
@@ -1758,7 +1696,7 @@ async function adminLaunchPrivateSpaceDirectly(targetSpace) {
         'Authorization': `Bearer ${token}`,
         'Content-Type': 'application/json'
       },
-      body: JSON.stringify({ targetSpace })
+      body: JSON.stringify({ targetSpace: 'friends' })
     });
     const json = await res.json().catch(() => ({}));
     if (!res.ok || !json.unlocked) throw new Error('Unlock failed');
