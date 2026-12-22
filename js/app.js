@@ -1859,6 +1859,12 @@ async function switchChapterDirectly(bookId) {
   if (isDifferentBook) {
     detachButterflyToViewport();
   }
+  if (!isApplyingHashRoute) {
+    if (typeof activeMomentDetailId !== 'undefined' && activeMomentDetailId) {
+      activeMomentDetailId = null;
+      if (typeof pendingMomentFlipSnapshot !== 'undefined') pendingMomentFlipSnapshot = null;
+    }
+  }
   activeBookId = bookId;
   renderNavigationIndicators();
   renderChapterContent(bookId);
@@ -1884,6 +1890,10 @@ async function switchChapterDirectly(bookId) {
 function returnToBookshelf() {
   if (typeof cleanupWorkStudyGraph === 'function') {
     cleanupWorkStudyGraph();
+  }
+  if (!isApplyingHashRoute && typeof activeMomentDetailId !== 'undefined' && activeMomentDetailId) {
+    activeMomentDetailId = null;
+    if (typeof pendingMomentFlipSnapshot !== 'undefined') pendingMomentFlipSnapshot = null;
   }
   if (isTransitioning) return;
 
@@ -2126,11 +2136,18 @@ function bindBookShelfEvents() {
     }
     const route = parseRouteFromHash();
     if (route) {
+      const currentMomentDetailId = typeof activeMomentDetailId !== 'undefined' ? String(activeMomentDetailId || '') : '';
+      const currentWorkNoteId = (typeof wsViewSurface !== 'undefined' && wsViewSurface === 'cabinet')
+        ? (typeof zkActiveCardId !== 'undefined' ? String(zkActiveCardId || '') : '')
+        : (typeof wsVault !== 'undefined' && wsVault ? String(wsVault.activeNoteId || '') : '');
+      const momentDetailDiffers = route.bookId === 'moment' && String(route.noteId || '') !== currentMomentDetailId;
+      const workCardDiffers = route.bookId === 'work' && String(route.noteId || '') !== currentWorkNoteId;
       if (
         route.view === 'chapter' &&
         currentView === 'chapter' &&
         activeBookId === route.bookId &&
-        !(route.bookId === 'work' && route.noteId && typeof wsVault !== 'undefined' && wsVault && wsVault.activeNoteId !== route.noteId) &&
+        !momentDetailDiffers &&
+        !workCardDiffers &&
         !(typeof isFriendsSkyOpen !== 'undefined' && isFriendsSkyOpen)
       ) {
         return;

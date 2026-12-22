@@ -63,7 +63,7 @@ function ensureSupabaseClient() {
   return supabaseClient;
 }
 
-const SITE_ASSET_VERSION = '20261222-3';
+const SITE_ASSET_VERSION = '20261222-4';
 const FEATURE_SCRIPT_URLS = {
   friends: `./js/friends.js?v=${SITE_ASSET_VERSION}`,
   moment: `./js/moment.js?v=${SITE_ASSET_VERSION}`,

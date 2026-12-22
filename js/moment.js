@@ -1763,9 +1763,9 @@ function playMomentDetailFlipAnimation(snapshot) {
   if (!snapshot) return;
   const detailShell = document.querySelector('.moment-detail-shell');
   if (detailShell) {
-    detailShell.classList.remove('is-detail-entered');
+    detailShell.classList.remove('is-detail-entering');
     void detailShell.offsetWidth;
-    detailShell.classList.add('is-detail-entered');
+    detailShell.classList.add('is-detail-entering');
   }
   const noteItems = Array.from(document.querySelectorAll('.moment-detail-note-item[data-detail-note-id]'));
   if (!noteItems.length) return;
@@ -1871,7 +1871,7 @@ async function openMomentDetail(momentId, event = null, options = {}) {
     } else {
       requestAnimationFrame(() => {
         const shell = document.querySelector('.moment-detail-shell');
-        if (shell) shell.classList.add('is-detail-entered');
+        if (shell) shell.classList.add('is-detail-entering');
       });
     }
     setTimeout(() => syncButterflyToCloseButton(false), 80);
@@ -1883,6 +1883,7 @@ function closeMomentDetail(options = {}) {
   if (!activeMomentDetailId) return;
   activeMomentDetailId = null;
   pendingMomentFlipSnapshot = null;
+  expandedMomentNotesSet.clear();
   if (!options.fromHashChange) {
     try {
       if (window.location.hash && window.location.hash.startsWith('#moment/')) {
@@ -2133,7 +2134,7 @@ function formatSupabaseMomentMutationError(err) {
 
 function buildMomentDetailPageHtml(momentId, allPosts, canonicalTagMap) {
   const targetId = String(momentId || '').trim();
-  const postIdx = allPosts.findIndex(p => String(p.dbId || '') === targetId);
+  const postIdx = allPosts.findIndex((p, i) => String(p.dbId || `static-${i}`) === targetId);
   const backHeaderHtml = `
     <div class="moment-detail-topbar">
       <button
@@ -2150,7 +2151,7 @@ function buildMomentDetailPageHtml(momentId, allPosts, canonicalTagMap) {
   if (postIdx === -1) {
     const stillLoading = !hasFetchedLiveMoments;
     return `
-      <div class="moment-detail-shell is-detail-entered space-y-5">
+      <div class="moment-detail-shell is-detail-entering space-y-5">
         ${backHeaderHtml}
         <div class="ios-glass-card rounded-2xl border border-white/12 p-6 sm:p-8 text-center space-y-3">
           ${stillLoading
@@ -3342,7 +3343,7 @@ function buildMomentsFeedHtml() {
 
         const hasVisibleComments = approvedComments.length > 0 || pendingComments.length > 0;
         const commentsBoxHtml = hasVisibleComments
-          ? `<div class="mt-2.5 rounded-xl border border-white/10 bg-white/[0.025] px-3.5 py-1 divide-y divide-white/5 max-w-lg">
+          ? `<div data-stop-detail="1" class="mt-2.5 rounded-xl border border-white/10 bg-white/[0.025] px-3.5 py-1 divide-y divide-white/5 max-w-lg">
                ${pendingListHtml}
                ${approvedListHtml}
              </div>`
@@ -4255,6 +4256,16 @@ async function deleteLiveMoment(dbId, btnEl) {
   if (!error) {
     if (String(editingMomentId) === String(dbId)) {
       editingMomentId = null;
+    }
+    if (String(activeMomentDetailId) === String(dbId)) {
+      activeMomentDetailId = null;
+      pendingMomentFlipSnapshot = null;
+      expandedMomentNotesSet.clear();
+      try {
+        if (window.location.hash && window.location.hash.startsWith('#moment/')) {
+          history.replaceState(null, '', '#moment');
+        }
+      } catch (_e) {}
     }
     cleanupMomentRemoteMedia(mediaUrlsToClean);
     await fetchLiveMoments();
