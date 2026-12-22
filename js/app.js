@@ -104,10 +104,19 @@ function updateDocumentTitle() {
     return;
   }
   if (activeBookId === 'work') {
-    const activeNote = typeof wsGetActiveNote === 'function' ? wsGetActiveNote() : null;
+    const isCabinetNoCard = typeof wsViewSurface !== 'undefined' && wsViewSurface === 'cabinet' && !(typeof zkActiveCardId !== 'undefined' && zkActiveCardId);
+    const activeNote = (!isCabinetNoCard && typeof wsGetActiveNote === 'function') ? wsGetActiveNote() : null;
     document.title = activeNote && activeNote.title
       ? `${activeNote.title} · Note — StudyEnglishWith.me`
-      : 'Note — StudyEnglishWith.me';
+      : 'Zettelkasten Notes — StudyEnglishWith.me';
+    return;
+  }
+  if (activeBookId === 'moment' && typeof activeMomentDetailId !== 'undefined' && activeMomentDetailId) {
+    const allM = typeof getAllMomentsPosts === 'function' ? getAllMomentsPosts() : [];
+    const targetM = allM.find(p => String(p.dbId || '') === String(activeMomentDetailId));
+    document.title = targetM && targetM.date
+      ? `${targetM.date} · Moment — StudyEnglishWith.me`
+      : 'Moment — StudyEnglishWith.me';
     return;
   }
   const book = BOOKS_DATA.find(b => b.id === activeBookId);
@@ -122,8 +131,18 @@ function syncRouteHash(push = true) {
   if (typeof isFriendsSkyOpen !== 'undefined' && isFriendsSkyOpen) {
     targetHash = '#friends';
   } else if (currentView === 'chapter' && activeBookId) {
-    if (activeBookId === 'work' && typeof wsVault !== 'undefined' && wsVault && wsVault.activeNoteId) {
-      targetHash = `#work/${encodeURIComponent(wsVault.activeNoteId)}`;
+    if (activeBookId === 'work') {
+      const inCabinetOverview = typeof wsViewSurface !== 'undefined' && wsViewSurface === 'cabinet' && !(typeof zkActiveCardId !== 'undefined' && zkActiveCardId);
+      const targetNoteId = (typeof wsViewSurface !== 'undefined' && wsViewSurface === 'cabinet')
+        ? (typeof zkActiveCardId !== 'undefined' ? zkActiveCardId : '')
+        : (typeof wsVault !== 'undefined' && wsVault ? wsVault.activeNoteId : '');
+      if (!inCabinetOverview && targetNoteId) {
+        targetHash = `#work/${encodeURIComponent(targetNoteId)}`;
+      } else {
+        targetHash = '#work';
+      }
+    } else if (activeBookId === 'moment' && typeof activeMomentDetailId !== 'undefined' && activeMomentDetailId) {
+      targetHash = `#moment/${encodeURIComponent(activeMomentDetailId)}`;
     } else {
       targetHash = `#${activeBookId}`;
     }
@@ -239,12 +258,21 @@ async function applyRouteFromHash(route, isInitialLoad = false) {
           }, 50);
         });
         if (route.bookId === 'moment' && route.noteId && typeof focusMomentCardById === 'function') {
-          setTimeout(() => focusMomentCardById(route.noteId), 120);
+          setTimeout(() => focusMomentCardById(route.noteId, { openDetail: true }), 120);
         }
       } else {
-        await switchChapterDirectly(route.bookId);
-        if (route.bookId === 'moment' && route.noteId && typeof focusMomentCardById === 'function') {
-          setTimeout(() => focusMomentCardById(route.noteId), 120);
+        if (route.bookId === 'moment' && !route.noteId && typeof activeMomentDetailId !== 'undefined' && activeMomentDetailId && typeof closeMomentDetail === 'function' && currentView === 'chapter' && activeBookId === 'moment') {
+          closeMomentDetail({ fromHashChange: true });
+        } else {
+          await switchChapterDirectly(route.bookId);
+          if (route.bookId === 'moment' && route.noteId && typeof focusMomentCardById === 'function') {
+            setTimeout(() => focusMomentCardById(route.noteId, { openDetail: true }), 120);
+          } else if (route.bookId === 'work' && !route.noteId && typeof zkActiveCardId !== 'undefined' && zkActiveCardId && typeof zkCloseCard === 'function') {
+            zkCloseCard({ fromHashChange: true });
+          } else if (route.bookId === 'work' && route.noteId && typeof wsOpenCardFromExternal === 'function') {
+            wsOpenCardFromExternal(route.noteId);
+            if (typeof wsRenderWorkspace === 'function') wsRenderWorkspace({ resetContentScroll: true });
+          }
         }
       }
       return true;
@@ -1235,7 +1263,7 @@ function renderChapterContent(bookId) {
     cleanupWorkStudyGraph();
   }
 
-  applyWorkWideLayout(bookId === 'work');
+  applyWorkWideLayout(bookId === 'work' && typeof wsViewSurface !== 'undefined' && wsViewSurface === 'obsidian');
 
   if (bookId === 'profile' && typeof fetchProfileHeatmapMomentsIndex === 'function' && typeof hasStartedHeatmapIndexFetch !== 'undefined' && !hasStartedHeatmapIndexFetch) {
     fetchProfileHeatmapMomentsIndex();
@@ -1519,7 +1547,8 @@ function syncFolioDockRail() {
   if (!rail) return;
 
   const isMomentPhotoWall = activeBookId === 'moment' && typeof momentViewMode !== 'undefined' && momentViewMode === 'photos';
-  const isTargetChapter = currentView === 'chapter' && ((activeBookId === 'moment' && !isMomentPhotoWall) || activeBookId === 'art');
+  const isMomentDetail = activeBookId === 'moment' && typeof activeMomentDetailId !== 'undefined' && Boolean(activeMomentDetailId);
+  const isTargetChapter = currentView === 'chapter' && ((activeBookId === 'moment' && !isMomentPhotoWall && !isMomentDetail) || activeBookId === 'art');
   const items = isTargetChapter ? getFolioDockItemsForChapter(activeBookId) : [];
 
   if (!isTargetChapter || items.length === 0) {

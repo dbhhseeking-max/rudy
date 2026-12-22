@@ -14,6 +14,9 @@ function wsIsWorkspaceVisible() {
 }
 
 function wsGetThemeMode() {
+  if (!wsCanEditVault() || wsViewSurface === 'cabinet') {
+    return (typeof getSiteTheme === 'function' && getSiteTheme() === 'light') ? 'light' : 'dark';
+  }
   try {
     const saved = localStorage.getItem(WS_THEME_STORAGE_KEY);
     if (saved === 'light' || saved === 'dark') {
@@ -78,6 +81,1083 @@ let wsGraphMovedDuringDrag = false;
 let wsGraphEventsBound = false;
 let wsGlobalEventsBound = false;
 let wsMobileMoreOpen = false;
+
+// Zettelkasten Smoked-Glass Slip-Box Reader State (default landing view for both visitors & admin)
+let wsViewSurface = 'cabinet'; // 'cabinet' | 'obsidian'
+let zkOpenDrawerId = null; // null (auto-select first drawer) | '__all__' | '__starred__' | '__inbox__' | 'tag:#xxx' | folder.id
+let zkActiveCardId = null; // null | note.id
+let zkPeekedCardId = null; // currently popped-up card in the rummaging stack
+let zkSearchQuery = '';
+let zkDrawerAnimateIn = false;
+let zkDrawerMenuOpen = false;
+let zkTagIndexOpen = false;
+let zkOutlineOpen = false;
+let zkThoughtTrail = []; // array of note IDs visited in this session
+let zkScrollListenerBound = false;
+let zkScrollRafPending = false;
+let zkMomentRefFetchStarted = false;
+
+/* ========================================================================
+   MANUAL LUHMANN BRANCHING ID HELPERS (e.g., 12/1 -> 12/1a -> 12/1a1)
+   ======================================================================== */
+function zkNormalizeZettelId(raw) {
+  return String(raw || '').trim().replace(/\s+/g, '');
+}
+
+function zkParseLuhmannTokens(idStr) {
+  const clean = zkNormalizeZettelId(idStr);
+  if (!clean) return [];
+  const rawParts = clean.split(/[\/.\-_]+/).filter(Boolean);
+  const tokens = [];
+  for (const part of rawParts) {
+    const segs = part.match(/\d+|[A-Za-z]+/g) || [];
+    for (const seg of segs) {
+      if (/^\d+$/.test(seg)) {
+        tokens.push({ isNum: true, num: parseInt(seg, 10), str: seg });
+      } else {
+        tokens.push({ isNum: false, num: 0, str: seg.toLowerCase() });
+      }
+    }
+  }
+  return tokens;
+}
+
+function zkCompareLuhmannIds(idA, idB) {
+  const cleanA = zkNormalizeZettelId(idA);
+  const cleanB = zkNormalizeZettelId(idB);
+  if (!cleanA && !cleanB) return 0;
+  if (!cleanA) return 1;
+  if (!cleanB) return -1;
+  const tokA = zkParseLuhmannTokens(cleanA);
+  const tokB = zkParseLuhmannTokens(cleanB);
+  const maxLen = Math.max(tokA.length, tokB.length);
+  for (let i = 0; i < maxLen; i++) {
+    if (i >= tokA.length) return -1;
+    if (i >= tokB.length) return 1;
+    const a = tokA[i];
+    const b = tokB[i];
+    if (a.isNum && b.isNum) {
+      if (a.num !== b.num) return a.num - b.num;
+    } else if (a.isNum !== b.isNum) {
+      return a.isNum ? -1 : 1;
+    } else {
+      const cmp = a.str.localeCompare(b.str);
+      if (cmp !== 0) return cmp;
+    }
+  }
+  return cleanA.localeCompare(cleanB);
+}
+
+function zkGetParentZettelId(idStr) {
+  const clean = zkNormalizeZettelId(idStr);
+  if (!clean) return '';
+  // Strip trailing letter run OR trailing digit run (handling separators like '/')
+  const m = clean.match(/^(.*?)([\/.\-_]?)(\d+|[A-Za-z]+)$/);
+  if (!m) return '';
+  return m[1] || '';
+}
+
+function zkGetAncestorChain(note, allNotes) {
+  const startId = zkNormalizeZettelId(note && note.zettelId);
+  if (!startId) return [];
+  const byId = new Map();
+  for (const n of (allNotes || [])) {
+    const zid = zkNormalizeZettelId(n.zettelId);
+    if (zid && !byId.has(zid.toLowerCase())) {
+      byId.set(zid.toLowerCase(), n);
+    }
+  }
+  const chain = [];
+  let cursor = zkGetParentZettelId(startId);
+  let guard = 0;
+  while (cursor && guard < 12) {
+    const found = byId.get(cursor.toLowerCase());
+    if (found) {
+      chain.unshift(found);
+    }
+    const nextParent = zkGetParentZettelId(cursor);
+    if (nextParent === cursor) break;
+    cursor = nextParent;
+    guard += 1;
+  }
+  return chain;
+}
+
+function zkGetBranchDepth(note, poolNotes) {
+  return Math.min(4, zkGetAncestorChain(note, poolNotes).length);
+}
+
+function zkGetDirectChildren(note, allNotes) {
+  const parentId = zkNormalizeZettelId(note && note.zettelId).toLowerCase();
+  if (!parentId) return [];
+  return (allNotes || [])
+    .filter(n => n.id !== note.id && zkGetParentZettelId(n.zettelId).toLowerCase() === parentId)
+    .sort((a, b) => zkCompareLuhmannIds(a.zettelId, b.zettelId));
+}
+
+function zkComputeNextBranchId(parentIdRaw, allNotes) {
+  const parentId = zkNormalizeZettelId(parentIdRaw);
+  const existingSet = new Set(
+    (allNotes || [])
+      .map(n => zkNormalizeZettelId(n.zettelId).toLowerCase())
+      .filter(Boolean)
+  );
+  if (!parentId) {
+    let topNum = 1;
+    while (existingSet.has(String(topNum))) topNum += 1;
+    return String(topNum);
+  }
+  const endsWithDigit = /\d$/.test(parentId);
+  if (endsWithDigit) {
+    for (let i = 0; i < 26; i++) {
+      const candidate = `${parentId}${String.fromCharCode(97 + i)}`;
+      if (!existingSet.has(candidate.toLowerCase())) return candidate;
+    }
+    let k = 1;
+    while (existingSet.has(`${parentId}a${k}`.toLowerCase())) k += 1;
+    return `${parentId}a${k}`;
+  }
+  let num = 1;
+  while (existingSet.has(`${parentId}${num}`.toLowerCase())) num += 1;
+  return `${parentId}${num}`;
+}
+
+function zkSortCardsWithLuhmann(notesList) {
+  const baseSorted = wsSortNotes(notesList || []);
+  return baseSorted.slice().sort((a, b) => {
+    const za = zkNormalizeZettelId(a.zettelId);
+    const zb = zkNormalizeZettelId(b.zettelId);
+    if (za && zb) return zkCompareLuhmannIds(za, zb);
+    if (za && !zb) return -1;
+    if (!za && zb) return 1;
+    return 0;
+  });
+}
+
+function wsUpdateNoteZettelId(noteId, rawVal) {
+  if (!wsCanEditVault()) return;
+  const vault = wsLoadVault();
+  const note = vault.notes.find(n => String(n.id) === String(noteId));
+  if (!note) return;
+  note.zettelId = zkNormalizeZettelId(rawVal);
+  note.updatedAt = Date.now();
+  wsSaveVault(false);
+}
+
+function wsCreateBranchSubCard(parentNoteId) {
+  if (!wsCanEditVault()) return;
+  const vault = wsLoadVault();
+  const parent = vault.notes.find(n => String(n.id) === String(parentNoteId));
+  if (!parent) return;
+  if (!zkNormalizeZettelId(parent.zettelId)) {
+    parent.zettelId = zkComputeNextBranchId('', vault.notes);
+  }
+  const nextId = zkComputeNextBranchId(parent.zettelId, vault.notes);
+  const newTitle = wsGetUniqueNoteTitle(`Branch ${nextId}`);
+  const newNote = {
+    id: `ws-n-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    zettelId: nextId,
+    title: newTitle,
+    folderId: parent.folderId || null,
+    bookmarked: false,
+    updatedAt: Date.now(),
+    content: `# ${newTitle}\n\nBranch of [[${parent.title}]].\n\n`
+  };
+  vault.notes.unshift(newNote);
+  if (!vault.openTabIds.includes(newNote.id)) {
+    vault.openTabIds.push(newNote.id);
+  }
+  vault.activeNoteId = newNote.id;
+  vault.mode = 'edit';
+  wsSaveVault(true);
+  wsRenderWorkspace({ resetContentScroll: true });
+  setTimeout(() => {
+    const ti = document.getElementById('ws-note-title-input');
+    if (ti) {
+      ti.focus();
+      ti.select();
+    }
+  }, 60);
+}
+
+/* ========================================================================
+   SURFACE SWITCHING & NAVIGATION
+   ======================================================================== */
+function wsSwitchToObsidian(noteId = null) {
+  if (!wsCanEditVault()) return;
+  const vault = wsLoadVault();
+  const targetId = noteId || zkActiveCardId;
+  if (targetId) {
+    const target = vault.notes.find(n => String(n.id) === String(targetId));
+    if (target) {
+      vault.activeNoteId = target.id;
+      if (!vault.openTabIds.includes(target.id)) {
+        vault.openTabIds.push(target.id);
+      }
+    }
+  }
+  wsViewSurface = 'obsidian';
+  wsRenderWorkspace({ resetContentScroll: true });
+  if (typeof syncRouteHash === 'function') syncRouteHash(false);
+  if (typeof updateDocumentTitle === 'function') updateDocumentTitle();
+}
+
+function wsSwitchToCabinet() {
+  wsFlushPendingSaves(false);
+  wsViewSurface = 'cabinet';
+  zkDrawerMenuOpen = false;
+  wsRenderWorkspace({ resetContentScroll: true });
+  if (typeof syncRouteHash === 'function') syncRouteHash(false);
+  if (typeof updateDocumentTitle === 'function') updateDocumentTitle();
+}
+
+function wsOpenCardFromExternal(noteId) {
+  const cleanId = String(noteId || '').trim();
+  if (!cleanId) return false;
+  if (typeof wsPendingDeepLinkNoteId !== 'undefined') {
+    wsPendingDeepLinkNoteId = cleanId;
+  }
+  const vault = wsLoadVault();
+  const target = vault.notes.find(n => String(n.id) === cleanId);
+  if (!target) return false;
+  vault.activeNoteId = target.id;
+  if (!vault.openTabIds.includes(target.id)) {
+    vault.openTabIds.push(target.id);
+  }
+  zkActiveCardId = target.id;
+  zkOpenDrawerId = target.folderId || '__inbox__';
+  zkSearchQuery = '';
+  zkDrawerMenuOpen = false;
+  zkTagIndexOpen = false;
+  zkOutlineOpen = false;
+  wsViewSurface = 'cabinet';
+  zkPushThoughtTrail(target.id);
+  wsPendingDeepLinkNoteId = null;
+  return true;
+}
+
+function zkPushThoughtTrail(noteId) {
+  const clean = String(noteId || '').trim();
+  if (!clean) return;
+  const existingIdx = zkThoughtTrail.indexOf(clean);
+  if (existingIdx >= 0) {
+    zkThoughtTrail = zkThoughtTrail.slice(0, existingIdx + 1);
+  } else {
+    zkThoughtTrail.push(clean);
+    if (zkThoughtTrail.length > 6) {
+      zkThoughtTrail = zkThoughtTrail.slice(-6);
+    }
+  }
+}
+
+function zkOpenDrawer(drawerId) {
+  zkOpenDrawerId = drawerId || null;
+  zkActiveCardId = null;
+  zkPeekedCardId = null;
+  zkSearchQuery = '';
+  zkDrawerMenuOpen = false;
+  zkDrawerAnimateIn = true;
+  zkOutlineOpen = false;
+  if (typeof drawerId === 'string' && !drawerId.startsWith('tag:')) {
+    zkTagIndexOpen = false;
+  }
+  wsRenderWorkspace({ resetContentScroll: true });
+  if (typeof syncRouteHash === 'function') syncRouteHash(false);
+  if (typeof updateDocumentTitle === 'function') updateDocumentTitle();
+}
+
+function zkCloseDrawer() {
+  zkActiveCardId = null;
+  zkDrawerMenuOpen = true;
+  wsRenderWorkspace({ resetContentScroll: false });
+}
+
+function zkToggleDrawerMenu() {
+  zkDrawerMenuOpen = !zkDrawerMenuOpen;
+  if (zkDrawerMenuOpen) zkTagIndexOpen = false;
+  wsRenderWorkspace();
+}
+
+function zkToggleTagIndex() {
+  zkTagIndexOpen = !zkTagIndexOpen;
+  if (zkTagIndexOpen) zkDrawerMenuOpen = false;
+  wsRenderWorkspace();
+}
+
+function zkOpenCard(noteId, preferredDrawerId = null) {
+  const vault = wsLoadVault();
+  const note = vault.notes.find(n => String(n.id) === String(noteId));
+  if (!note) return;
+  zkActiveCardId = note.id;
+  zkPeekedCardId = note.id;
+  zkDrawerMenuOpen = false;
+  zkTagIndexOpen = false;
+  zkOutlineOpen = false;
+  if (preferredDrawerId) {
+    zkOpenDrawerId = preferredDrawerId;
+  } else if (!zkOpenDrawerId) {
+    zkOpenDrawerId = note.folderId || '__inbox__';
+  }
+  zkPushThoughtTrail(note.id);
+  vault.activeNoteId = note.id;
+  if (!vault.openTabIds.includes(note.id)) {
+    vault.openTabIds.push(note.id);
+  }
+  zkEnsureMomentsLoadedForBackrefs();
+  wsRenderWorkspace({ resetContentScroll: true });
+  if (typeof syncRouteHash === 'function') syncRouteHash(true);
+  if (typeof updateDocumentTitle === 'function') updateDocumentTitle();
+  try {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  } catch (_e) {
+    window.scrollTo(0, 0);
+  }
+}
+
+function zkCloseCard(options = {}) {
+  const prevId = zkActiveCardId;
+  zkActiveCardId = null;
+  zkPeekedCardId = prevId || null;
+  zkOutlineOpen = false;
+  wsRenderWorkspace({ resetContentScroll: true });
+  if (!options.fromHashChange && typeof syncRouteHash === 'function') {
+    syncRouteHash(false);
+  }
+  if (typeof updateDocumentTitle === 'function') updateDocumentTitle();
+}
+
+function zkToggleOutline() {
+  zkOutlineOpen = !zkOutlineOpen;
+  wsRenderWorkspace();
+}
+
+function zkScrollToHeading(headingId) {
+  const target = headingId ? document.getElementById(headingId) : null;
+  if (!target) return;
+  target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  target.classList.remove('ws-heading-flash');
+  void target.offsetWidth;
+  target.classList.add('ws-heading-flash');
+  setTimeout(() => target.classList.remove('ws-heading-flash'), 1400);
+}
+
+function zkHandleSearchInput(val) {
+  zkSearchQuery = String(val || '');
+  zkPeekedCardId = null;
+  const bodyEl = document.getElementById('zk-dynamic-body');
+  if (bodyEl) {
+    bodyEl.innerHTML = zkBuildDynamicBodyHtml(wsLoadVault(), wsCanEditVault());
+  } else {
+    wsRenderWorkspace();
+  }
+}
+
+function zkClearSearch() {
+  zkSearchQuery = '';
+  zkPeekedCardId = null;
+  wsRenderWorkspace();
+}
+
+/* ========================================================================
+   TOUCH / MOBILE & DESKTOP "RUMMAGING THROUGH A DRAWER" GESTURE
+   ======================================================================== */
+function zkIsTouchInteractionMode() {
+  if (typeof window === 'undefined') return false;
+  if (window.innerWidth < 768) return true;
+  return Boolean(window.matchMedia && window.matchMedia('(hover: none) and (pointer: coarse)').matches);
+}
+
+function zkSetPeekedCard(noteId) {
+  const nextId = noteId ? String(noteId) : null;
+  if (zkPeekedCardId === nextId) return;
+  zkPeekedCardId = nextId;
+  const cards = document.querySelectorAll('.zk-rummage-card[data-card-id]');
+  if (!cards.length) return;
+  let peekIdx = -1;
+  cards.forEach((el, idx) => {
+    const id = el.getAttribute('data-card-id');
+    const isMatch = Boolean(nextId && id === nextId);
+    el.classList.toggle('is-peeked', isMatch);
+    if (isMatch) peekIdx = idx;
+  });
+  cards.forEach((el, idx) => {
+    el.classList.toggle('is-after-peeked', peekIdx >= 0 && idx > peekIdx);
+    el.classList.toggle('is-before-peeked', peekIdx >= 0 && idx < peekIdx);
+  });
+}
+
+function zkHandleRummageCardClick(noteId, drawerCtxId, event) {
+  if (event && event.target && event.target.closest && event.target.closest('[data-takeout-btn]')) {
+    event.stopPropagation();
+    zkOpenCard(noteId, drawerCtxId);
+    return;
+  }
+  if (zkIsTouchInteractionMode()) {
+    // Mobile: 1st tap pops the card up to confirm title & preview; 2nd tap takes it out
+    if (zkPeekedCardId !== String(noteId)) {
+      zkSetPeekedCard(noteId);
+      return;
+    }
+  }
+  // Desktop (already pops up on hover): 1 click immediately takes it out
+  zkOpenCard(noteId, drawerCtxId);
+}
+
+function zkHandleRummageHover(noteId) {
+  if (zkIsTouchInteractionMode()) return;
+  zkSetPeekedCard(noteId);
+}
+
+function zkBindRummageScrollOnce() {
+  if (zkScrollListenerBound) return;
+  zkScrollListenerBound = true;
+  window.addEventListener('scroll', () => {
+    if (!zkIsTouchInteractionMode()) return;
+    if (!wsIsWorkspaceVisible() || (!wsCanEditVault() ? false : wsViewSurface === 'obsidian')) return;
+    if (zkActiveCardId) return;
+    if (zkScrollRafPending) return;
+    zkScrollRafPending = true;
+    requestAnimationFrame(() => {
+      zkScrollRafPending = false;
+      const stack = document.querySelector('.zk-rummage-stack');
+      if (!stack) return;
+      const cards = Array.from(stack.querySelectorAll('.zk-rummage-card[data-card-id]'));
+      if (!cards.length) return;
+      const focusY = window.innerHeight * 0.4;
+      let bestId = null;
+      let bestDist = Infinity;
+      for (const card of cards) {
+        const rect = card.getBoundingClientRect();
+        if (rect.bottom < 80 || rect.top > window.innerHeight - 40) continue;
+        const tabCenterY = rect.top + 28;
+        const dist = Math.abs(tabCenterY - focusY);
+        if (dist < bestDist) {
+          bestDist = dist;
+          bestId = card.getAttribute('data-card-id');
+        }
+      }
+      if (bestId && bestId !== zkPeekedCardId) {
+        zkSetPeekedCard(bestId);
+      }
+    });
+  }, { passive: true });
+}
+
+function zkMovePeekByDelta(delta) {
+  const cards = Array.from(document.querySelectorAll('.zk-rummage-card[data-card-id]'));
+  if (!cards.length) return false;
+  const currentIdx = cards.findIndex(el => el.getAttribute('data-card-id') === zkPeekedCardId);
+  let nextIdx = currentIdx < 0 ? 0 : currentIdx + delta;
+  nextIdx = Math.max(0, Math.min(cards.length - 1, nextIdx));
+  const nextEl = cards[nextIdx];
+  const nextId = nextEl.getAttribute('data-card-id');
+  zkSetPeekedCard(nextId);
+  try {
+    nextEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  } catch (_e) {}
+  return true;
+}
+
+/* ========================================================================
+   TWO-WAY BRIDGE: "MENTIONED IN MOMENTS"
+   ======================================================================== */
+function zkGetMomentsReferencingNote(noteId) {
+  const cleanId = String(noteId || '').trim();
+  if (!cleanId) return [];
+  const posts = typeof getAllMomentsPosts === 'function'
+    ? getAllMomentsPosts()
+    : (typeof liveMomentsPosts !== 'undefined' && Array.isArray(liveMomentsPosts) ? liveMomentsPosts : []);
+  const hits = [];
+  for (const post of posts) {
+    if (!post) continue;
+    let ids = [];
+    if (typeof getPostLinkedNoteIds === 'function') {
+      ids = getPostLinkedNoteIds(post);
+    } else if (Array.isArray(post.linkedNoteIds)) {
+      ids = post.linkedNoteIds;
+    } else if (post.linkedNoteId) {
+      ids = [String(post.linkedNoteId)];
+    }
+    if (ids.map(String).includes(cleanId)) {
+      hits.push(post);
+    }
+  }
+  return hits;
+}
+
+function zkEnsureMomentsLoadedForBackrefs() {
+  if (zkMomentRefFetchStarted) return;
+  if (typeof liveMomentsPosts !== 'undefined' && Array.isArray(liveMomentsPosts) && liveMomentsPosts.length > 0) return;
+  zkMomentRefFetchStarted = true;
+  if (typeof ensureBookModulesLoaded === 'function' && typeof fetchLiveMoments === 'function') {
+    fetchLiveMoments();
+  }
+}
+
+async function zkJumpToMomentDetail(momentId) {
+  if (!momentId) return;
+  if (typeof switchChapterDirectly === 'function') {
+    await switchChapterDirectly('moment');
+  }
+  if (typeof focusMomentCardById === 'function') {
+    setTimeout(() => focusMomentCardById(String(momentId), { openDetail: true }), 100);
+  }
+}
+
+/* ========================================================================
+   TEXT / TAG / DRAWER HELPERS
+   ======================================================================== */
+function zkExtractPlainExcerpt(mdText, maxLen = 145) {
+  const cleaned = String(mdText || '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/@\[(?:web|iframe|embed|video|audio|image)[^\]]*\]\([^)]*\)/gi, ' ')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_m, a, b) => b || a)
+    .replace(/^#+\s+.+$/gm, ' ')
+    .replace(/^>\s*\[!\w+\]\s*/gm, ' ')
+    .replace(/[#>*_~=`|\[\]]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return 'An atomic card waiting to be read…';
+  return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen).trim()}…` : cleaned;
+}
+
+function zkExtractNoteTags(mdText) {
+  const raw = String(mdText || '').replace(/```[\s\S]*?```/g, ' ').replace(/`[^`]*`/g, ' ');
+  const matches = raw.match(/(?:^|[\s(])#([A-Za-z0-9_\-\u4e00-\u9fa5]{1,28})/g) || [];
+  const seen = new Set();
+  const tags = [];
+  for (const m of matches) {
+    const t = m.trim();
+    const low = t.toLowerCase();
+    if (!seen.has(low)) {
+      seen.add(low);
+      tags.push(t);
+    }
+  }
+  return tags;
+}
+
+function zkBuildKeywordIndex(vault) {
+  const map = new Map();
+  for (const n of (vault.notes || [])) {
+    const tags = zkExtractNoteTags(n.content);
+    for (const tag of tags) {
+      const key = tag.toLowerCase();
+      if (!map.has(key)) {
+        map.set(key, { key, label: tag, count: 0 });
+      }
+      map.get(key).count += 1;
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+}
+
+function zkGetDrawersList(vault) {
+  const sortedFolders = wsSortFolders(vault.folders || []);
+  const drawers = sortedFolders.map(f => ({
+    id: f.id,
+    name: f.name || 'Untitled Folder',
+    kind: 'folder',
+    notes: zkSortCardsWithLuhmann((vault.notes || []).filter(n => n.folderId === f.id))
+  }));
+  const looseNotes = zkSortCardsWithLuhmann((vault.notes || []).filter(n => !n.folderId));
+  if (looseNotes.length > 0 || drawers.length === 0) {
+    drawers.push({
+      id: '__inbox__',
+      name: 'Inbox · Loose Cards',
+      kind: 'inbox',
+      notes: looseNotes
+    });
+  }
+  return drawers;
+}
+
+function zkResolveActiveDrawer(vault) {
+  const drawers = zkGetDrawersList(vault);
+  const allSorted = zkSortCardsWithLuhmann(vault.notes || []);
+  const starredNotes = zkSortCardsWithLuhmann((vault.notes || []).filter(n => n.bookmarked));
+
+  if (!zkOpenDrawerId) {
+    const firstNonEmpty = drawers.find(d => d.notes.length > 0) || drawers[0];
+    if (firstNonEmpty) {
+      zkOpenDrawerId = firstNonEmpty.id;
+      return firstNonEmpty;
+    }
+  }
+  if (zkOpenDrawerId === '__all__') {
+    return { id: '__all__', name: 'All Cards', kind: 'all', notes: allSorted };
+  }
+  if (zkOpenDrawerId === '__starred__') {
+    return { id: '__starred__', name: '★ Starred', kind: 'starred', notes: starredNotes };
+  }
+  if (typeof zkOpenDrawerId === 'string' && zkOpenDrawerId.startsWith('tag:')) {
+    const targetTag = zkOpenDrawerId.slice(4);
+    const lowTarget = targetTag.toLowerCase();
+    const matched = allSorted.filter(n => zkExtractNoteTags(n.content).some(t => t.toLowerCase() === lowTarget));
+    return { id: zkOpenDrawerId, name: targetTag, kind: 'tag', notes: matched };
+  }
+  return drawers.find(d => d.id === zkOpenDrawerId) || drawers[0] || { id: '__inbox__', name: 'Inbox · Loose Cards', kind: 'inbox', notes: [] };
+}
+
+/* ========================================================================
+   RENDERERS: RUMMAGING STACK & LIFTED CARD READER (SMOKED GLASS)
+   ======================================================================== */
+function zkBuildRummageCardHtml(note, idx, totalCount, poolNotes, drawerCtxId, showFolderBadge = false) {
+  const zid = zkNormalizeZettelId(note.zettelId);
+  const depth = zkGetBranchDepth(note, poolNotes);
+  const excerpt = zkExtractPlainExcerpt(note.content, 130);
+  const tags = zkExtractNoteTags(note.content).slice(0, 3);
+  const stats = wsComputeReadingStats(note.content);
+  const linkCount = wsExtractWikilinkTitles(note.content).length;
+  const folderName = note.folderId ? wsGetFolderName(note.folderId) : '';
+  const momentRefs = zkGetMomentsReferencingNote(note.id);
+  const isPeeked = zkPeekedCardId === String(note.id);
+  const toneIdx = (depth > 0 ? depth : idx) % 4;
+  const safeId = wsEscapeAttr(note.id);
+  const safeDrawerArg = drawerCtxId ? `'${wsEscapeAttr(drawerCtxId)}'` : 'null';
+
+  return `
+    <div
+      role="button"
+      tabindex="0"
+      data-card-id="${safeId}"
+      data-tab-tone="${toneIdx}"
+      data-branch-depth="${depth}"
+      onmouseenter="zkHandleRummageHover('${safeId}')"
+      onfocus="zkSetPeekedCard('${safeId}')"
+      onclick="zkHandleRummageCardClick('${safeId}', ${safeDrawerArg}, event)"
+      onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();zkOpenCard('${safeId}', ${safeDrawerArg});}"
+      class="zk-rummage-card ${isPeeked ? 'is-peeked' : ''} ${idx === totalCount - 1 ? 'is-last-card' : ''}"
+      style="--stack-idx: ${idx}; --branch-depth: ${depth};"
+    >
+      <div class="zk-card-tab-notch" aria-hidden="true"></div>
+      <div class="zk-rummage-top-margin">
+        <div class="flex items-center gap-2 min-w-0">
+          ${depth > 0 ? `<span class="zk-branch-glyph" aria-hidden="true">↳</span>` : ''}
+          <span class="zk-rummage-id">${zid ? escapeHtmlSafely(zid) : String(idx + 1).padStart(2, '0')}</span>
+          <span class="zk-rummage-title truncate">${escapeHtmlSafely(note.title || 'Untitled Note')}</span>
+          ${note.bookmarked ? `<span class="zk-card-star shrink-0" title="Starred">★</span>` : ''}
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+          ${showFolderBadge && folderName ? `<span class="zk-rummage-folder hidden sm:inline-flex">${escapeHtmlSafely(folderName)}</span>` : ''}
+          <button
+            type="button"
+            data-takeout-btn="1"
+            class="zk-takeout-pill"
+          >Take Out ↗</button>
+        </div>
+      </div>
+
+      <div class="zk-rummage-peek-body">
+        <p class="zk-rummage-excerpt">${escapeHtmlSafely(excerpt)}</p>
+        <div class="zk-rummage-foot">
+          <div class="flex flex-wrap items-center gap-1.5">
+            ${tags.map(t => `<span class="zk-card-tag">${escapeHtmlSafely(t)}</span>`).join('')}
+            ${momentRefs.length > 0 ? `<span class="zk-moment-ref-badge">✦ ${momentRefs.length} Moment${momentRefs.length > 1 ? 's' : ''}</span>` : ''}
+          </div>
+          <div class="zk-card-meta">
+            ${stats.minutes > 0 ? `<span>~${stats.minutes}m</span>` : ''}
+            ${linkCount > 0 ? `<span>[[${linkCount}]]</span>` : ''}
+            <span class="zk-peek-hint-touch">Tap again to open</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function zkBuildDynamicBodyHtml(vault, canEdit) {
+  const query = String(zkSearchQuery || '').trim().toLowerCase();
+  const allNotes = vault.notes || [];
+  const drawers = zkGetDrawersList(vault);
+  const starredNotes = zkSortCardsWithLuhmann(allNotes.filter(n => n.bookmarked));
+  const keywordIndex = zkBuildKeywordIndex(vault);
+  const activeDrawer = zkResolveActiveDrawer(vault);
+
+  if (!wsHasFetchedCloudVault && allNotes.length === 0) {
+    return `
+      <div class="space-y-3 pt-2">
+        ${[1, 2, 3, 4].map(() => `<div class="rudy-skeleton-box h-12 rounded-xl"></div>`).join('')}
+      </div>
+    `;
+  }
+
+  // Lifted Card Reader View
+  if (zkActiveCardId) {
+    const activeNote = allNotes.find(n => String(n.id) === String(zkActiveCardId));
+    if (activeNote) {
+      const idxInDrawer = activeDrawer.notes.findIndex(n => String(n.id) === String(activeNote.id));
+      const prevNote = idxInDrawer > 0 ? activeDrawer.notes[idxInDrawer - 1] : null;
+      const nextNote = (idxInDrawer >= 0 && idxInDrawer < activeDrawer.notes.length - 1) ? activeDrawer.notes[idxInDrawer + 1] : null;
+      const zid = zkNormalizeZettelId(activeNote.zettelId);
+      const ancestors = zkGetAncestorChain(activeNote, allNotes);
+      const children = zkGetDirectChildren(activeNote, allNotes);
+      const outgoingTitles = wsExtractWikilinkTitles(activeNote.content);
+      const outgoingResolved = outgoingTitles
+        .map(t => ({ title: t, note: wsFindNoteByTitle(t) }))
+        .filter(item => Boolean(item.note));
+      const backlinks = wsGetBacklinksForNote(activeNote);
+      const momentRefs = zkGetMomentsReferencingNote(activeNote.id);
+      const stats = wsComputeReadingStats(activeNote.content);
+      const headings = wsExtractHeadings(activeNote.content);
+      const renderedMd = wsRenderMarkdown(activeNote.content);
+
+      const trailNotes = zkThoughtTrail
+        .map(tid => allNotes.find(n => String(n.id) === String(tid)))
+        .filter(Boolean);
+      const trailHtml = trailNotes.length > 1
+        ? `
+          <div class="zk-thought-trail" aria-label="Reading trail">
+            <span class="zk-trail-label">Trail:</span>
+            ${trailNotes.map((tn, i) => `
+              ${i > 0 ? `<span class="zk-crumb-sep">→</span>` : ''}
+              <button
+                type="button"
+                onclick="zkOpenCard('${wsEscapeAttr(tn.id)}')"
+                class="zk-trail-item ${tn.id === activeNote.id ? 'is-current' : ''}"
+              >${tn.zettelId ? `${escapeHtmlSafely(tn.zettelId)} · ` : ''}${escapeHtmlSafely(tn.title || 'Untitled')}</button>
+            `).join('')}
+          </div>
+        `
+        : '';
+
+      const treePathHtml = ancestors.length > 0
+        ? `
+          <div class="zk-tree-path">
+            <span class="zk-tree-label">Branch:</span>
+            ${ancestors.map(an => `
+              <button type="button" onclick="zkOpenCard('${wsEscapeAttr(an.id)}')" class="zk-tree-node">
+                ${an.zettelId ? `${escapeHtmlSafely(an.zettelId)} ` : ''}${escapeHtmlSafely(an.title || 'Untitled')}
+              </button>
+              <span class="zk-crumb-sep">→</span>
+            `).join('')}
+            <span class="zk-tree-node is-current">${zid ? `${escapeHtmlSafely(zid)} ` : ''}${escapeHtmlSafely(activeNote.title || 'Untitled')}</span>
+          </div>
+        `
+        : '';
+
+      const outlineHtml = headings.length >= 2
+        ? `
+          <div class="zk-outline-wrap">
+            <button type="button" onclick="zkToggleOutline()" class="zk-outline-toggle">
+              <span>${zkOutlineOpen ? '▾' : '▸'} Outline (${headings.length})</span>
+            </button>
+            ${zkOutlineOpen ? `
+              <div class="zk-outline-list">
+                ${headings.map(h => `
+                  <button type="button" onclick="zkScrollToHeading('${wsEscapeAttr(h.id)}')" class="zk-outline-item ${h.level === 3 ? 'is-sub' : ''}">${escapeHtmlSafely(h.text)}</button>
+                `).join('')}
+              </div>
+            ` : ''}
+          </div>
+        `
+        : '';
+
+      const subBranchHtml = children.length > 0
+        ? `
+          <div class="zk-subbranch-section">
+            <div class="zk-conn-title">↳ Sub-Branch Cards (${children.length})</div>
+            <div class="zk-subbranch-list">
+              ${children.map((ch, ci) => `
+                <button
+                  type="button"
+                  onclick="zkOpenCard('${wsEscapeAttr(ch.id)}')"
+                  class="zk-subbranch-card"
+                  data-tab-tone="${(ci + 1) % 4}"
+                >
+                  <div class="flex items-center gap-2 min-w-0">
+                    ${ch.zettelId ? `<span class="zk-rummage-id">${escapeHtmlSafely(ch.zettelId)}</span>` : ''}
+                    <span class="font-serif-editorial text-base truncate">${escapeHtmlSafely(ch.title || 'Untitled')}</span>
+                  </div>
+                  <p class="zk-subbranch-excerpt">${escapeHtmlSafely(zkExtractPlainExcerpt(ch.content, 96))}</p>
+                </button>
+              `).join('')}
+            </div>
+          </div>
+        `
+        : '';
+
+      const hasConnections = outgoingResolved.length > 0 || backlinks.length > 0 || momentRefs.length > 0;
+      const connectionsHtml = hasConnections
+        ? `
+          <div class="zk-connections-grid">
+            ${outgoingResolved.length > 0 ? `
+              <div class="zk-conn-group">
+                <div class="zk-conn-title">↗ Links Out (${outgoingResolved.length})</div>
+                <div class="zk-conn-pills">
+                  ${outgoingResolved.map(({ note: ln }) => `
+                    <button type="button" onclick="zkOpenCard('${wsEscapeAttr(ln.id)}')" class="zk-conn-pill">
+                      ${ln.zettelId ? `<span class="opacity-65">${escapeHtmlSafely(ln.zettelId)}</span>` : ''}
+                      <span>${escapeHtmlSafely(ln.title || 'Untitled')}</span>
+                    </button>
+                  `).join('')}
+                </div>
+              </div>
+            ` : ''}
+            ${backlinks.length > 0 ? `
+              <div class="zk-conn-group">
+                <div class="zk-conn-title">↙ Referenced By (${backlinks.length})</div>
+                <div class="zk-conn-pills">
+                  ${backlinks.map(bn => `
+                    <button type="button" onclick="zkOpenCard('${wsEscapeAttr(bn.id)}')" class="zk-conn-pill">
+                      ${bn.zettelId ? `<span class="opacity-65">${escapeHtmlSafely(bn.zettelId)}</span>` : ''}
+                      <span>${escapeHtmlSafely(bn.title || 'Untitled')}</span>
+                    </button>
+                  `).join('')}
+                </div>
+              </div>
+            ` : ''}
+            ${momentRefs.length > 0 ? `
+              <div class="zk-conn-group">
+                <div class="zk-conn-title">✦ Mentioned in Moments (${momentRefs.length})</div>
+                <div class="zk-conn-pills">
+                  ${momentRefs.map(mp => `
+                    <button type="button" onclick="zkJumpToMomentDetail('${wsEscapeAttr(mp.dbId)}')" class="zk-conn-pill is-moment">
+                      <span>${escapeHtmlSafely(mp.date || 'Moment')}</span>
+                      <span aria-hidden="true">↗</span>
+                    </button>
+                  `).join('')}
+                </div>
+              </div>
+            ` : ''}
+          </div>
+        `
+        : '';
+
+      return `
+        <article class="zk-card-reader">
+          <div class="zk-card-tab-notch is-reader-notch" aria-hidden="true"></div>
+          <div class="zk-card-reader-top">
+            <div class="flex flex-wrap items-center gap-2 min-w-0">
+              ${zid ? `<span class="zk-reader-zid">Card ${escapeHtmlSafely(zid)}</span>` : ''}
+              <span class="zk-reader-meta">${escapeHtmlSafely(activeDrawer.name)}${idxInDrawer >= 0 ? ` · ${String(idxInDrawer + 1).padStart(2, '0')} / ${String(activeDrawer.notes.length).padStart(2, '0')}` : ''}</span>
+              ${activeNote.bookmarked ? `<span class="zk-card-star">★ Starred</span>` : ''}
+            </div>
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="zk-reader-meta hidden sm:inline">${escapeHtmlSafely(stats.label)}</span>
+              <button
+                type="button"
+                onclick="wsCopyNoteShareLink('${wsEscapeAttr(activeNote.id)}', this)"
+                class="zk-tool-btn"
+                title="Copy shareable link to this card"
+              ><span>↗</span><span class="hidden sm:inline">Share</span></button>
+            </div>
+          </div>
+
+          ${trailHtml}
+          ${treePathHtml}
+
+          <header class="zk-card-reader-header">
+            <h1 class="zk-card-reader-title">${escapeHtmlSafely(activeNote.title || 'Untitled Note')}</h1>
+          </header>
+
+          ${outlineHtml}
+
+          <div class="zk-card-reader-body ws-md-preview">
+            ${renderedMd}
+          </div>
+
+          ${subBranchHtml}
+          ${connectionsHtml}
+
+          ${(prevNote || nextNote) ? `
+            <nav class="zk-card-reader-nav" aria-label="Adjacent cards in drawer">
+              ${prevNote
+                ? `<button type="button" onclick="zkOpenCard('${wsEscapeAttr(prevNote.id)}', '${wsEscapeAttr(activeDrawer.id)}')" class="zk-seq-btn">
+                     <span class="zk-seq-label">← Previous Card</span>
+                     <span class="zk-seq-title truncate">${prevNote.zettelId ? `${escapeHtmlSafely(prevNote.zettelId)} · ` : ''}${escapeHtmlSafely(prevNote.title || 'Untitled')}</span>
+                   </button>`
+                : `<div></div>`
+              }
+              ${nextNote
+                ? `<button type="button" onclick="zkOpenCard('${wsEscapeAttr(nextNote.id)}', '${wsEscapeAttr(activeDrawer.id)}')" class="zk-seq-btn is-next">
+                     <span class="zk-seq-label">Next Card →</span>
+                     <span class="zk-seq-title truncate">${nextNote.zettelId ? `${escapeHtmlSafely(nextNote.zettelId)} · ` : ''}${escapeHtmlSafely(nextNote.title || 'Untitled')}</span>
+                   </button>`
+                : `<div></div>`
+              }
+            </nav>
+          ` : ''}
+        </article>
+      `;
+    }
+  }
+
+  // Search Mode: Rummage matching cards across every drawer
+  let displayNotes = activeDrawer.notes;
+  let displayLabel = activeDrawer.name;
+  let showFolderBadge = activeDrawer.kind === 'all' || activeDrawer.kind === 'starred' || activeDrawer.kind === 'tag';
+
+  if (query) {
+    displayNotes = zkSortCardsWithLuhmann(allNotes.filter(n =>
+      String(n.title || '').toLowerCase().includes(query) ||
+      String(n.zettelId || '').toLowerCase().includes(query) ||
+      String(n.content || '').toLowerCase().includes(query)
+    ));
+    displayLabel = `Search: “${zkSearchQuery.trim()}”`;
+    showFolderBadge = true;
+  }
+
+  const drawerSelectorStrip = zkDrawerMenuOpen
+    ? `
+      <div class="zk-drawer-menu" role="tablist" aria-label="Choose a drawer">
+        ${drawers.map(d => `
+          <button
+            type="button"
+            onclick="zkOpenDrawer('${wsEscapeAttr(d.id)}')"
+            class="zk-drawer-pill ${activeDrawer.id === d.id && !query ? 'is-active' : ''}"
+          >
+            <span>${escapeHtmlSafely(d.name)}</span>
+            <span class="zk-drawer-pill-count">${d.notes.length}</span>
+          </button>
+        `).join('')}
+        ${starredNotes.length > 0 ? `
+          <button
+            type="button"
+            onclick="zkOpenDrawer('__starred__')"
+            class="zk-drawer-pill ${activeDrawer.id === '__starred__' && !query ? 'is-active' : ''}"
+          ><span>★ Starred</span><span class="zk-drawer-pill-count">${starredNotes.length}</span></button>
+        ` : ''}
+        <button
+          type="button"
+          onclick="zkOpenDrawer('__all__')"
+          class="zk-drawer-pill ${activeDrawer.id === '__all__' && !query ? 'is-active' : ''}"
+        ><span>All Cards</span><span class="zk-drawer-pill-count">${allNotes.length}</span></button>
+      </div>
+    `
+    : '';
+
+  const tagIndexStrip = (zkTagIndexOpen && keywordIndex.length > 0)
+    ? `
+      <div class="zk-keyword-index" aria-label="Keyword Tag Index">
+        <span class="zk-index-heading">Keyword Index</span>
+        <div class="zk-index-tags">
+          ${keywordIndex.map(item => `
+            <button
+              type="button"
+              onclick="zkOpenDrawer('tag:${wsEscapeAttr(item.label)}')"
+              class="zk-index-tag ${activeDrawer.id === `tag:${item.label}` ? 'is-active' : ''}"
+            >
+              <span>${escapeHtmlSafely(item.label)}</span>
+              <span class="opacity-55">${item.count}</span>
+            </button>
+          `).join('')}
+        </div>
+      </div>
+    `
+    : '';
+
+  const animClass = zkDrawerAnimateIn ? 'is-pulling-out' : '';
+  zkDrawerAnimateIn = false;
+
+  return `
+    ${drawerSelectorStrip}
+    ${tagIndexStrip}
+    <div class="zk-rummage-area ${animClass}">
+      <div class="zk-rummage-guide">
+        <span class="zk-guide-desktop">Hover tabs to rummage · Click to take out · ↑↓ / Enter</span>
+        <span class="zk-guide-mobile">Scroll or tap to pop up a card · Tap again to take out</span>
+      </div>
+      ${displayNotes.length > 0
+        ? `<div class="zk-rummage-stack">
+             ${displayNotes.map((n, i) => zkBuildRummageCardHtml(n, i, displayNotes.length, displayNotes, activeDrawer.id, showFolderBadge)).join('')}
+           </div>`
+        : `<div class="zk-empty-state">No cards in this drawer yet.</div>`
+      }
+    </div>
+  `;
+}
+
+function wsBuildZettelkastenHtml(vault, canEdit) {
+  zkBindRummageScrollOnce();
+  zkEnsureMomentsLoadedForBackrefs();
+  const allNotes = vault.notes || [];
+  const keywordIndex = zkBuildKeywordIndex(vault);
+  const activeDrawer = zkResolveActiveDrawer(vault);
+  const activeCard = zkActiveCardId ? allNotes.find(n => String(n.id) === String(zkActiveCardId)) : null;
+  const query = String(zkSearchQuery || '').trim();
+  const displayLabel = query ? `Search: “${query}”` : (activeDrawer ? activeDrawer.name : 'Slip-Box');
+  const displayCount = query
+    ? allNotes.filter(n =>
+        String(n.title || '').toLowerCase().includes(query.toLowerCase()) ||
+        String(n.zettelId || '').toLowerCase().includes(query.toLowerCase()) ||
+        String(n.content || '').toLowerCase().includes(query.toLowerCase())
+      ).length
+    : (activeDrawer ? activeDrawer.notes.length : 0);
+
+  return `
+    <div class="zk-shell">
+      <div class="zk-pill-bar">
+        ${activeCard ? `
+          <button
+            type="button"
+            onclick="zkCloseCard()"
+            class="ios-glass-pill zk-pill-btn is-drawer"
+          >
+            <span aria-hidden="true">←</span>
+            <span class="truncate max-w-[180px]">${escapeHtmlSafely(activeDrawer ? activeDrawer.name : 'Drawer')}</span>
+          </button>
+        ` : `
+          <button
+            type="button"
+            onclick="zkToggleDrawerMenu()"
+            class="ios-glass-pill zk-pill-btn is-drawer ${zkDrawerMenuOpen ? 'is-active' : ''}"
+            aria-expanded="${zkDrawerMenuOpen ? 'true' : 'false'}"
+          >
+            <span class="zk-drawer-glyph" aria-hidden="true">▤</span>
+            <span class="truncate max-w-[165px]">${escapeHtmlSafely(displayLabel)}</span>
+            <span class="opacity-55 text-[10px]">${displayCount}</span>
+            <span class="opacity-60 text-[10px]" aria-hidden="true">${zkDrawerMenuOpen ? '▴' : '▾'}</span>
+          </button>
+        `}
+
+        ${!activeCard && query ? `
+          <button type="button" onclick="zkClearSearch()" class="ios-glass-pill zk-pill-btn">✕ Clear</button>
+        ` : ''}
+
+        ${!activeCard && keywordIndex.length > 0 ? `
+          <button
+            type="button"
+            onclick="zkToggleTagIndex()"
+            class="ios-glass-pill zk-pill-btn ${zkTagIndexOpen || (activeDrawer && activeDrawer.kind === 'tag') ? 'is-active' : ''}"
+          ><span>#</span><span class="hidden sm:inline">Index</span><span class="opacity-60">${keywordIndex.length}</span></button>
+        ` : ''}
+
+        ${!activeCard ? `
+          <input
+            type="text"
+            value="${wsEscapeAttr(zkSearchQuery)}"
+            oninput="zkHandleSearchInput(this.value)"
+            placeholder="Search…"
+            aria-label="Search Zettelkasten cards"
+            class="zk-search-pill"
+          />
+        ` : ''}
+
+        <button
+          type="button"
+          onclick="wsOpenGraphView()"
+          title="Open Butterfly Knowledge Graph"
+          class="ios-glass-pill zk-pill-btn"
+        ><span>✦</span><span class="hidden sm:inline">Graph</span></button>
+
+        ${canEdit ? `
+          <button
+            type="button"
+            onclick="wsSwitchToObsidian(${activeCard ? `'${wsEscapeAttr(activeCard.id)}'` : 'null'})"
+            class="ios-glass-pill zk-pill-btn is-accent"
+          >✎ <span class="hidden sm:inline">Obsidian</span></button>
+        ` : ''}
+      </div>
+
+      <div id="zk-dynamic-body" class="zk-body">
+        ${zkBuildDynamicBodyHtml(vault, canEdit)}
+      </div>
+    </div>
+  `;
+}
 
 function wsCreateDefaultVault() {
   const now = Date.now();
@@ -266,6 +1346,9 @@ function wsApplyPendingDeepLinkIfAny() {
   if (!wsVault.openTabIds.includes(target.id)) {
     wsVault.openTabIds.push(target.id);
   }
+  zkActiveCardId = target.id;
+  zkOpenDrawerId = target.folderId || '__inbox__';
+  zkSearchQuery = '';
   wsPendingDeepLinkNoteId = null;
   return true;
 }
@@ -288,6 +1371,7 @@ async function wsFetchVaultFromR2() {
         }));
         wsVault.notes = data.notes.map(n => ({
           id: n.id,
+          zettelId: typeof n.zettelId === 'string' ? n.zettelId.trim() : '',
           title: n.title || 'Untitled',
           folderId: n.folderId || null,
           bookmarked: Boolean(n.bookmarked),
@@ -335,6 +1419,7 @@ async function wsPushVaultToR2(useKeepalive = false) {
       folders: wsVault.folders.map(f => ({ id: f.id, name: f.name, collapsed: Boolean(f.collapsed) })),
       notes: wsVault.notes.map(n => ({
         id: n.id,
+        zettelId: typeof n.zettelId === 'string' ? n.zettelId.trim() : '',
         title: n.title,
         folderId: n.folderId || null,
         bookmarked: Boolean(n.bookmarked),
@@ -556,6 +1641,27 @@ function wsBindGlobalEventsOnce() {
         wsCloseGraphView();
       } else if (wsIsFullscreen) {
         wsToggleFullscreen(false);
+      } else if (wsIsWorkspaceVisible() && (!wsCanEditVault() || wsViewSurface === 'cabinet')) {
+        if (zkActiveCardId) {
+          zkCloseCard();
+        } else if (zkDrawerMenuOpen || zkTagIndexOpen) {
+          zkDrawerMenuOpen = false;
+          zkTagIndexOpen = false;
+          wsRenderWorkspace();
+        }
+      }
+    } else if (wsIsWorkspaceVisible() && (!wsCanEditVault() || wsViewSurface === 'cabinet') && !zkActiveCardId) {
+      const activeTag = document.activeElement ? document.activeElement.tagName : '';
+      if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') return;
+      if (e.key === 'ArrowDown') {
+        e.preventDefault();
+        zkMovePeekByDelta(1);
+      } else if (e.key === 'ArrowUp') {
+        e.preventDefault();
+        zkMovePeekByDelta(-1);
+      } else if (e.key === 'Enter' && zkPeekedCardId) {
+        e.preventDefault();
+        zkOpenCard(zkPeekedCardId);
       }
     }
   });
@@ -580,8 +1686,19 @@ function wsRenderWorkspace(options = {}) {
   const vault = wsLoadVault();
   const canEdit = wsCanEditVault();
 
+  // Force visitors strictly into Zettelkasten Cabinet view; Admin defaults to Cabinet with Obsidian toggle
+  const showCabinet = !canEdit || wsViewSurface === 'cabinet';
+  root.classList.toggle('is-zk-mode', showCabinet);
+  if (typeof applyWorkWideLayout === 'function') {
+    applyWorkWideLayout(!showCabinet);
+  }
+  if (typeof syncButterflyToCloseButton === 'function') {
+    requestAnimationFrame(() => syncButterflyToCloseButton(false));
+  }
+
   // Force visitors strictly into Reading Mode & clear any admin-only drafts
   if (!canEdit) {
+    wsViewSurface = 'cabinet';
     wsRenameTarget = null;
     wsNewFolderDraft = false;
     wsEmbedInsertType = null;
@@ -589,6 +1706,12 @@ function wsRenderWorkspace(options = {}) {
     wsDragItem = null;
     wsHideContextMenu();
     wsCloseMoveModal();
+  }
+
+  if (showCabinet) {
+    root.classList.remove('is-fullscreen');
+    root.innerHTML = wsBuildZettelkastenHtml(vault, canEdit);
+    return;
   }
 
   const activeNote = wsGetActiveNote();
@@ -637,6 +1760,21 @@ function wsRenderWorkspace(options = {}) {
       </button>
 
       ${canEdit ? `
+        <button
+          type="button"
+          onclick="wsSwitchToCabinet()"
+          title="Back to Zettelkasten Cabinet"
+          aria-label="Back to Zettelkasten Cabinet"
+          class="ws-ribbon-btn"
+        >
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="4" width="18" height="7" rx="1.5"></rect>
+            <rect x="3" y="13" width="18" height="7" rx="1.5"></rect>
+            <line x1="9" y1="7.5" x2="15" y2="7.5"></line>
+            <line x1="9" y1="16.5" x2="15" y2="16.5"></line>
+          </svg>
+        </button>
+
         <button
           type="button"
           onclick="wsCreateNote(null)"
@@ -1270,16 +2408,34 @@ function wsBuildEditorPaneHtml(vault, activeNote, canEdit) {
 
   const titleBlockHtml = canEdit
     ? `
-      <input
-        id="ws-note-title-input"
-        type="text"
-        value="${wsEscapeAttr(activeNote.title)}"
-        title="Click title to rename"
-        placeholder="Untitled"
-        onkeydown="if (event.key === 'Enter') { event.preventDefault(); this.blur(); }"
-        onblur="wsRenameNote('${activeNote.id}', this.value)"
-        class="w-full bg-transparent font-serif-editorial text-2xl sm:text-3xl font-medium text-[#f6f1e3] placeholder-white/25 focus:outline-none border-b border-transparent focus:border-[#e4d4a7]/45 pb-1 transition"
-      />
+      <div class="flex flex-wrap items-center gap-2 pb-1">
+        <input
+          id="ws-note-zettel-id-input"
+          type="text"
+          maxlength="24"
+          value="${wsEscapeAttr(activeNote.zettelId || '')}"
+          title="Manual Luhmann Branching ID (e.g. 12/1a)"
+          placeholder="ID e.g. 12/1a"
+          oninput="wsUpdateNoteZettelId('${activeNote.id}', this.value)"
+          class="w-28 shrink-0 rounded-lg bg-white/[0.05] border border-white/12 px-2.5 py-1 font-mono-code text-xs text-[#e4d4a7] placeholder-white/30 focus:outline-none focus:border-[#e4d4a7]/60"
+        />
+        <input
+          id="ws-note-title-input"
+          type="text"
+          value="${wsEscapeAttr(activeNote.title)}"
+          title="Click title to rename"
+          placeholder="Untitled"
+          onkeydown="if (event.key === 'Enter') { event.preventDefault(); this.blur(); }"
+          onblur="wsRenameNote('${activeNote.id}', this.value)"
+          class="flex-1 min-w-[180px] bg-transparent font-serif-editorial text-2xl sm:text-3xl font-medium text-[#f6f1e3] placeholder-white/25 focus:outline-none border-b border-transparent focus:border-[#e4d4a7]/45 pb-0.5 transition"
+        />
+        <button
+          type="button"
+          onclick="wsCreateBranchSubCard('${activeNote.id}')"
+          title="Create a nested Luhmann branch sub-card under this note"
+          class="shrink-0 px-2.5 py-1 rounded-lg border border-[#0a84ff]/40 bg-[#0a84ff]/12 hover:bg-[#0a84ff]/22 font-mono-code text-[10px] text-[#5ac8fa] transition cursor-pointer"
+        >+ Branch</button>
+      </div>
     `
     : `
       <h2 class="w-full font-serif-editorial text-2xl sm:text-3xl font-medium text-[#f6f1e3] pb-1">
@@ -2742,6 +3898,11 @@ function wsOpenNote(noteId) {
   vault.activeNoteId = note.id;
   if (!vault.openTabIds.includes(note.id)) {
     vault.openTabIds.push(note.id);
+  }
+  if (!wsCanEditVault() || wsViewSurface === 'cabinet') {
+    zkActiveCardId = note.id;
+    zkOpenDrawerId = note.folderId || '__inbox__';
+    zkOutlineOpen = false;
   }
   if (window.innerWidth < 768 && vault.sidebarOpen) {
     vault.sidebarOpen = false;
@@ -4227,74 +5388,17 @@ function wsCrc32Bytes(bytes) {
 }
 
 function wsBuildZipBlob(files) {
-  const encoder = new TextEncoder();
-  const localParts = [];
-  const centralParts = [];
-  let offset = 0;
-
-  for (const item of files) {
-    const nameBytes = encoder.encode(item.path);
-    const dataBytes = encoder.encode(item.content || '');
-    const crc = wsCrc32Bytes(dataBytes);
-    const size = dataBytes.length;
-
-    const localHeader = new Uint8Array(30 + nameBytes.length);
-    const lv = new DataView(localHeader.buffer);
-    lv.setUint32(0, 0x04034b50, true);
-    lv.setUint16(4, 20, true);
-    lv.setUint16(6, 0x0800, true); // UTF-8 filename flag
-    lv.setUint16(8, 0, true);      // STORE (no compression)
-    lv.setUint16(10, 0, true);
-    lv.setUint16(12, 0x0021, true);
-    lv.setUint32(14, crc, true);
-    lv.setUint32(18, size, true);
-    lv.setUint32(22, size, true);
-    lv.setUint16(26, nameBytes.length, true);
-    lv.setUint16(28, 0, true);
-    localHeader.set(nameBytes, 30);
-
-    const centralHeader = new Uint8Array(46 + nameBytes.length);
-    const cv = new DataView(centralHeader.buffer);
-    cv.setUint32(0, 0x02014b50, true);
-    cv.setUint16(4, 20, true);
-    cv.setUint16(6, 20, true);
-    cv.setUint16(8, 0x0800, true);
-    cv.setUint16(10, 0, true);
-    cv.setUint16(12, 0, true);
-    cv.setUint16(14, 0x0021, true);
-    cv.setUint32(16, crc, true);
-    cv.setUint32(20, size, true);
-    cv.setUint32(24, size, true);
-    cv.setUint16(28, nameBytes.length, true);
-    cv.setUint16(30, 0, true);
-    cv.setUint16(32, 0, true);
-    cv.setUint16(34, 0, true);
-    cv.setUint16(36, 0, true);
-    cv.setUint32(38, 0, true);
-    cv.setUint32(42, offset, true);
-    centralHeader.set(nameBytes, 46);
-
-    localParts.push(localHeader, dataBytes);
-    centralParts.push(centralHeader);
-    offset += localHeader.length + dataBytes.length;
+  if (typeof buildSiteZipBlob === 'function') {
+    return buildSiteZipBlob(files);
   }
-
-  const centralSize = centralParts.reduce((s, p) => s + p.length, 0);
-  const endRecord = new Uint8Array(22);
-  const ev = new DataView(endRecord.buffer);
-  ev.setUint32(0, 0x06054b50, true);
-  ev.setUint16(4, 0, true);
-  ev.setUint16(6, 0, true);
-  ev.setUint16(8, files.length, true);
-  ev.setUint16(10, files.length, true);
-  ev.setUint32(12, centralSize, true);
-  ev.setUint32(16, offset, true);
-  ev.setUint16(20, 0, true);
-
-  return new Blob([...localParts, ...centralParts, endRecord], { type: 'application/zip' });
+  const encoder = new TextEncoder();
+  return new Blob([encoder.encode('ZIP helper missing')], { type: 'text/plain' });
 }
 
 function wsSanitizePathSegment(name, fallback = 'Untitled') {
+  if (typeof sanitizeZipPathSegment === 'function') {
+    return sanitizeZipPathSegment(name, fallback);
+  }
   const cleaned = String(name || '')
     .replace(/[\\/:*?"<>|]/g, '-')
     .replace(/\s+/g, ' ')
@@ -4310,7 +5414,8 @@ function wsExportVaultBackup() {
   for (const note of vault.notes) {
     const folderName = wsGetFolderName(note.folderId);
     const safeFolder = folderName ? wsSanitizePathSegment(folderName, 'Folder') + '/' : '';
-    const baseTitle = wsSanitizePathSegment(note.title, 'Untitled');
+    const zPrefix = note.zettelId ? `${wsSanitizePathSegment(note.zettelId, '')} ` : '';
+    const baseTitle = wsSanitizePathSegment(`${zPrefix}${note.title || 'Untitled'}`, 'Untitled');
     let candidate = `${safeFolder}${baseTitle}.md`;
     let suffix = 1;
     while (usedPaths.has(candidate.toLowerCase())) {
@@ -4334,13 +5439,8 @@ function wsExportVaultBackup() {
   });
 
   const blob = wsBuildZipBlob(entries);
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
   const dateTag = new Date().toISOString().slice(0, 10);
-  a.href = url;
-  a.download = `rudy-work-study-vault-${dateTag}.zip`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1500);
+  if (typeof triggerBlobDownload === 'function') {
+    triggerBlobDownload(blob, `rudy-work-study-vault-${dateTag}.zip`);
+  }
 }

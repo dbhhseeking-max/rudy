@@ -853,6 +853,51 @@ function renderAdminSettingsModalBody() {
           </div>
         </div>
       </div>
+
+      <div class="admin-section-block">
+        <p class="admin-section-label">Site Backup (One-Click ZIP)</p>
+        <div class="admin-group-card">
+          <div class="admin-group-row">
+            <div class="min-w-0">
+              <span class="admin-row-title">Pack Photos Into ZIP (Sorted by Date)</span>
+              <span class="admin-row-sub">Places photos into photos/YYYY-MM/YYYY-MM-DD_… (may take longer)</span>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked="${backupIncludePhotos ? 'true' : 'false'}"
+              onclick="toggleSiteBackupOption('photos')"
+              class="ios-switch-btn ${backupIncludePhotos ? 'is-on' : ''}"
+            ><span class="ios-switch-thumb"></span></button>
+          </div>
+          <div class="admin-group-row">
+            <div class="min-w-0">
+              <span class="admin-row-title">Include Friends Circle Data</span>
+              <span class="admin-row-sub">Exports private Friends Circle JSON alongside public content</span>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              aria-checked="${backupIncludePrivate ? 'true' : 'false'}"
+              onclick="toggleSiteBackupOption('private')"
+              class="ios-switch-btn ${backupIncludePrivate ? 'is-on' : ''}"
+            ><span class="ios-switch-thumb"></span></button>
+          </div>
+          <div class="admin-group-row">
+            <div class="min-w-0">
+              <span class="admin-row-title">Full Website Archive (.zip)</span>
+              <span id="full-backup-status" class="admin-row-sub">${escapeHtmlSafely(fullBackupStatusText || 'All Notes, Moments, Comments, Art, Friends, Config + download_media.sh')}</span>
+            </div>
+            <button
+              id="full-backup-btn"
+              type="button"
+              onclick="handleRunFullSiteBackupZip()"
+              ${isFullBackupRunning ? 'disabled' : ''}
+              class="admin-pill-btn is-accent shrink-0"
+            >${isFullBackupRunning ? 'Packing...' : 'Download .zip'}</button>
+          </div>
+        </div>
+      </div>
     `;
   } else if (adminSettingsActiveTab === 'private') {
     const pCfg = privateSpacesAdminConfig || {
@@ -1569,6 +1614,380 @@ async function handleToggleWinterSnow() {
     { winterSnowEnabled: nextVal },
     nextVal ? 'Winter Snow ON' : 'Winter Snow OFF'
   );
+}
+
+let backupIncludePhotos = false;
+let backupIncludePrivate = false;
+let isFullBackupRunning = false;
+let fullBackupStatusText = '';
+
+function toggleSiteBackupOption(kind) {
+  if (kind === 'photos') {
+    backupIncludePhotos = !backupIncludePhotos;
+  } else if (kind === 'private') {
+    backupIncludePrivate = !backupIncludePrivate;
+  }
+  if (isAdminSettingsModalOpen) renderAdminSettingsModalBody();
+}
+
+function backupGuessExtFromUrl(url, contentType = '') {
+  const ct = String(contentType || '').toLowerCase();
+  if (ct.includes('webp')) return 'webp';
+  if (ct.includes('png')) return 'png';
+  if (ct.includes('gif')) return 'gif';
+  if (ct.includes('jpeg') || ct.includes('jpg')) return 'jpg';
+  if (ct.includes('avif')) return 'avif';
+  if (ct.includes('mp4')) return 'mp4';
+  if (ct.includes('webm')) return 'webm';
+  if (ct.includes('mpeg') || ct.includes('mp3')) return 'mp3';
+  if (ct.includes('wav')) return 'wav';
+  const clean = String(url || '').split('#')[0].split('?')[0];
+  const m = clean.match(/\.([A-Za-z0-9]{2,5})$/);
+  return m ? m[1].toLowerCase() : 'bin';
+}
+
+function backupFormatDateParts(isoOrMs) {
+  const d = isoOrMs ? new Date(isoOrMs) : new Date();
+  if (Number.isNaN(d.getTime())) {
+    const now = new Date();
+    return {
+      ym: `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`,
+      ymd: now.toISOString().slice(0, 10)
+    };
+  }
+  const y = d.getFullYear();
+  const mo = String(d.getMonth() + 1).padStart(2, '0');
+  const da = String(d.getDate()).padStart(2, '0');
+  return { ym: `${y}-${mo}`, ymd: `${y}-${mo}-${da}` };
+}
+
+function backupStripPosterHint(url) {
+  return String(url || '').split('#poster=')[0].trim();
+}
+
+function backupIsImageUrl(url) {
+  const clean = backupStripPosterHint(url).split('?')[0].toLowerCase();
+  return /\.(webp|jpe?g|png|gif|avif|bmp)$/.test(clean);
+}
+
+function backupExtractUrlsFromMarkdown(md) {
+  const urls = [];
+  const txt = String(md || '');
+  const re = /https?:\/\/[^\s)"'<>]+/gi;
+  let m;
+  while ((m = re.exec(txt)) !== null) {
+    urls.push(m[0]);
+  }
+  return urls;
+}
+
+async function backupFetchAllSupabaseTable(tableName, orderBy) {
+  const client = typeof ensureSupabaseClient === 'function' ? ensureSupabaseClient() : null;
+  if (!client) return [];
+  const allRows = [];
+  const pageSize = 500;
+  let offset = 0;
+  while (true) {
+    const { data, error } = await client
+      .from(tableName)
+      .select('*')
+      .order(orderBy, { ascending: false })
+      .range(offset, offset + pageSize - 1);
+    if (error) throw error;
+    const rows = Array.isArray(data) ? data : [];
+    allRows.push(...rows);
+    if (rows.length < pageSize) break;
+    offset += pageSize;
+    if (offset > 20000) break;
+  }
+  return allRows;
+}
+
+async function handleRunFullSiteBackupZip() {
+  if (!isAuthorAuthenticated || isFullBackupRunning) return;
+  if (typeof buildSiteZipBlob !== 'function' || typeof triggerBlobDownload !== 'function') {
+    fullBackupStatusText = 'ZIP builder unavailable — please reload page.';
+    if (isAdminSettingsModalOpen) renderAdminSettingsModalBody();
+    return;
+  }
+
+  isFullBackupRunning = true;
+  const setStatus = (msg) => {
+    fullBackupStatusText = msg;
+    const el = document.getElementById('full-backup-status');
+    if (el) el.textContent = msg;
+  };
+  if (isAdminSettingsModalOpen) renderAdminSettingsModalBody();
+
+  try {
+    const safeSeg = typeof sanitizeZipPathSegment === 'function'
+      ? sanitizeZipPathSegment
+      : ((s, fb = 'Untitled') => String(s || '').replace(/[\\/:*?"<>|]/g, '-').trim() || fb);
+
+    const client = typeof ensureSupabaseClient === 'function' ? ensureSupabaseClient() : null;
+    let accessToken = '';
+    if (client) {
+      const { data: sData } = await client.auth.getSession();
+      accessToken = sData && sData.session ? sData.session.access_token : '';
+    }
+
+    setStatus('Fetching Notes vault...');
+    let notesVault = { folders: [], notes: [] };
+    try {
+      const wRes = await fetch(`${R2_UPLOAD_ENDPOINT}/work-notes`, { cache: 'no-store' });
+      if (wRes.ok) {
+        const d = await wRes.json();
+        if (d && Array.isArray(d.notes) && Array.isArray(d.folders)) notesVault = d;
+      }
+    } catch (_e) {}
+
+    setStatus('Fetching all Moments & Comments...');
+    let momentsRows = [];
+    let commentsRows = [];
+    try {
+      momentsRows = await backupFetchAllSupabaseTable('moments', 'created_at');
+      commentsRows = await backupFetchAllSupabaseTable('moment_comments', 'created_at');
+    } catch (sbErr) {
+      console.warn('Supabase backup fetch warning:', sbErr);
+    }
+
+    setStatus('Fetching Art vinyl, Profile & Friends...');
+    let artData = { tracks: [] };
+    let siteCfg = typeof siteConfig !== 'undefined' && siteConfig ? siteConfig : {};
+    let friendsData = {};
+    try {
+      const [aRes, cRes, fRes] = await Promise.all([
+        fetch(`${R2_UPLOAD_ENDPOINT}/art-music`, { cache: 'no-store' }).catch(() => null),
+        fetch(`${R2_UPLOAD_ENDPOINT}/site-config`, { cache: 'no-store' }).catch(() => null),
+        fetch(`${R2_UPLOAD_ENDPOINT}/friends`, { cache: 'no-store' }).catch(() => null)
+      ]);
+      if (aRes && aRes.ok) artData = await aRes.json().catch(() => artData);
+      if (cRes && cRes.ok) siteCfg = await cRes.json().catch(() => siteCfg);
+      if (fRes && fRes.ok) friendsData = await fRes.json().catch(() => friendsData);
+    } catch (_e) {}
+
+    let privateFriendsJson = null;
+    if (backupIncludePrivate && accessToken) {
+      setStatus('Fetching Friends Circle private data...');
+      try {
+        const pRes = await fetch(`${R2_UPLOAD_ENDPOINT}/private-space?space=friends`, {
+          headers: { 'Authorization': `Bearer ${accessToken}` },
+          cache: 'no-store'
+        });
+        if (pRes.ok) privateFriendsJson = await pRes.json();
+      } catch (_e) {}
+    }
+
+    const entries = [];
+    const usedPaths = new Set();
+    const uniquePath = (candidate) => {
+      let out = candidate;
+      let n = 1;
+      const dot = candidate.lastIndexOf('.');
+      const stem = dot > 0 ? candidate.slice(0, dot) : candidate;
+      const ext = dot > 0 ? candidate.slice(dot) : '';
+      while (usedPaths.has(out.toLowerCase())) {
+        out = `${stem}-${n}${ext}`;
+        n += 1;
+      }
+      usedPaths.add(out.toLowerCase());
+      return out;
+    };
+
+    // 1. Notes (Markdown by folder + lossless JSON)
+    const folderMap = new Map((notesVault.folders || []).map(f => [f.id, f.name || 'Folder']));
+    for (const note of (notesVault.notes || [])) {
+      const fName = note.folderId ? safeSeg(folderMap.get(note.folderId) || 'Folder') + '/' : 'Inbox/';
+      const zPre = note.zettelId ? `${safeSeg(note.zettelId, '')} ` : '';
+      const fileTitle = safeSeg(`${zPre}${note.title || 'Untitled'}`);
+      entries.push({
+        path: uniquePath(`notes/${fName}${fileTitle}.md`),
+        content: note.content || ''
+      });
+    }
+    entries.push({
+      path: 'notes/work-notes-vault.json',
+      content: JSON.stringify(notesVault, null, 2)
+    });
+
+    // 2. Moments (Readable Markdown + lossless JSON)
+    const commentsByMoment = new Map();
+    for (const c of commentsRows) {
+      const k = String(c.moment_key || '');
+      if (!commentsByMoment.has(k)) commentsByMoment.set(k, []);
+      commentsByMoment.get(k).push(c);
+    }
+    const momentsMdLines = [`# Moments Archive`, ``, `Exported: ${new Date().toISOString()}`, `Total Moments: ${momentsRows.length}`, ``, `---`, ``];
+    for (const m of momentsRows) {
+      const dp = backupFormatDateParts(m.created_at);
+      momentsMdLines.push(`## ${dp.ymd}${m.is_pinned ? ' [PINNED]' : ''}`);
+      if (m.location) momentsMdLines.push(`**Tags:** ${m.location}`);
+      if (m.linked_note_id) momentsMdLines.push(`**Linked Note(s):** ${m.linked_note_id}`);
+      if (m.linked_track_id) momentsMdLines.push(`**Linked Track:** ${m.linked_track_id}`);
+      momentsMdLines.push('');
+      if (m.content) momentsMdLines.push(m.content, '');
+      if (Array.isArray(m.media_urls) && m.media_urls.length > 0) {
+        momentsMdLines.push('**Media:**');
+        for (const u of m.media_urls) momentsMdLines.push(`- ${backupStripPosterHint(u)}`);
+        momentsMdLines.push('');
+      }
+      const mComments = commentsByMoment.get(String(m.id)) || [];
+      if (mComments.length > 0) {
+        momentsMdLines.push('**Comments:**');
+        for (const c of mComments) {
+          momentsMdLines.push(`- **${c.author_name || 'Guest'}** (${c.status || 'approved'}): ${c.content || ''}`);
+        }
+        momentsMdLines.push('');
+      }
+      momentsMdLines.push('---', '');
+    }
+    entries.push({ path: 'moments/moments.md', content: momentsMdLines.join('\n') });
+    entries.push({ path: 'moments/moments.json', content: JSON.stringify(momentsRows, null, 2) });
+    entries.push({ path: 'moments/comments.json', content: JSON.stringify(commentsRows, null, 2) });
+
+    // 3. Art Vinyl Archive
+    const tracks = Array.isArray(artData.tracks) ? artData.tracks : (Array.isArray(artData) ? artData : []);
+    const artMdLines = [`# Art Vinyl Archive`, ``, `Total Tracks: ${tracks.length}`, ``];
+    for (const t of tracks) {
+      artMdLines.push(`## ${t.title || 'Untitled'} — ${t.artist || 'Unknown'}`);
+      if (t.genre || t.mood) artMdLines.push(`- Mood/Genre: ${t.genre || t.mood}`);
+      if (t.audioUrl || t.url) artMdLines.push(`- Audio: ${t.audioUrl || t.url}`);
+      if (t.coverUrl || t.cover) artMdLines.push(`- Cover: ${t.coverUrl || t.cover}`);
+      if (t.linerNotes || t.note || t.review) artMdLines.push(`\n${t.linerNotes || t.note || t.review}`);
+      artMdLines.push('');
+    }
+    entries.push({ path: 'art/playlist.md', content: artMdLines.join('\n') });
+    entries.push({ path: 'art/art-music.json', content: JSON.stringify(artData, null, 2) });
+
+    // 4. Profile & Friends (+ optional Private)
+    entries.push({ path: 'profile/site-config.json', content: JSON.stringify(siteCfg, null, 2) });
+    entries.push({ path: 'profile/friends.json', content: JSON.stringify(friendsData, null, 2) });
+    if (privateFriendsJson) {
+      entries.push({ path: 'private/friends-circle.json', content: JSON.stringify(privateFriendsJson, null, 2) });
+    }
+
+    // 5. Collect Media Inventory (sorted by date)
+    const mediaManifest = [];
+    const seenUrls = new Set();
+    const pushMedia = (url, category, dateVal, label) => {
+      const clean = backupStripPosterHint(url);
+      if (!clean || !/^https?:\/\//i.test(clean)) return;
+      if (seenUrls.has(clean)) return;
+      seenUrls.add(clean);
+      const dp = backupFormatDateParts(dateVal);
+      const ext = backupGuessExtFromUrl(clean);
+      mediaManifest.push({
+        url: clean,
+        category,
+        ym: dp.ym,
+        ymd: dp.ymd,
+        label: safeSeg(label, category),
+        ext,
+        isImage: backupIsImageUrl(clean)
+      });
+    };
+
+    for (const m of momentsRows) {
+      const urls = Array.isArray(m.media_urls) ? m.media_urls : [];
+      urls.forEach((rawUrl, idx) => {
+        pushMedia(rawUrl, 'moments', m.created_at, `moment-${m.id || idx + 1}-${idx + 1}`);
+        const pm = String(rawUrl || '').match(/#poster=([^&]+)/);
+        if (pm && pm[1]) {
+          try { pushMedia(decodeURIComponent(pm[1]), 'moments-poster', m.created_at, `poster-${m.id || idx + 1}-${idx + 1}`); } catch (_e) {}
+        }
+      });
+    }
+    for (const n of (notesVault.notes || [])) {
+      const noteUrls = backupExtractUrlsFromMarkdown(n.content);
+      noteUrls.forEach((u, idx) => {
+        if (backupIsImageUrl(u) || /\.(mp4|webm|mov|mp3|wav|m4a)(\?|$)/i.test(u)) {
+          pushMedia(u, 'notes', n.updatedAt, `note-${n.title || 'card'}-${idx + 1}`);
+        }
+      });
+    }
+    for (const t of tracks) {
+      if (t.coverUrl || t.cover) pushMedia(t.coverUrl || t.cover, 'art-cover', t.createdAt || t.updatedAt, `cover-${t.title || 'track'}`);
+      if (t.audioUrl || t.url) pushMedia(t.audioUrl || t.url, 'art-audio', t.createdAt || t.updatedAt, `audio-${t.title || 'track'}`);
+    }
+    if (siteCfg && siteCfg.avatarUrl) pushMedia(siteCfg.avatarUrl, 'profile', Date.now(), 'avatar');
+    if (siteCfg && siteCfg.backgroundUrl) pushMedia(siteCfg.backgroundUrl, 'profile', Date.now(), 'wallpaper');
+
+    const urlsTxt = mediaManifest.map(item => `${item.ymd}\t${item.category}\t${item.url}`).join('\n');
+    const shLines = [
+      '#!/usr/bin/env bash',
+      '# Rudy Blog Offline Media Downloader — downloads all media sorted by date',
+      'set -u',
+      'mkdir -p downloaded-media',
+      ...mediaManifest.map((item, i) => {
+        const dir = `downloaded-media/${item.ym}`;
+        const fname = `${item.ymd}_${String(i + 1).padStart(3, '0')}_${item.label}.${item.ext}`.replace(/'/g, '');
+        return `mkdir -p '${dir}' && echo "[${i + 1}/${mediaManifest.length}] ${fname}" && curl -fsSL '${item.url.replace(/'/g, '')}' -o '${dir}/${fname}' || echo "FAILED: ${item.url}"`;
+      }),
+      'echo "Done! All downloadable media saved under ./downloaded-media/"'
+    ];
+    entries.push({ path: 'media/media-urls.txt', content: urlsTxt });
+    entries.push({ path: 'media/download_media.sh', content: shLines.join('\n') + '\n' });
+
+    // 6. Optional: Pack Photos directly into ZIP sorted by date
+    const skippedPhotos = [];
+    let packedPhotosCount = 0;
+    if (backupIncludePhotos) {
+      const photoItems = mediaManifest.filter(item => item.isImage);
+      for (let i = 0; i < photoItems.length; i++) {
+        const item = photoItems[i];
+        setStatus(`Packing photo ${i + 1}/${photoItems.length} (${item.ymd})...`);
+        try {
+          const resp = await fetch(item.url, { mode: 'cors' });
+          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+          const buf = await resp.arrayBuffer();
+          const ext = backupGuessExtFromUrl(item.url, resp.headers.get('content-type') || '');
+          const zipPhotoPath = uniquePath(`photos/${item.ym}/${item.ymd}_${String(i + 1).padStart(3, '0')}_${item.label}.${ext}`);
+          entries.push({ path: zipPhotoPath, content: new Uint8Array(buf) });
+          packedPhotosCount += 1;
+        } catch (err) {
+          skippedPhotos.push(`${item.ymd}\t${item.url}\t(${err && err.message ? err.message : 'CORS/network'})`);
+        }
+      }
+      if (skippedPhotos.length > 0) {
+        entries.push({
+          path: 'media/skipped-photos.txt',
+          content: `These photos could not be fetched directly inside the browser (use media/download_media.sh in Terminal):\n\n${skippedPhotos.join('\n')}\n`
+        });
+      }
+    }
+
+    // 7. README summary
+    entries.push({
+      path: 'README.txt',
+      content: [
+        'StudyEnglishWith.me — Full Website Backup',
+        `Exported: ${new Date().toISOString()}`,
+        '',
+        `Notes: ${notesVault.notes.length} (${notesVault.folders.length} folders)`,
+        `Moments: ${momentsRows.length} (${commentsRows.length} comments)`,
+        `Art Vinyl Tracks: ${tracks.length}`,
+        `Media URLs Indexed: ${mediaManifest.length}`,
+        `Photos Packed Directly: ${backupIncludePhotos ? `${packedPhotosCount} packed, ${skippedPhotos.length} skipped` : 'Off (use media/download_media.sh)'}`,
+        `Friends Circle Included: ${privateFriendsJson ? 'Yes' : 'No'}`,
+        '',
+        'To download all photos, videos, and songs offline on Mac/Linux:',
+        '  bash media/download_media.sh'
+      ].join('\n')
+    });
+
+    setStatus('Building ZIP archive...');
+    const blob = buildSiteZipBlob(entries);
+    const dateTag = new Date().toISOString().slice(0, 10);
+    triggerBlobDownload(blob, `rudy-blog-backup-${dateTag}.zip`);
+    const mb = (blob.size / (1024 * 1024)).toFixed(2);
+    setStatus(`Backup ready (${mb} MB · ${entries.length} files)!`);
+  } catch (err) {
+    console.error('Full site backup failed:', err);
+    setStatus(`Backup failed: ${err && err.message ? err.message : 'Error'}`);
+  } finally {
+    isFullBackupRunning = false;
+    if (isAdminSettingsModalOpen) renderAdminSettingsModalBody();
+  }
 }
 
 async function handleStartMomentsLegacyOptimizer() {

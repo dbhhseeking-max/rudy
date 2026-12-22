@@ -34,7 +34,7 @@ let momentEditingTagTarget = '';
 let momentPendingDeleteTag = '';
 let momentTagManagerMsg = '';
 let momentTagManagerTone = 'muted';
-let composerLinkedNoteId = '';
+let composerLinkedNoteIds = [];
 let composerNotePickerOpen = false;
 let composerNoteSearch = '';
 let composerLinkedTrackId = '';
@@ -43,6 +43,9 @@ let composerTrackSearch = '';
 let expandedMomentNotesSet = new Set();
 let pendingDeepLinkMomentId = null;
 let momentHighlightTimer = null;
+let activeMomentDetailId = null;
+let momentFeedScrollBeforeDetail = 0;
+let pendingMomentFlipSnapshot = null;
 
 // Inline Edit State
 let editingMomentId = null;
@@ -52,7 +55,7 @@ let editMomentKeepMedia = [];
 let editMomentRemovedMedia = [];
 let editMomentNewFiles = [];
 let editMomentPreviewUrls = [];
-let editMomentLinkedNoteId = '';
+let editMomentLinkedNoteIds = [];
 let editMomentNotePickerOpen = false;
 let editMomentNoteSearch = '';
 let editMomentLinkedTrackId = '';
@@ -147,16 +150,17 @@ function saveMomentComposerDraft(partial = null) {
     const textEl = document.getElementById('new-moment-text');
     const tagEl = document.getElementById('new-moment-tag');
     const prev = loadMomentComposerDraft() || {};
-    const defTag = '#StudyEnglishWithMe';
+    const defTag = '';
     const next = {
       text: textEl ? textEl.value : (partial && typeof partial.text === 'string' ? partial.text : (prev.text || '')),
       tag: tagEl ? tagEl.value : (partial && typeof partial.tag === 'string' ? partial.tag : (prev.tag ?? defTag)),
-      linkedNoteId: composerLinkedNoteId || '',
+      linkedNoteIds: Array.isArray(composerLinkedNoteIds) ? [...composerLinkedNoteIds] : [],
+      linkedNoteId: composerLinkedNoteIds[0] || '',
       linkedTrackId: composerLinkedTrackId || '',
       storage: selectedMomentStorage,
       ghFolder: selectedMomentGhFolder
     };
-    if (!next.text.trim() && !next.linkedNoteId && !next.linkedTrackId && (next.tag || defTag) === defTag) {
+    if (!next.text.trim() && next.linkedNoteIds.length === 0 && !next.linkedTrackId && !(next.tag || '').trim()) {
       localStorage.removeItem(MOMENT_COMPOSER_DRAFT_KEY);
     } else {
       localStorage.setItem(MOMENT_COMPOSER_DRAFT_KEY, JSON.stringify(next));
@@ -172,7 +176,7 @@ function clearMomentComposerDraft() {
 
 function resetMomentComposerDraftUi() {
   clearMomentComposerDraft();
-  composerLinkedNoteId = '';
+  composerLinkedNoteIds = [];
   composerNotePickerOpen = false;
   composerNoteSearch = '';
   composerLinkedTrackId = '';
@@ -181,15 +185,22 @@ function resetMomentComposerDraftUi() {
   const textEl = document.getElementById('new-moment-text');
   const tagEl = document.getElementById('new-moment-tag');
   if (textEl) textEl.value = '';
-  if (tagEl) tagEl.value = '#StudyEnglishWithMe';
+  if (tagEl) tagEl.value = '';
   refreshMomentsViewSafely();
 }
 
 function applyComposerDraftIfNeeded() {
   const draft = loadMomentComposerDraft();
   if (!draft) return;
-  if (!composerLinkedNoteId && draft.linkedNoteId) {
-    composerLinkedNoteId = String(draft.linkedNoteId);
+  if (composerLinkedNoteIds.length === 0) {
+    const restoredNotes = parseLinkedNoteIds(
+      Array.isArray(draft.linkedNoteIds) && draft.linkedNoteIds.length > 0
+        ? draft.linkedNoteIds
+        : draft.linkedNoteId
+    );
+    if (restoredNotes.length > 0) {
+      composerLinkedNoteIds = restoredNotes;
+    }
   }
   if (!composerLinkedTrackId && draft.linkedTrackId) {
     composerLinkedTrackId = String(draft.linkedTrackId);
@@ -413,7 +424,7 @@ function resolveCanonicalMomentTagsInput(rawInput, allowEmpty = true) {
   const canonicalByLower = new Map(stats.map(item => [item.key, item.label]));
   const parts = String(rawInput || '').trim().split(/[\s,，]+/).filter(Boolean);
   if (parts.length === 0) {
-    return allowEmpty ? '' : (canonicalByLower.get('#studyenglishwithme') || '#StudyEnglishWithMe');
+    return '';
   }
   const seen = new Set();
   const resolved = [];
@@ -426,7 +437,7 @@ function resolveCanonicalMomentTagsInput(rawInput, allowEmpty = true) {
     resolved.push(canonicalByLower.get(lower) || token);
   }
   if (resolved.length > 0) return resolved.join(' ');
-  return allowEmpty ? '' : (canonicalByLower.get('#studyenglishwithme') || '#StudyEnglishWithMe');
+  return '';
 }
 
 function buildMomentTagQuickPickHtml(inputId, currentValue, tagStats, mode = 'composer') {
@@ -903,7 +914,7 @@ function getMomentNoteExcerptMarkdown(mdContent, isExpanded) {
   return sliced.length > 520 ? `${sliced.slice(0, 520)}...` : sliced;
 }
 
-function buildMomentLinkedNoteCardHtml(noteId, momentKey) {
+function buildMomentLinkedNoteCardHtml(noteId, momentKey, context = 'feed') {
   if (!noteId) return '';
   const match = getMomentVaultNoteById(noteId);
   const safeNoteId = escapeHtmlSafely(noteId);
@@ -925,12 +936,15 @@ function buildMomentLinkedNoteCardHtml(noteId, momentKey) {
 
   const { note, folderName } = match;
   const expandKey = `${momentKey}::${note.id}`;
-  const isExpanded = expandedMomentNotesSet.has(expandKey);
+  const isExpanded = context === 'detail' && expandedMomentNotesSet.has(expandKey);
   const excerptMd = getMomentNoteExcerptMarkdown(note.content, isExpanded);
   const renderedMd = typeof wsRenderMarkdown === 'function'
     ? wsRenderMarkdown(excerptMd)
     : `<p>${renderMomentRichText(excerptMd)}</p>`;
   const needsExpand = String(note.content || '').length > 300 || String(note.content || '').split('\n').length > 8;
+  const readMoreAction = context === 'feed'
+    ? `openMomentDetailWithExpandedNote('${escapeHtmlSafely(momentKey)}', '${escapeHtmlSafely(note.id)}', event)`
+    : `toggleMomentNoteExpand('${escapeHtmlSafely(expandKey)}')`;
 
   return `
     <div
@@ -954,7 +968,7 @@ function buildMomentLinkedNoteCardHtml(noteId, momentKey) {
         ${needsExpand ? `
           <button
             type="button"
-            onclick="toggleMomentNoteExpand('${escapeHtmlSafely(expandKey)}')"
+            onclick="${readMoreAction}"
             class="text-[#0a84ff] hover:text-[#5ac8fa] transition cursor-pointer"
           >${isExpanded ? '▲ Collapse Note' : '▼ Read Full Note'}</button>
         ` : '<span></span>'}
@@ -968,15 +982,171 @@ function buildMomentLinkedNoteCardHtml(noteId, momentKey) {
   `;
 }
 
+function openMomentDetailWithExpandedNote(momentId, noteId, event = null) {
+  if (event && typeof event.stopPropagation === 'function') {
+    event.stopPropagation();
+  }
+  if (momentId && noteId) {
+    expandedMomentNotesSet.add(`${momentId}::${noteId}`);
+  }
+  openMomentDetail(momentId, event);
+}
+
+function parseLinkedNoteIds(raw) {
+  let list = [];
+  if (Array.isArray(raw)) {
+    list = raw;
+  } else if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return [];
+    if (trimmed.startsWith('[')) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (Array.isArray(parsed)) {
+          list = parsed;
+        } else {
+          list = [trimmed];
+        }
+      } catch (_e) {
+        list = [trimmed];
+      }
+    } else {
+      list = [trimmed];
+    }
+  } else if (raw != null) {
+    list = [String(raw)];
+  }
+  const seen = new Set();
+  const result = [];
+  for (const item of list) {
+    const clean = String(item || '').trim();
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      result.push(clean);
+    }
+  }
+  return result;
+}
+
+function serializeLinkedNoteIds(ids) {
+  const clean = parseLinkedNoteIds(ids);
+  if (clean.length === 0) return null;
+  if (clean.length === 1) return clean[0];
+  return JSON.stringify(clean);
+}
+
+function getPostLinkedNoteIds(post) {
+  if (!post) return [];
+  if (Array.isArray(post.linkedNoteIds)) return parseLinkedNoteIds(post.linkedNoteIds);
+  return parseLinkedNoteIds(post.linkedNoteId);
+}
+
+function buildMomentLinkedNotesBlockHtml(noteIds, momentKey, context = 'feed') {
+  const ids = parseLinkedNoteIds(noteIds);
+  if (ids.length === 0) return '';
+  if (ids.length === 1) {
+    const singleHtml = buildMomentLinkedNoteCardHtml(ids[0], momentKey, context);
+    if (context === 'detail') {
+      return `<div class="moment-detail-notes-list"><div class="moment-detail-note-item" data-detail-note-id="${escapeHtmlSafely(ids[0])}">${singleHtml}</div></div>`;
+    }
+    return singleHtml;
+  }
+
+  if (context === 'detail') {
+    return `
+      <div class="moment-detail-notes-list" data-detail-notes-for="${escapeHtmlSafely(momentKey)}">
+        <div class="moment-detail-notes-header">
+          <span class="moment-detail-notes-count">📒 ${ids.length} Attached Notes</span>
+        </div>
+        ${ids.map((nid, idx) => `
+          <div class="moment-detail-note-item" data-detail-note-id="${escapeHtmlSafely(nid)}" data-detail-note-index="${idx}">
+            ${buildMomentLinkedNoteCardHtml(nid, momentKey, 'detail')}
+          </div>
+        `).join('')}
+      </div>
+    `;
+  }
+
+  // Page A: 2+ notes piled together as notched smoked-glass title tabs (no excerpt until Page B)
+  const maxVisible = 4;
+  const visibleIds = ids.slice(0, maxVisible);
+  const hiddenCount = Math.max(0, ids.length - maxVisible);
+  const stillLoading = typeof wsHasFetchedCloudVault !== 'undefined' && !wsHasFetchedCloudVault;
+
+  const cardsHtml = visibleIds.map((nid, idx) => {
+    const match = getMomentVaultNoteById(nid);
+    const title = match
+      ? (match.note.title || 'Untitled Note')
+      : (stillLoading ? 'Loading linked Note...' : 'Linked note unavailable');
+    const zettelId = match && match.note && match.note.zettelId ? String(match.note.zettelId).trim() : '';
+    const folderName = match ? match.folderName : '';
+    const isTopCard = idx === visibleIds.length - 1;
+    const toneIdx = idx % 4;
+    return `
+      <div
+        class="moment-note-pile-card ${isTopCard ? 'is-pile-top' : ''}"
+        data-pile-note-id="${escapeHtmlSafely(nid)}"
+        data-tab-tone="${toneIdx}"
+        style="--pile-index: ${idx}; --pile-total: ${visibleIds.length};"
+      >
+        <div class="moment-note-pile-notch" aria-hidden="true"></div>
+        <div class="moment-note-pile-row">
+          <div class="min-w-0 flex items-center gap-2">
+            <span class="moment-note-pile-dot" aria-hidden="true"></span>
+            ${zettelId ? `<span class="moment-note-pile-id shrink-0">${escapeHtmlSafely(zettelId)}</span>` : ''}
+            <span class="moment-note-pile-title truncate">${escapeHtmlSafely(title)}</span>
+          </div>
+          ${folderName ? `<span class="moment-note-pile-folder shrink-0">${escapeHtmlSafely(folderName)}</span>` : ''}
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  return `
+    <div
+      class="moment-note-pile"
+      data-moment-pile-key="${escapeHtmlSafely(momentKey)}"
+      data-moment-pile-ids="${escapeHtmlSafely(JSON.stringify(ids))}"
+      role="button"
+      tabindex="0"
+      aria-label="Open moment detail to expand ${ids.length} attached notes"
+      onclick="openMomentDetail('${escapeHtmlSafely(momentKey)}', event)"
+      onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openMomentDetail('${escapeHtmlSafely(momentKey)}', event);}"
+    >
+      <div class="moment-note-pile-meta">
+        <span class="moment-note-pile-badge">Linked Notes · ${ids.length} Stacked</span>
+        <span class="moment-note-pile-cta">Tap to expand ↗</span>
+      </div>
+      <div class="moment-note-pile-stack">
+        ${cardsHtml}
+      </div>
+      <div class="moment-note-pile-footer">
+        ✦ ${hiddenCount > 0 ? `+${hiddenCount} more · ` : ''}Tap to expand notes (${ids.length}) ✦
+      </div>
+    </div>
+  `;
+}
+
 function refreshMomentLinkedNoteSlots() {
   if (currentView !== 'chapter' || activeBookId !== 'moment') return;
+  if (activeMomentDetailId) {
+    renderChapterContent('moment');
+    return;
+  }
   const slots = document.querySelectorAll('[data-moment-note-slot]');
-  if (!slots.length) return;
   slots.forEach((slot) => {
     const noteId = slot.getAttribute('data-moment-note-slot') || '';
     const momentKey = slot.getAttribute('data-moment-key') || noteId;
     if (!noteId) return;
     slot.outerHTML = buildMomentLinkedNoteCardHtml(noteId, momentKey);
+  });
+  const piles = document.querySelectorAll('[data-moment-pile-key]');
+  piles.forEach((pile) => {
+    const momentKey = pile.getAttribute('data-moment-pile-key') || '';
+    const rawIds = pile.getAttribute('data-moment-pile-ids') || '[]';
+    const ids = parseLinkedNoteIds(rawIds);
+    if (!momentKey || ids.length < 2) return;
+    pile.outerHTML = buildMomentLinkedNotesBlockHtml(ids, momentKey, 'feed');
   });
 }
 
@@ -993,7 +1163,9 @@ function toggleMomentNoteExpand(expandKey) {
 
 function openWorkNoteFromMoment(noteId) {
   if (!noteId) return;
-  if (typeof wsLoadVault === 'function') {
+  if (typeof wsOpenCardFromExternal === 'function') {
+    wsOpenCardFromExternal(noteId);
+  } else if (typeof wsLoadVault === 'function') {
     const vault = wsLoadVault();
     const target = vault.notes.find(n => String(n.id) === String(noteId));
     if (target) {
@@ -1001,13 +1173,18 @@ function openWorkNoteFromMoment(noteId) {
       if (!vault.openTabIds.includes(target.id)) {
         vault.openTabIds.push(target.id);
       }
+      if (typeof wsPendingDeepLinkNoteId !== 'undefined') {
+        wsPendingDeepLinkNoteId = target.id;
+      }
     }
+  } else if (typeof wsPendingDeepLinkNoteId !== 'undefined') {
+    wsPendingDeepLinkNoteId = String(noteId);
   }
   switchChapterDirectly('work');
 }
 
 /* ========================================================================
-   SHARED NOTE PICKER FOR COMPOSER & INLINE EDITOR
+   SHARED MULTI-NOTE PICKER FOR COMPOSER & INLINE EDITOR
    ======================================================================== */
 function toggleMomentNotePicker(mode = 'composer') {
   if (mode === 'edit') {
@@ -1026,19 +1203,78 @@ function toggleMomentNotePicker(mode = 'composer') {
   setTimeout(() => syncButterflyToCloseButton(false), 60);
 }
 
-function selectMomentLinkedNote(mode, noteId) {
+function toggleMomentLinkedNote(mode, noteId) {
+  const cleanId = String(noteId || '').trim();
+  if (!cleanId) return;
   if (mode === 'edit') {
     syncEditMomentDraftInputs();
-    editMomentLinkedNoteId = String(noteId || '');
-    editMomentNotePickerOpen = false;
+    const idx = editMomentLinkedNoteIds.indexOf(cleanId);
+    if (idx >= 0) {
+      editMomentLinkedNoteIds.splice(idx, 1);
+    } else {
+      editMomentLinkedNoteIds.push(cleanId);
+    }
   } else {
     saveMomentComposerDraft();
-    composerLinkedNoteId = String(noteId || '');
-    composerNotePickerOpen = false;
+    const idx = composerLinkedNoteIds.indexOf(cleanId);
+    if (idx >= 0) {
+      composerLinkedNoteIds.splice(idx, 1);
+    } else {
+      composerLinkedNoteIds.push(cleanId);
+    }
     saveMomentComposerDraft();
   }
   renderChapterContent('moment');
   setTimeout(() => syncButterflyToCloseButton(false), 60);
+}
+
+function removeMomentLinkedNote(mode, noteId) {
+  const cleanId = String(noteId || '').trim();
+  if (mode === 'edit') {
+    syncEditMomentDraftInputs();
+    editMomentLinkedNoteIds = editMomentLinkedNoteIds.filter(id => id !== cleanId);
+  } else {
+    saveMomentComposerDraft();
+    composerLinkedNoteIds = composerLinkedNoteIds.filter(id => id !== cleanId);
+    saveMomentComposerDraft();
+  }
+  renderChapterContent('moment');
+  setTimeout(() => syncButterflyToCloseButton(false), 60);
+}
+
+function moveMomentLinkedNote(mode, index, delta) {
+  const list = mode === 'edit' ? editMomentLinkedNoteIds : composerLinkedNoteIds;
+  const targetIdx = index + delta;
+  if (!Array.isArray(list) || index < 0 || index >= list.length || targetIdx < 0 || targetIdx >= list.length) return;
+  if (mode === 'edit') {
+    syncEditMomentDraftInputs();
+  } else {
+    saveMomentComposerDraft();
+  }
+  const [moved] = list.splice(index, 1);
+  list.splice(targetIdx, 0, moved);
+  if (mode !== 'edit') saveMomentComposerDraft();
+  renderChapterContent('moment');
+  setTimeout(() => syncButterflyToCloseButton(false), 60);
+}
+
+function selectMomentLinkedNote(mode, noteId) {
+  if (!noteId) {
+    if (mode === 'edit') {
+      syncEditMomentDraftInputs();
+      editMomentLinkedNoteIds = [];
+      editMomentNotePickerOpen = false;
+    } else {
+      saveMomentComposerDraft();
+      composerLinkedNoteIds = [];
+      composerNotePickerOpen = false;
+      saveMomentComposerDraft();
+    }
+    renderChapterContent('moment');
+    setTimeout(() => syncButterflyToCloseButton(false), 60);
+    return;
+  }
+  toggleMomentLinkedNote(mode, noteId);
 }
 
 function handleMomentNoteSearchInput(mode, query) {
@@ -1050,18 +1286,20 @@ function handleMomentNoteSearchInput(mode, query) {
   }
   const listEl = document.getElementById(`${mode}-moment-note-options`);
   if (listEl) {
-    listEl.innerHTML = buildMomentNotePickerOptionsHtml(mode, clean);
+    const selectedIds = mode === 'edit' ? editMomentLinkedNoteIds : composerLinkedNoteIds;
+    listEl.innerHTML = buildMomentNotePickerOptionsHtml(mode, clean, selectedIds);
   }
 }
 
-function buildMomentNotePickerOptionsHtml(mode, searchQuery) {
+function buildMomentNotePickerOptionsHtml(mode, searchQuery, selectedNoteIds = []) {
   const vault = typeof wsLoadVault === 'function' ? wsLoadVault() : { notes: [], folders: [] };
   const q = String(searchQuery || '').trim().toLowerCase();
+  const selectedSet = new Set(parseLinkedNoteIds(selectedNoteIds));
   const folderMap = new Map((vault.folders || []).map(f => [f.id, f.name]));
   const notes = (vault.notes || []).filter((n) => {
     if (!q) return true;
     return String(n.title || '').toLowerCase().includes(q) || String(n.content || '').toLowerCase().includes(q);
-  }).slice(0, 20);
+  }).slice(0, 30);
 
   if (notes.length === 0) {
     return `<p class="px-2.5 py-2 text-[11px] font-mono-code text-white/40">No matching notes found.</p>`;
@@ -1069,34 +1307,60 @@ function buildMomentNotePickerOptionsHtml(mode, searchQuery) {
 
   return notes.map((n) => {
     const fName = n.folderId ? (folderMap.get(n.folderId) || '') : '';
+    const isSelected = selectedSet.has(String(n.id));
     return `
       <button
         type="button"
-        onclick="selectMomentLinkedNote('${mode}', '${escapeHtmlSafely(n.id)}')"
-        class="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-white/[0.06] flex items-center justify-between gap-2 text-xs transition cursor-pointer"
+        onclick="toggleMomentLinkedNote('${mode}', '${escapeHtmlSafely(n.id)}')"
+        class="w-full text-left px-2.5 py-1.5 rounded-lg flex items-center justify-between gap-2 text-xs transition cursor-pointer ${
+          isSelected
+            ? 'bg-[#0a84ff]/18 border border-[#0a84ff]/45 text-[#f3f1ec]'
+            : 'hover:bg-white/[0.06] border border-transparent text-[#f3f1ec]'
+        }"
       >
-        <span class="truncate text-[#f3f1ec]">📒 ${escapeHtmlSafely(n.title || 'Untitled')}</span>
+        <span class="truncate">${isSelected ? '✓ ' : '📒 '}${escapeHtmlSafely(n.title || 'Untitled')}</span>
         ${fName ? `<span class="font-mono-code text-[10px] text-white/40 shrink-0">${escapeHtmlSafely(fName)}</span>` : ''}
       </button>
     `;
   }).join('');
 }
 
-function buildMomentNotePickerUi(mode, selectedNoteId, isOpen, searchQuery) {
-  const selectedMatch = selectedNoteId ? getMomentVaultNoteById(selectedNoteId) : null;
-  const chipHtml = selectedNoteId
-    ? `
-      <div class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[#0a84ff]/40 bg-[#0a84ff]/12 text-[11px] font-mono-code text-[#0a84ff]">
-        <span class="truncate max-w-[200px]">📒 ${escapeHtmlSafely(selectedMatch ? selectedMatch.note.title : selectedNoteId)}</span>
+function buildMomentNotePickerUi(mode, selectedNoteIds, isOpen, searchQuery) {
+  const ids = parseLinkedNoteIds(selectedNoteIds);
+  const chipHtml = ids.map((nid, idx) => {
+    const selectedMatch = getMomentVaultNoteById(nid);
+    const label = selectedMatch ? selectedMatch.note.title : nid;
+    const canMoveUp = idx > 0;
+    const canMoveDown = idx < ids.length - 1;
+    return `
+      <div class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-[#0a84ff]/40 bg-[#0a84ff]/12 text-[11px] font-mono-code text-[#0a84ff]">
+        ${ids.length > 1 ? `<span class="text-[10px] opacity-60">${idx + 1}.</span>` : ''}
+        <span class="truncate max-w-[180px]">📒 ${escapeHtmlSafely(label)}</span>
+        ${ids.length > 1 ? `
+          <button
+            type="button"
+            onclick="moveMomentLinkedNote('${mode}', ${idx}, -1)"
+            ${canMoveUp ? '' : 'disabled'}
+            title="Move up"
+            class="px-0.5 text-white/60 hover:text-white disabled:opacity-25 cursor-pointer"
+          >↑</button>
+          <button
+            type="button"
+            onclick="moveMomentLinkedNote('${mode}', ${idx}, 1)"
+            ${canMoveDown ? '' : 'disabled'}
+            title="Move down"
+            class="px-0.5 text-white/60 hover:text-white disabled:opacity-25 cursor-pointer"
+          >↓</button>
+        ` : ''}
         <button
           type="button"
-          onclick="selectMomentLinkedNote('${mode}', '')"
+          onclick="removeMomentLinkedNote('${mode}', '${escapeHtmlSafely(nid)}')"
           title="Remove linked note"
-          class="text-white/60 hover:text-rose-300 cursor-pointer pl-1"
+          class="text-white/60 hover:text-rose-300 cursor-pointer pl-0.5"
         >✕</button>
       </div>
-    `
-    : '';
+    `;
+  }).join('');
 
   const drawerHtml = isOpen
     ? `
@@ -1107,17 +1371,17 @@ function buildMomentNotePickerUi(mode, selectedNoteId, isOpen, searchQuery) {
             type="text"
             value="${escapeHtmlSafely(searchQuery)}"
             oninput="handleMomentNoteSearchInput('${mode}', this.value)"
-            placeholder="Search Notes by title..."
+            placeholder="Search & pick multiple Notes..."
             class="flex-1 min-w-0 rounded-lg bg-black/50 border border-white/15 px-2.5 py-1.5 text-xs text-[#f3f1ec] placeholder-white/35 focus:outline-none focus:border-[#0a84ff]"
           />
           <button
             type="button"
             onclick="toggleMomentNotePicker('${mode}')"
             class="px-2 py-1 rounded border border-white/15 font-mono-code text-[10px] text-white/55 hover:text-white cursor-pointer"
-          >Close</button>
+          >Done${ids.length ? ` (${ids.length})` : ''}</button>
         </div>
-        <div id="${mode}-moment-note-options" class="max-h-44 overflow-y-auto divide-y divide-white/5">
-          ${buildMomentNotePickerOptionsHtml(mode, searchQuery)}
+        <div id="${mode}-moment-note-options" class="max-h-48 overflow-y-auto space-y-0.5">
+          ${buildMomentNotePickerOptionsHtml(mode, searchQuery, ids)}
         </div>
       </div>
     `
@@ -1454,7 +1718,197 @@ async function shareMomentPost(momentId, btnEl) {
   }
 }
 
-async function focusMomentCardById(momentId) {
+function handleMomentCardClick(event, momentId) {
+  if (!event || !momentId || editingMomentId) return;
+  const target = event.target;
+  if (target && target.closest && target.closest('button, a, input, textarea, select, form, label, video, audio, img[data-lightbox-src], .moment-track-card, .js-moment-menu-wrap, [data-stop-detail]')) {
+    return;
+  }
+  openMomentDetail(momentId, event);
+}
+
+function captureMomentFlipSnapshot(momentId) {
+  const escapedId = (window.CSS && CSS.escape) ? CSS.escape(String(momentId)) : String(momentId);
+  const article = document.querySelector(`[data-moment-id="${escapedId}"]`);
+  if (!article) return null;
+  const noteRects = {};
+  let lastPileRect = null;
+  article.querySelectorAll('[data-pile-note-id]').forEach((el) => {
+    const nid = el.getAttribute('data-pile-note-id');
+    const r = el.getBoundingClientRect();
+    if (nid && r.width > 0 && r.height > 0) {
+      noteRects[nid] = { left: r.left, top: r.top, width: r.width, height: r.height };
+      lastPileRect = noteRects[nid];
+    }
+  });
+  const singleEl = article.querySelector('[data-moment-note-slot]');
+  if (singleEl) {
+    const nid = singleEl.getAttribute('data-moment-note-slot');
+    const r = singleEl.getBoundingClientRect();
+    if (nid && r.width > 0 && r.height > 0) {
+      noteRects[nid] = { left: r.left, top: r.top, width: r.width, height: r.height };
+      lastPileRect = noteRects[nid];
+    }
+  }
+  const ar = article.getBoundingClientRect();
+  return {
+    momentId: String(momentId),
+    articleRect: { left: ar.left, top: ar.top, width: ar.width, height: ar.height },
+    noteRects,
+    lastPileRect
+  };
+}
+
+function playMomentDetailFlipAnimation(snapshot) {
+  if (!snapshot) return;
+  const detailShell = document.querySelector('.moment-detail-shell');
+  if (detailShell) {
+    detailShell.classList.remove('is-detail-entered');
+    void detailShell.offsetWidth;
+    detailShell.classList.add('is-detail-entered');
+  }
+  const noteItems = Array.from(document.querySelectorAll('.moment-detail-note-item[data-detail-note-id]'));
+  if (!noteItems.length) return;
+  const prefersReduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (prefersReduced) return;
+
+  const animated = [];
+  noteItems.forEach((item, idx) => {
+    const nid = item.getAttribute('data-detail-note-id') || '';
+    const first = snapshot.noteRects[nid] || snapshot.lastPileRect;
+    if (!first) return;
+    const last = item.getBoundingClientRect();
+    if (!last.width || !last.height) return;
+
+    const rawDx = first.left - last.left;
+    const rawDy = first.top - last.top;
+    const dx = Math.max(-280, Math.min(280, rawDx));
+    const dy = Math.max(-420, Math.min(420, rawDy));
+    const sx = Math.max(0.86, Math.min(1.06, first.width / last.width));
+    const sy = Math.max(0.35, Math.min(1.04, first.height / last.height));
+
+    item.style.transformOrigin = 'top left';
+    item.style.transition = 'none';
+    item.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scale(${sx.toFixed(3)}, ${sy.toFixed(3)})`;
+    item.style.opacity = '0.72';
+    animated.push({ item, idx });
+  });
+
+  if (!animated.length) return;
+  // Force reflow so starting transforms register
+  void animated[0].item.offsetWidth;
+
+  requestAnimationFrame(() => {
+    animated.forEach(({ item, idx }) => {
+      const delay = idx * 45;
+      item.style.transition = `transform 460ms cubic-bezier(0.22, 1, 0.36, 1) ${delay}ms, opacity 360ms ease ${Math.min(delay, 180)}ms`;
+      item.style.transform = 'translate3d(0, 0, 0) scale(1, 1)';
+      item.style.opacity = '1';
+      setTimeout(() => {
+        item.style.transition = '';
+        item.style.transform = '';
+        item.style.opacity = '';
+        item.style.transformOrigin = '';
+      }, 540 + delay);
+    });
+  });
+}
+
+async function openMomentDetail(momentId, event = null, options = {}) {
+  if (event && typeof event.stopPropagation === 'function') {
+    event.stopPropagation();
+  }
+  const targetId = String(momentId || '').trim();
+  if (!targetId) return false;
+
+  const isAlreadyDetail = activeMomentDetailId === targetId;
+  if (!options.fromHashChange && !isAlreadyDetail) {
+    momentFeedScrollBeforeDetail = window.scrollY || document.documentElement.scrollTop || 0;
+  }
+
+  pendingMomentFlipSnapshot = options.skipFlip ? null : captureMomentFlipSnapshot(targetId);
+  activeMomentDetailId = targetId;
+  if (momentViewMode !== 'timeline') momentViewMode = 'timeline';
+
+  // Ensure post exists locally if opened from deep link
+  const allPosts = getAllMomentsPosts();
+  const found = allPosts.some(p => String(p.dbId || '') === targetId);
+  if (!found && !options.alreadyFetched) {
+    try {
+      const singleRows = await fetchSupabaseRestFast(
+        `moments?select=*&id=eq.${encodeURIComponent(targetId)}&limit=1`
+      );
+      if (Array.isArray(singleRows) && singleRows.length > 0) {
+        const mapped = mapMomentRows(singleRows);
+        const existingIds = new Set(liveMomentsPosts.map(p => String(p.dbId)));
+        const fresh = mapped.filter(p => !existingIds.has(String(p.dbId)));
+        if (fresh.length > 0) {
+          liveMomentsPosts = liveMomentsPosts.concat(fresh);
+          await fetchMomentCommentsForKeys(fresh.map(p => String(p.dbId)));
+        }
+      }
+    } catch (_e) {}
+  }
+
+  if (!options.fromHashChange && typeof syncRouteHash === 'function') {
+    syncRouteHash(true);
+  }
+  if (typeof updateDocumentTitle === 'function') {
+    updateDocumentTitle();
+  }
+  if (currentView === 'chapter' && activeBookId === 'moment') {
+    renderChapterContent('moment');
+    if (typeof syncFolioDockRail === 'function') syncFolioDockRail();
+    try {
+      window.scrollTo({ top: 0, behavior: 'instant' });
+    } catch (_e) {
+      window.scrollTo(0, 0);
+    }
+    const snap = pendingMomentFlipSnapshot;
+    pendingMomentFlipSnapshot = null;
+    if (snap) {
+      requestAnimationFrame(() => playMomentDetailFlipAnimation(snap));
+    } else {
+      requestAnimationFrame(() => {
+        const shell = document.querySelector('.moment-detail-shell');
+        if (shell) shell.classList.add('is-detail-entered');
+      });
+    }
+    setTimeout(() => syncButterflyToCloseButton(false), 80);
+  }
+  return true;
+}
+
+function closeMomentDetail(options = {}) {
+  if (!activeMomentDetailId) return;
+  activeMomentDetailId = null;
+  pendingMomentFlipSnapshot = null;
+  if (!options.fromHashChange) {
+    try {
+      if (window.location.hash && window.location.hash.startsWith('#moment/')) {
+        history.replaceState(null, '', '#moment');
+      }
+    } catch (_e) {}
+  }
+  if (typeof updateDocumentTitle === 'function') {
+    updateDocumentTitle();
+  }
+  if (currentView === 'chapter' && activeBookId === 'moment') {
+    renderChapterContent('moment');
+    if (typeof syncFolioDockRail === 'function') syncFolioDockRail();
+    const restoreY = Math.max(0, Number(momentFeedScrollBeforeDetail) || 0);
+    requestAnimationFrame(() => {
+      try {
+        window.scrollTo({ top: restoreY, behavior: 'instant' });
+      } catch (_e) {
+        window.scrollTo(0, restoreY);
+      }
+      setTimeout(() => syncButterflyToCloseButton(false), 60);
+    });
+  }
+}
+
+async function focusMomentCardById(momentId, options = {}) {
   if (!momentId) return false;
   const targetId = String(momentId);
   pendingDeepLinkMomentId = targetId;
@@ -1480,6 +1934,16 @@ async function focusMomentCardById(momentId) {
     } catch (_e) {}
   }
   if (targetIdx === -1) return false;
+
+  if (options.openDetail) {
+    pendingDeepLinkMomentId = null;
+    await openMomentDetail(targetId, null, { fromHashChange: true, skipFlip: true, alreadyFetched: true });
+    return true;
+  }
+
+  if (activeMomentDetailId) {
+    activeMomentDetailId = null;
+  }
 
   const escapedId = CSS.escape ? CSS.escape(targetId) : targetId;
   const pulseAndScrollCard = (card) => {
@@ -1667,6 +2131,423 @@ function formatSupabaseMomentMutationError(err) {
   return msg;
 }
 
+function buildMomentDetailPageHtml(momentId, allPosts, canonicalTagMap) {
+  const targetId = String(momentId || '').trim();
+  const postIdx = allPosts.findIndex(p => String(p.dbId || '') === targetId);
+  const backHeaderHtml = `
+    <div class="moment-detail-topbar">
+      <button
+        type="button"
+        onclick="closeMomentDetail()"
+        class="moment-detail-back-btn"
+      >
+        <span aria-hidden="true">←</span>
+        <span>Back to Moments</span>
+      </button>
+    </div>
+  `;
+
+  if (postIdx === -1) {
+    const stillLoading = !hasFetchedLiveMoments;
+    return `
+      <div class="moment-detail-shell is-detail-entered space-y-5">
+        ${backHeaderHtml}
+        <div class="ios-glass-card rounded-2xl border border-white/12 p-6 sm:p-8 text-center space-y-3">
+          ${stillLoading
+            ? `
+              <div class="space-y-3 text-left max-w-lg mx-auto">
+                <span class="rudy-skeleton-line w-24 h-2.5 block"></span>
+                <span class="rudy-skeleton-line w-4/5 h-3.5 block"></span>
+                <span class="rudy-skeleton-line w-3/5 h-3.5 block"></span>
+                <div class="rudy-skeleton-box w-full h-36 rounded-xl"></div>
+              </div>
+            `
+            : `
+              <p class="font-serif-editorial italic text-lg text-white/80">This moment could not be found.</p>
+              <button type="button" onclick="closeMomentDetail()" class="ios-glass-pill px-4 py-1.5 rounded-full border border-[#0a84ff]/50 bg-[#0a84ff]/15 font-mono-code text-[11px] text-[#0a84ff] cursor-pointer">Return to Feed</button>
+            `
+          }
+        </div>
+      </div>
+    `;
+  }
+
+  const post = allPosts[postIdx];
+  const momentKey = post.dbId ? String(post.dbId) : `static-${postIdx}`;
+  const isEditingThis = Boolean(isAuthorAuthenticated && post.dbId && editingMomentId === String(post.dbId));
+  const rawComments = momentCommentsMap[momentKey] || [];
+  const approvedComments = rawComments.filter(c => c.status === 'approved').slice(0, 8);
+  const pendingComments = isAuthorAuthenticated
+    ? rawComments.filter(c => c.status === 'pending')
+    : [];
+  const isCommentsFull = approvedComments.length >= 8;
+
+  const mediaList = Array.isArray(post.images) ? post.images : [];
+  let mediaBlock = '';
+  if (!isEditingThis && mediaList.length > 0) {
+    const videos = mediaList.filter(url => isVideoMediaUrl(url, post.mediaType));
+    const images = mediaList.filter(url => !isVideoMediaUrl(url, post.mediaType));
+
+    const videoHtml = videos.map(vUrl => {
+      const parsed = typeof parseVideoUrlAndPoster === 'function'
+        ? parseVideoUrlAndPoster(vUrl)
+        : { cleanUrl: vUrl, posterUrl: '' };
+      const posterAttr = parsed.posterUrl ? ` poster="${escapeHtmlSafely(parsed.posterUrl)}"` : '';
+      const preloadMode = parsed.posterUrl ? 'none' : 'metadata';
+      return `
+        <div class="pt-1 max-w-xl">
+          <video
+            src="${escapeHtmlSafely(withVideoFirstFrameHint(parsed.cleanUrl))}"${posterAttr}
+            controls
+            playsinline
+            preload="${preloadMode}"
+            class="w-full rounded-xl border border-white/15 bg-black/70 max-h-[28rem]"
+          ></video>
+        </div>
+      `;
+    }).join('');
+
+    let photosGrid = '';
+    if (images.length === 1) {
+      const singleSrc = images[0];
+      photosGrid = `
+        <div data-lightbox-gallery="Unscripted Moments · ${escapeHtmlSafely(post.date)}" class="pt-1 max-w-lg">
+          <img
+            src="${escapeHtmlSafely(singleSrc)}"
+            data-lightbox-src="${escapeHtmlSafely(singleSrc)}"
+            alt="Moment photo"
+            loading="lazy"
+            decoding="async"
+            onload="this.classList.add('is-img-loaded')"
+            onclick="openImageLightboxFromEl(this)"
+            onerror="this.onerror=null; this.src=getInlineSvgFallbackDataUri('1'); this.classList.add('is-img-loaded');"
+            class="fade-media-img moment-single-img w-auto max-w-full rounded-xl object-contain border border-white/12 bg-[#14161a] cursor-zoom-in transition shadow-md"
+          />
+        </div>
+      `;
+    } else if (images.length === 2 || images.length === 4) {
+      photosGrid = `
+        <div data-lightbox-gallery="Unscripted Moments · ${escapeHtmlSafely(post.date)}" class="grid grid-cols-2 gap-2.5 pt-1 max-w-2xl">
+          ${images.map((imgSrc, imgIdx) => `
+            <img
+              src="${escapeHtmlSafely(imgSrc)}"
+              data-lightbox-src="${escapeHtmlSafely(imgSrc)}"
+              alt="Moment photo ${imgIdx + 1}"
+              loading="lazy"
+              decoding="async"
+              onload="this.classList.add('is-img-loaded')"
+              onclick="openImageLightboxFromEl(this)"
+              onerror="this.onerror=null; this.src=getInlineSvgFallbackDataUri('${imgIdx + 1}'); this.classList.add('is-img-loaded');"
+              class="fade-media-img moment-collage-tile rounded-xl border border-white/10 bg-[#1a1c20] cursor-zoom-in transition"
+            />
+          `).join('')}
+        </div>
+      `;
+    } else if (images.length === 3) {
+      photosGrid = `
+        <div data-lightbox-gallery="Unscripted Moments · ${escapeHtmlSafely(post.date)}" class="moment-collage-3 pt-1 max-w-2xl">
+          ${images.map((imgSrc, imgIdx) => `
+            <img
+              src="${escapeHtmlSafely(imgSrc)}"
+              data-lightbox-src="${escapeHtmlSafely(imgSrc)}"
+              alt="Moment photo ${imgIdx + 1}"
+              loading="lazy"
+              decoding="async"
+              onload="this.classList.add('is-img-loaded')"
+              onclick="openImageLightboxFromEl(this)"
+              onerror="this.onerror=null; this.src=getInlineSvgFallbackDataUri('${imgIdx + 1}'); this.classList.add('is-img-loaded');"
+              class="fade-media-img rounded-xl border border-white/10 bg-[#1a1c20] cursor-zoom-in hover:opacity-90 transition"
+            />
+          `).join('')}
+        </div>
+      `;
+    } else if (images.length > 4) {
+      photosGrid = `
+        <div data-lightbox-gallery="Unscripted Moments · ${escapeHtmlSafely(post.date)}" class="grid grid-cols-2 sm:grid-cols-3 gap-2.5 pt-1 max-w-2xl">
+          ${images.map((imgSrc, imgIdx) => `
+            <img
+              src="${escapeHtmlSafely(imgSrc)}"
+              data-lightbox-src="${escapeHtmlSafely(imgSrc)}"
+              alt="Moment photo ${imgIdx + 1}"
+              loading="lazy"
+              decoding="async"
+              onload="this.classList.add('is-img-loaded')"
+              onclick="openImageLightboxFromEl(this)"
+              onerror="this.onerror=null; this.src=getInlineSvgFallbackDataUri('${imgIdx + 1}'); this.classList.add('is-img-loaded');"
+              class="fade-media-img w-full aspect-square rounded-lg object-cover border border-white/10 bg-[#1a1c20] cursor-zoom-in hover:opacity-90 transition"
+            />
+          `).join('')}
+        </div>
+      `;
+    }
+    mediaBlock = `${videoHtml}${photosGrid}`;
+  }
+
+  const postNoteIds = getPostLinkedNoteIds(post);
+  const linkedNoteBlock = (!isEditingThis && postNoteIds.length > 0)
+    ? buildMomentLinkedNotesBlockHtml(postNoteIds, momentKey, 'detail')
+    : '';
+  const linkedTrackBlock = (!isEditingThis && post.linkedTrackId)
+    ? buildMomentLinkedTrackCardHtml(post.linkedTrackId, momentKey)
+    : '';
+
+  let inlineEditHtml = '';
+  if (isEditingThis) {
+    const editPicker = buildMomentNotePickerUi('edit', editMomentLinkedNoteIds, editMomentNotePickerOpen, editMomentNoteSearch);
+    const editTrackPicker = buildMomentTrackPickerUi('edit', editMomentLinkedTrackId, editMomentTrackPickerOpen, editMomentTrackSearch);
+    const existingKeepHtml = editMomentKeepMedia.length > 0
+      ? `
+        <div class="space-y-1.5">
+          <span class="font-mono-code text-[10px] text-white/45 uppercase">Existing Media (click ✕ to remove)</span>
+          <div class="flex flex-wrap gap-2">
+            ${editMomentKeepMedia.map((mUrl, mIdx) => `
+              <div class="relative">
+                ${isVideoMediaUrl(mUrl)
+                  ? `<video src="${escapeHtmlSafely(mUrl)}" class="w-16 h-16 rounded-lg object-cover border border-white/15 bg-black"></video>`
+                  : `<img src="${escapeHtmlSafely(mUrl)}" alt="Attached" class="w-16 h-16 rounded-lg object-cover border border-white/15" />`
+                }
+                <button
+                  type="button"
+                  onclick="removeExistingMediaFromEdit(${mIdx})"
+                  class="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-black/90 border border-white/25 text-[10px] text-white flex items-center justify-center cursor-pointer hover:text-rose-300"
+                >✕</button>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      `
+      : '';
+
+    inlineEditHtml = `
+      <div class="rounded-xl border border-[#e4d4a7]/35 bg-black/35 p-3.5 space-y-3">
+        <div class="flex items-center justify-between gap-2">
+          <span class="font-mono-code text-[10px] tracking-widest uppercase text-[#e4d4a7]">EDITING MOMENT</span>
+          <button type="button" onclick="cancelEditMoment()" class="font-mono-code text-[10px] text-white/45 hover:text-white cursor-pointer">Cancel</button>
+        </div>
+        <textarea
+          id="edit-moment-text-${escapeHtmlSafely(post.dbId)}"
+          rows="5"
+          oninput="syncEditMomentDraftInputs()"
+          class="w-full rounded-xl bg-black/55 border border-white/15 p-3 text-sm text-[#f3f1ec] focus:outline-none focus:border-[#e4d4a7]"
+        >${escapeHtmlSafely(editMomentDraftText)}</textarea>
+        ${existingKeepHtml}
+        <div id="edit-moment-new-preview-${escapeHtmlSafely(post.dbId)}" class="hidden flex-wrap gap-2"></div>
+        ${(editPicker.chipHtml || editTrackPicker.chipHtml) ? `<div class="flex flex-wrap items-center gap-2">${editPicker.chipHtml}${editTrackPicker.chipHtml}</div>` : ''}
+        ${editPicker.drawerHtml}
+        ${editTrackPicker.drawerHtml}
+        <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <div class="flex flex-wrap items-center gap-2">
+            <label class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-white/15 bg-white/[0.04] hover:bg-white/[0.08] text-[11px] font-mono-code text-white/80 cursor-pointer transition">
+              <span>+ ADD MEDIA</span>
+              <input type="file" accept="image/*,video/*" multiple onchange="handleEditMomentFileSelection(event)" class="hidden" />
+            </label>
+            <button
+              type="button"
+              onclick="toggleMomentNotePicker('edit')"
+              class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-mono-code transition cursor-pointer ${
+                editMomentNotePickerOpen || editMomentLinkedNoteIds.length > 0
+                  ? 'border-[#e4d4a7]/55 bg-[#e4d4a7]/15 text-[#e4d4a7]'
+                  : 'border-white/15 bg-white/[0.04] hover:bg-white/[0.08] text-white/80'
+              }"
+            >${editMomentLinkedNoteIds.length > 0 ? `📒 ${editMomentLinkedNoteIds.length} NOTE${editMomentLinkedNoteIds.length > 1 ? 'S' : ''}` : '+ NOTE'}</button>
+            <button
+              type="button"
+              onclick="toggleMomentTrackPicker('edit')"
+              class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-mono-code transition cursor-pointer ${
+                editMomentTrackPickerOpen || editMomentLinkedTrackId
+                  ? 'border-[#e4d4a7]/55 bg-[#e4d4a7]/15 text-[#e4d4a7]'
+                  : 'border-white/15 bg-white/[0.04] hover:bg-white/[0.08] text-white/80'
+              }"
+            >+ SONG</button>
+            <input
+              id="edit-moment-tag-${escapeHtmlSafely(post.dbId)}"
+              type="text"
+              list="moment-tag-suggestions"
+              value="${escapeHtmlSafely(editMomentDraftTag)}"
+              oninput="syncEditMomentDraftInputs()"
+              placeholder="#Tag (optional)"
+              class="w-36 rounded-lg bg-black/45 border border-white/15 px-2.5 py-1 font-mono-code text-xs text-[#e2c458] focus:outline-none focus:border-[#e4d4a7]"
+            />
+          </div>
+          <div class="flex items-center gap-2">
+            <button type="button" onclick="cancelEditMoment()" class="px-3 py-1.5 rounded-lg border border-white/15 font-mono-code text-[11px] text-white/65 hover:text-white cursor-pointer">Cancel</button>
+            <button id="btn-save-edit-moment-${escapeHtmlSafely(post.dbId)}" type="button" onclick="saveEditedMoment('${escapeHtmlSafely(post.dbId)}')" class="px-3.5 py-1.5 rounded-lg bg-[#e4d4a7] hover:bg-[#eddca9] text-[#111214] font-mono-code text-[11px] font-semibold cursor-pointer">Save ✓</button>
+          </div>
+        </div>
+        <p id="edit-moment-status-${escapeHtmlSafely(post.dbId)}" class="font-mono-code text-[11px] text-amber-300 hidden"></p>
+      </div>
+    `;
+  }
+
+  const likeCount = Math.min(8, Math.max(0, Number(post.likes) || 0));
+  const likedHere = post.dbId && hasLikedMomentLocally(post.dbId);
+  const isCapped = likeCount >= 8;
+  const likeLabel = isCapped
+    ? `♥ Liked (${likeCount}/8 · Max)`
+    : (likedHere ? `♥ Liked (${likeCount}/8)` : `♡ Like (${likeCount}/8)`);
+
+  const postTags = extractMomentTags(post);
+  const postTagsHtml = postTags.map((t) => {
+    const displayTag = canonicalTagMap.get(t.toLowerCase()) || t;
+    return `<button type="button" onclick="closeMomentDetail(); setMomentTagFilter('${escapeHtmlSafely(displayTag)}')" class="font-mono-code text-[11px] text-white/45 hover:text-[#0a84ff] transition cursor-pointer">${escapeHtmlSafely(displayTag)}</button>`;
+  }).join('');
+
+  const shareBtnHtml = post.dbId
+    ? `<button type="button" onclick="shareMomentPost('${escapeHtmlSafely(post.dbId)}', this)" class="font-mono-code text-xs text-white/50 hover:text-[#e4d4a7] transition cursor-pointer" title="Copy direct link to this moment">↗ Share</button>`
+    : '';
+
+  const detailPinnedList = allPosts.filter(p => p.isPinned && p.dbId);
+  const detailPinIdx = post.isPinned ? detailPinnedList.findIndex(p => String(p.dbId) === String(post.dbId)) : -1;
+  const detailPinReorderHtml = (post.isPinned && detailPinnedList.length > 1)
+    ? `
+      ${detailPinIdx > 0 ? `<button type="button" onclick="movePinnedMomentOrder('${escapeHtmlSafely(post.dbId)}', -1, this)" class="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-white/[0.07] font-mono-code text-[11px] text-white/85 transition cursor-pointer">↑ Move Pin Up</button>` : ''}
+      ${detailPinIdx < detailPinnedList.length - 1 ? `<button type="button" onclick="movePinnedMomentOrder('${escapeHtmlSafely(post.dbId)}', 1, this)" class="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-white/[0.07] font-mono-code text-[11px] text-white/85 transition cursor-pointer">↓ Move Pin Down</button>` : ''}
+    `
+    : '';
+  const authorMenuHtml = (isAuthorAuthenticated && post.dbId)
+    ? `<div class="js-moment-menu-wrap relative shrink-0">
+         <button
+           type="button"
+           onclick="toggleMomentCardMenu('${escapeHtmlSafely(post.dbId)}', event)"
+           aria-label="Moment actions"
+           class="w-7 h-7 rounded-full border border-white/10 hover:border-[#0a84ff]/55 bg-white/[0.03] text-white/55 hover:text-[#0a84ff] font-mono-code text-xs flex items-center justify-center transition cursor-pointer"
+         >···</button>
+         <div
+           id="moment-card-menu-${escapeHtmlSafely(post.dbId)}"
+           class="js-moment-card-menu moment-card-menu ios-glass hidden absolute right-0 top-8 z-20 rounded-xl border border-white/15 p-1.5 shadow-2xl space-y-0.5"
+         >
+           <button type="button" onclick="togglePinMoment('${escapeHtmlSafely(post.dbId)}', this)" class="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-white/[0.07] font-mono-code text-[11px] text-[#0a84ff] transition cursor-pointer">${post.isPinned ? '📌 Unpin' : '📌 Pin to Top'}</button>
+           ${detailPinReorderHtml}
+           <button type="button" onclick="startEditMoment('${escapeHtmlSafely(post.dbId)}')" class="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-white/[0.07] font-mono-code text-[11px] text-white/85 transition cursor-pointer">✎ Edit Moment</button>
+           <button type="button" data-confirm="false" onclick="deleteLiveMoment('${escapeHtmlSafely(post.dbId)}', this)" class="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-rose-500/15 font-mono-code text-[11px] text-rose-300 transition cursor-pointer">✕ Delete</button>
+         </div>
+       </div>`
+    : '';
+
+  const approvedListHtml = approvedComments.map((c) => {
+    const safeName = escapeHtmlSafely(c.author_name || 'Guest');
+    const safeBody = escapeHtmlSafely(c.content || '');
+    const authorDeleteAction = isAuthorAuthenticated
+      ? `<button type="button" onclick="deleteMomentComment('${c.id}')" class="font-mono-code text-[10px] text-white/30 hover:text-rose-400 transition cursor-pointer ml-2 shrink-0">✕</button>`
+      : '';
+    return `
+      <div class="py-2 flex items-start justify-between gap-2 text-xs leading-relaxed">
+        <div class="break-words min-w-0">
+          <span class="font-medium text-[#0a84ff]">${safeName}:</span>
+          <span class="text-white/80 ml-1">${safeBody}</span>
+        </div>
+        ${authorDeleteAction}
+      </div>
+    `;
+  }).join('');
+
+  const pendingListHtml = pendingComments.map((c) => {
+    const safeName = escapeHtmlSafely(c.author_name || 'Guest');
+    const safeBody = escapeHtmlSafely(c.content || '');
+    return `
+      <div class="py-2.5 px-3 my-1.5 rounded-lg border border-amber-400/35 bg-amber-400/[0.06] flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div class="break-words min-w-0 flex-1">
+          <span class="inline-block px-1.5 py-0.5 mr-1.5 rounded bg-amber-400/20 font-mono-code text-[9px] uppercase tracking-wider text-amber-300">Pending</span>
+          <span class="font-medium text-[#e4d4a7]">${safeName}:</span>
+          <span class="text-white/85 ml-1">${safeBody}</span>
+        </div>
+        <div class="flex items-center gap-1.5 shrink-0">
+          <button type="button" onclick="approvePendingComment('${c.id}', '${momentKey}')" class="px-2.5 py-1 rounded bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 font-mono-code text-[10px] text-emerald-300 transition cursor-pointer">✓ Approve</button>
+          <button type="button" onclick="deleteMomentComment('${c.id}')" class="px-2.5 py-1 rounded bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/35 font-mono-code text-[10px] text-rose-300 transition cursor-pointer">✕ Filter</button>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  const hasVisibleComments = approvedComments.length > 0 || pendingComments.length > 0;
+  const commentsBoxHtml = hasVisibleComments
+    ? `<div class="rounded-xl border border-white/10 bg-white/[0.025] px-3.5 py-1 divide-y divide-white/5 max-w-xl">
+         ${pendingListHtml}
+         ${approvedListHtml}
+       </div>`
+    : '';
+
+  const commentDrawerHtml = !isCommentsFull
+    ? `<form
+         id="comment-drawer-${momentKey}"
+         onsubmit="event.preventDefault(); submitVisitorComment('${momentKey}');"
+         class="rounded-xl border border-white/12 bg-[#18191d] p-3.5 space-y-2.5 max-w-xl w-full overflow-hidden"
+       >
+         <div class="flex items-center justify-between gap-2 min-w-0">
+           <input
+             id="comment-name-${momentKey}"
+             type="text"
+             maxlength="24"
+             placeholder="Your name (optional)"
+             class="flex-1 min-w-0 w-full rounded-lg bg-black/40 border border-white/10 px-3 py-1.5 text-base sm:text-xs text-[#f3f1ec] placeholder-white/35 focus:outline-none focus:border-[#0a84ff]"
+           />
+           <span class="font-mono-code text-[10px] text-white/40 shrink-0">${approvedComments.length}/8</span>
+         </div>
+         <div class="flex flex-col sm:flex-row sm:items-center gap-2 min-w-0">
+           <input
+             id="comment-input-${momentKey}"
+             type="text"
+             maxlength="240"
+             placeholder="Leave a comment (shown after approval)..."
+             class="flex-1 min-w-0 w-full rounded-lg bg-black/40 border border-white/15 px-3 py-2 text-base sm:text-xs text-[#f3f1ec] placeholder-white/35 focus:outline-none focus:border-[#0a84ff]"
+           />
+           <button
+             id="btn-submit-comment-${momentKey}"
+             type="submit"
+             class="ios-accent-pill-btn w-full sm:w-auto px-4 py-2 rounded-lg font-mono-code text-xs sm:text-[11px] transition cursor-pointer shrink-0 touch-manipulation"
+           >SEND ↵</button>
+         </div>
+         <p id="comment-status-${momentKey}" class="font-mono-code text-[11px] hidden"></p>
+       </form>`
+    : '';
+
+  return `
+    <div class="moment-detail-shell space-y-5">
+      ${backHeaderHtml}
+      <article class="moment-editorial-card moment-detail-card ${post.isPinned ? 'is-pinned-card' : ''} space-y-4">
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="moment-date-stamp">
+              <span class="moment-date-dot" aria-hidden="true"></span>
+              <span>${post.date}</span>
+            </span>
+            ${post.isPinned ? `<span class="px-2 py-0.5 rounded-full bg-[#0a84ff]/15 border border-[#0a84ff]/40 font-mono-code text-[9px] tracking-wider uppercase text-[#0a84ff]">📌 Pinned</span>` : ''}
+          </div>
+          ${authorMenuHtml}
+        </div>
+
+        ${isEditingThis
+          ? inlineEditHtml
+          : `
+            ${post.rawContent ? `<div class="moment-body-text moment-detail-body text-white/90 whitespace-pre-line break-words">${renderMomentRichText(post.rawContent)}</div>` : ''}
+            ${mediaBlock}
+            ${linkedNoteBlock}
+            ${linkedTrackBlock}
+          `
+        }
+
+        <div class="moment-action-bar pt-3 border-t border-white/8">
+          <button
+            type="button"
+            data-liked="${likedHere ? 'true' : 'false'}"
+            data-likes="${likeCount}"
+            onclick="toggleMomentLike(this, '${post.dbId || ''}')"
+            class="font-mono-code text-xs ${(likedHere || isCapped) ? 'text-[#e2c458]' : 'text-white/50 hover:text-[#e2c458]'} transition cursor-pointer"
+          >${likeLabel}</button>
+          <div class="moment-tags-row">${postTagsHtml}</div>
+          <span class="font-mono-code text-xs text-white/45">💬 Comments (${approvedComments.length}/8)</span>
+          ${shareBtnHtml}
+        </div>
+
+        <div class="space-y-3 pt-1">
+          ${commentsBoxHtml}
+          ${commentDrawerHtml}
+        </div>
+      </article>
+    </div>
+  `;
+}
+
 /* ========================================================================
    MAIN FEED RENDERER
    ======================================================================== */
@@ -1681,6 +2562,11 @@ function buildMomentsFeedHtml() {
   const momentTagDatalistHtml = tagStats.length > 0
     ? `<datalist id="moment-tag-suggestions">${tagStats.map(item => `<option value="${escapeHtmlSafely(item.label)}"></option>`).join('')}</datalist>`
     : '';
+
+  if (activeMomentDetailId) {
+    return `${momentTagDatalistHtml}${buildMomentDetailPageHtml(activeMomentDetailId, allPosts, canonicalTagMap)}`;
+  }
+
   const totalPendingCount = Object.values(momentCommentsMap).reduce((sum, list) => {
     return sum + list.filter(c => c.status === 'pending').length;
   }, 0);
@@ -1702,9 +2588,9 @@ function buildMomentsFeedHtml() {
 
   const draft = isAuthorAuthenticated ? (loadMomentComposerDraft() || {}) : {};
   const draftText = typeof draft.text === 'string' ? draft.text : '';
-  const draftTag = typeof draft.tag === 'string' && draft.tag.trim() ? draft.tag : '#StudyEnglishWithMe';
+  const draftTag = typeof draft.tag === 'string' ? draft.tag : '';
   const composerPicker = isAuthorAuthenticated
-    ? buildMomentNotePickerUi('composer', composerLinkedNoteId, composerNotePickerOpen, composerNoteSearch)
+    ? buildMomentNotePickerUi('composer', composerLinkedNoteIds, composerNotePickerOpen, composerNoteSearch)
     : { chipHtml: '', drawerHtml: '' };
   const composerTrackPicker = isAuthorAuthenticated
     ? buildMomentTrackPickerUi('composer', composerLinkedTrackId, composerTrackPickerOpen, composerTrackSearch)
@@ -1771,12 +2657,12 @@ function buildMomentsFeedHtml() {
               type="button"
               onclick="toggleMomentNotePicker('composer')"
               class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-mono-code transition cursor-pointer ${
-                composerNotePickerOpen || composerLinkedNoteId
+                composerNotePickerOpen || composerLinkedNoteIds.length > 0
                   ? 'border-[#0a84ff]/55 bg-[#0a84ff]/15 text-[#0a84ff]'
                   : 'border-white/15 bg-white/[0.04] hover:bg-white/[0.08] text-white/80'
               }"
             >
-              <span>+ ATTACH NOTE</span>
+              <span>${composerLinkedNoteIds.length > 0 ? `📒 ${composerLinkedNoteIds.length} NOTE${composerLinkedNoteIds.length > 1 ? 'S' : ''}` : '+ ATTACH NOTE'}</span>
             </button>
 
             <button
@@ -1797,7 +2683,7 @@ function buildMomentsFeedHtml() {
               list="moment-tag-suggestions"
               value="${escapeHtmlSafely(draftTag)}"
               oninput="saveMomentComposerDraft()"
-              placeholder="#Tag"
+              placeholder="#Tag (optional)"
               class="w-40 rounded-lg bg-black/35 border border-white/10 px-2.5 py-1.5 font-mono-code text-xs text-[#0a84ff] placeholder-white/30 focus:outline-none focus:border-[#0a84ff]"
             />
           </div>
@@ -2187,8 +3073,9 @@ function buildMomentsFeedHtml() {
           mediaBlock = `${videoHtml}${photosGrid}`;
         }
 
-        const linkedNoteBlock = (!isEditingThis && post.linkedNoteId)
-          ? buildMomentLinkedNoteCardHtml(post.linkedNoteId, momentKey)
+        const postNoteIds = getPostLinkedNoteIds(post);
+        const linkedNoteBlock = (!isEditingThis && postNoteIds.length > 0)
+          ? buildMomentLinkedNotesBlockHtml(postNoteIds, momentKey, 'feed')
           : '';
         const linkedTrackBlock = (!isEditingThis && post.linkedTrackId)
           ? buildMomentLinkedTrackCardHtml(post.linkedTrackId, momentKey)
@@ -2197,7 +3084,7 @@ function buildMomentsFeedHtml() {
         // Inline Edit Form (only when editing this post)
         let inlineEditHtml = '';
         if (isEditingThis) {
-          const editPicker = buildMomentNotePickerUi('edit', editMomentLinkedNoteId, editMomentNotePickerOpen, editMomentNoteSearch);
+          const editPicker = buildMomentNotePickerUi('edit', editMomentLinkedNoteIds, editMomentNotePickerOpen, editMomentNoteSearch);
           const editTrackPicker = buildMomentTrackPickerUi('edit', editMomentLinkedTrackId, editMomentTrackPickerOpen, editMomentTrackSearch);
           const existingKeepHtml = editMomentKeepMedia.length > 0
             ? `
@@ -2262,11 +3149,11 @@ function buildMomentsFeedHtml() {
                     type="button"
                     onclick="toggleMomentNotePicker('edit')"
                     class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-mono-code transition cursor-pointer ${
-                      editMomentNotePickerOpen || editMomentLinkedNoteId
+                      editMomentNotePickerOpen || editMomentLinkedNoteIds.length > 0
                         ? 'border-[#e4d4a7]/55 bg-[#e4d4a7]/15 text-[#e4d4a7]'
                         : 'border-white/15 bg-white/[0.04] hover:bg-white/[0.08] text-white/80'
                     }"
-                  >+ NOTE</button>
+                  >${editMomentLinkedNoteIds.length > 0 ? `📒 ${editMomentLinkedNoteIds.length} NOTE${editMomentLinkedNoteIds.length > 1 ? 'S' : ''}` : '+ NOTE'}</button>
                   <button
                     type="button"
                     onclick="toggleMomentTrackPicker('edit')"
@@ -2282,7 +3169,7 @@ function buildMomentsFeedHtml() {
                     list="moment-tag-suggestions"
                     value="${escapeHtmlSafely(editMomentDraftTag)}"
                     oninput="syncEditMomentDraftInputs()"
-                    placeholder="#Tag"
+                    placeholder="#Tag (optional)"
                     class="w-36 rounded-lg bg-black/45 border border-white/15 px-2.5 py-1 font-mono-code text-xs text-[#e2c458] focus:outline-none focus:border-[#e4d4a7]"
                   />
                 </div>
@@ -2360,6 +3247,14 @@ function buildMomentsFeedHtml() {
              >↗ Share</button>`
           : '';
 
+        const feedPinnedList = allPosts.filter(p => p.isPinned && p.dbId);
+        const feedPinIdx = post.isPinned ? feedPinnedList.findIndex(p => String(p.dbId) === String(post.dbId)) : -1;
+        const feedPinReorderHtml = (post.isPinned && feedPinnedList.length > 1)
+          ? `
+            ${feedPinIdx > 0 ? `<button type="button" onclick="movePinnedMomentOrder('${escapeHtmlSafely(post.dbId)}', -1, this)" class="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-white/[0.07] font-mono-code text-[11px] text-white/85 transition cursor-pointer">↑ Move Pin Up</button>` : ''}
+            ${feedPinIdx < feedPinnedList.length - 1 ? `<button type="button" onclick="movePinnedMomentOrder('${escapeHtmlSafely(post.dbId)}', 1, this)" class="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-white/[0.07] font-mono-code text-[11px] text-white/85 transition cursor-pointer">↓ Move Pin Down</button>` : ''}
+          `
+          : '';
         const authorMenuHtml = (isAuthorAuthenticated && post.dbId)
           ? `<div class="js-moment-menu-wrap relative shrink-0">
                <button
@@ -2378,6 +3273,7 @@ function buildMomentsFeedHtml() {
                    onclick="togglePinMoment('${escapeHtmlSafely(post.dbId)}', this)"
                    class="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-white/[0.07] font-mono-code text-[11px] text-[#0a84ff] transition cursor-pointer"
                  >${post.isPinned ? '📌 Unpin' : '📌 Pin to Top'}</button>
+                 ${feedPinReorderHtml}
                  <button
                    type="button"
                    onclick="startEditMoment('${escapeHtmlSafely(post.dbId)}')"
@@ -2501,7 +3397,8 @@ function buildMomentsFeedHtml() {
         return `
           <article
             data-moment-id="${escapeHtmlSafely(post.dbId || momentKey)}"
-            class="moment-editorial-card ${post.isPinned ? 'is-pinned-card' : ''} space-y-3"
+            onclick="handleMomentCardClick(event, '${escapeHtmlSafely(post.dbId || momentKey)}')"
+            class="moment-editorial-card ${!isEditingThis ? 'is-clickable-moment' : ''} ${post.isPinned ? 'is-pinned-card' : ''} space-y-3"
           >
             <div class="flex items-center justify-between gap-2">
               <div class="flex flex-wrap items-center gap-2">
@@ -2775,7 +3672,8 @@ function mapMomentRows(rows) {
     isPinned: Boolean(row.is_pinned),
     pinnedAt: row.pinned_at || null,
     pinnedAtTs: row.pinned_at ? new Date(row.pinned_at).getTime() : 0,
-    linkedNoteId: row.linked_note_id ? String(row.linked_note_id).trim() : '',
+    linkedNoteIds: parseLinkedNoteIds(row.linked_note_id),
+    linkedNoteId: parseLinkedNoteIds(row.linked_note_id)[0] || '',
     linkedTrackId: row.linked_track_id ? String(row.linked_track_id).trim() : ''
   }));
 }
@@ -2849,7 +3747,7 @@ async function fetchLiveMoments() {
     hasFetchedLiveMoments = true;
     if (currentView === 'chapter' && activeBookId === 'moment') {
       if (pendingDeepLinkMomentId) {
-        await focusMomentCardById(pendingDeepLinkMomentId);
+        await focusMomentCardById(pendingDeepLinkMomentId, { openDetail: true });
       } else {
         refreshMomentsViewSafely();
       }
@@ -2942,7 +3840,7 @@ async function publishNewMoment() {
   const content = textEl ? textEl.value.trim() : '';
   const tag = resolveCanonicalMomentTagsInput(tagEl ? tagEl.value : '');
 
-  if (!content && selectedMomentFiles.length === 0 && !composerLinkedNoteId && !composerLinkedTrackId) {
+  if (!content && selectedMomentFiles.length === 0 && composerLinkedNoteIds.length === 0 && !composerLinkedTrackId) {
     if (statusEl) {
       statusEl.textContent = 'Write a short thought, attach media, link a note, or pick a song first.';
       statusEl.classList.remove('hidden');
@@ -2979,8 +3877,9 @@ async function publishNewMoment() {
       media_type: detectedMediaType,
       location: tag
     };
-    if (composerLinkedNoteId) {
-      rowPayload.linked_note_id = composerLinkedNoteId;
+    const serializedNotes = serializeLinkedNoteIds(composerLinkedNoteIds);
+    if (serializedNotes) {
+      rowPayload.linked_note_id = serializedNotes;
     }
     if (composerLinkedTrackId) {
       rowPayload.linked_track_id = composerLinkedTrackId;
@@ -2990,7 +3889,7 @@ async function publishNewMoment() {
     if (insertError) throw insertError;
 
     selectedMomentFiles = [];
-    composerLinkedNoteId = '';
+    composerLinkedNoteIds = [];
     composerNotePickerOpen = false;
     composerNoteSearch = '';
     composerLinkedTrackId = '';
@@ -3034,7 +3933,7 @@ function startEditMoment(dbId) {
   editMomentKeepMedia = Array.isArray(post.images) ? [...post.images] : [];
   editMomentRemovedMedia = [];
   editMomentNewFiles = [];
-  editMomentLinkedNoteId = post.linkedNoteId || '';
+  editMomentLinkedNoteIds = getPostLinkedNoteIds(post);
   editMomentNotePickerOpen = false;
   editMomentNoteSearch = '';
   editMomentLinkedTrackId = post.linkedTrackId || '';
@@ -3060,7 +3959,7 @@ function cancelEditMoment() {
   editMomentKeepMedia = [];
   editMomentRemovedMedia = [];
   editMomentNewFiles = [];
-  editMomentLinkedNoteId = '';
+  editMomentLinkedNoteIds = [];
   editMomentNotePickerOpen = false;
   editMomentNoteSearch = '';
   editMomentLinkedTrackId = '';
@@ -3163,7 +4062,7 @@ async function saveEditedMoment(dbId) {
   const content = textEl ? textEl.value.trim() : '';
   const tag = resolveCanonicalMomentTagsInput(tagEl ? tagEl.value : '');
 
-  if (!content && editMomentKeepMedia.length === 0 && editMomentNewFiles.length === 0 && !editMomentLinkedNoteId && !editMomentLinkedTrackId) {
+  if (!content && editMomentKeepMedia.length === 0 && editMomentNewFiles.length === 0 && editMomentLinkedNoteIds.length === 0 && !editMomentLinkedTrackId) {
     if (statusEl) {
       statusEl.textContent = 'Moment cannot be completely empty.';
       statusEl.classList.remove('hidden');
@@ -3205,8 +4104,10 @@ async function saveEditedMoment(dbId) {
       media_type: hasVideo ? 'video' : 'image'
     };
     const origPost = liveMomentsPosts.find(p => String(p.dbId) === String(dbId));
-    if (editMomentLinkedNoteId || (origPost && origPost.linkedNoteId)) {
-      updatePayload.linked_note_id = editMomentLinkedNoteId || null;
+    const origNoteIds = origPost ? getPostLinkedNoteIds(origPost) : [];
+    const serializedEditNotes = serializeLinkedNoteIds(editMomentLinkedNoteIds);
+    if (serializedEditNotes || origNoteIds.length > 0) {
+      updatePayload.linked_note_id = serializedEditNotes;
     }
     if (editMomentLinkedTrackId || (origPost && origPost.linkedTrackId)) {
       updatePayload.linked_track_id = editMomentLinkedTrackId || null;
@@ -3220,7 +4121,7 @@ async function saveEditedMoment(dbId) {
     editMomentKeepMedia = [];
     editMomentRemovedMedia = [];
     editMomentNewFiles = [];
-    editMomentLinkedNoteId = '';
+    editMomentLinkedNoteIds = [];
     editMomentNotePickerOpen = false;
     editMomentLinkedTrackId = '';
     editMomentTrackPickerOpen = false;
@@ -3277,6 +4178,53 @@ async function togglePinMoment(dbId, btnEl) {
     if (btnEl) {
       btnEl.disabled = false;
       btnEl.textContent = targetPost.isPinned ? 'Unpin' : 'Pin';
+    }
+  }
+}
+
+async function movePinnedMomentOrder(dbId, delta, btnEl) {
+  const client = ensureSupabaseClient();
+  if (!client || !isAuthorAuthenticated || !dbId) return;
+  const pinned = getAllMomentsPosts().filter(p => p.isPinned && p.dbId);
+  const idx = pinned.findIndex(p => String(p.dbId) === String(dbId));
+  const targetIdx = idx + delta;
+  if (idx < 0 || targetIdx < 0 || targetIdx >= pinned.length) return;
+
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.textContent = 'Reordering...';
+  }
+
+  // Reorder locally and write strictly descending pinned_at timestamps so order is deterministic
+  const reordered = pinned.slice();
+  const [moved] = reordered.splice(idx, 1);
+  reordered.splice(targetIdx, 0, moved);
+  const baseMs = Date.now();
+
+  try {
+    await Promise.all(reordered.map((post, i) => {
+      const nextPinnedAt = new Date(baseMs - i * 1000).toISOString();
+      return client
+        .from('moments')
+        .update({ pinned_at: nextPinnedAt })
+        .eq('id', post.dbId)
+        .then(({ error }) => {
+          if (error) throw error;
+        });
+    }));
+    await fetchLiveMoments();
+    renderChapterContent('moment');
+    setTimeout(() => syncButterflyToCloseButton(false), 60);
+  } catch (err) {
+    const statusEl = document.getElementById('composer-status');
+    if (statusEl) {
+      statusEl.textContent = `Reorder failed: ${formatSupabaseMomentMutationError(err)}`;
+      statusEl.className = 'font-mono-code text-[11px] text-rose-400';
+      statusEl.classList.remove('hidden');
+    }
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.textContent = delta < 0 ? '↑ Move Pin Up' : '↓ Move Pin Down';
     }
   }
 }
