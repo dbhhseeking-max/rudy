@@ -578,7 +578,7 @@ function syncBackToTopVisibility() {
   const widget = document.getElementById('back-to-top-widget');
   if (!widget) return;
 
-  const isEligiblePage = currentView === 'chapter' && (activeBookId === 'moment' || activeBookId === 'art');
+  const isEligiblePage = currentView === 'chapter' && activeBookId === 'moment';
   const isOverlayBlocking =
     (typeof isFriendsSkyOpen !== 'undefined' && isFriendsSkyOpen) ||
     (typeof wsGraphOpen !== 'undefined' && wsGraphOpen);
@@ -1265,6 +1265,7 @@ function renderChapterContent(bookId) {
 
   applyWorkWideLayout(bookId === 'work' && typeof wsViewSurface !== 'undefined' && wsViewSurface === 'obsidian');
   document.body.classList.toggle('is-profile-view', bookId === 'profile');
+  document.body.classList.toggle('is-art-stage-view', bookId === 'art');
 
   if (bookId === 'profile' && typeof fetchProfileHeatmapMomentsIndex === 'function' && typeof hasStartedHeatmapIndexFetch !== 'undefined' && !hasStartedHeatmapIndexFetch) {
     fetchProfileHeatmapMomentsIndex();
@@ -1320,6 +1321,9 @@ function renderChapterContent(bookId) {
   if (typeof syncTopVinylDockForRoute === 'function') syncTopVinylDockForRoute();
   if (bookId === 'art' && typeof syncArtShelfPlayingState === 'function') {
     syncArtShelfPlayingState();
+  }
+  if (bookId === 'art' && typeof initArtStageInteractions === 'function') {
+    initArtStageInteractions();
   }
   syncFolioDockRail();
   syncBackToTopVisibility();
@@ -1571,7 +1575,7 @@ function syncFolioDockRail() {
 
   const isMomentPhotoWall = activeBookId === 'moment' && typeof momentViewMode !== 'undefined' && momentViewMode === 'photos';
   const isMomentDetail = activeBookId === 'moment' && typeof activeMomentDetailId !== 'undefined' && Boolean(activeMomentDetailId);
-  const isTargetChapter = currentView === 'chapter' && ((activeBookId === 'moment' && !isMomentPhotoWall && !isMomentDetail) || activeBookId === 'art');
+  const isTargetChapter = currentView === 'chapter' && activeBookId === 'moment' && !isMomentPhotoWall && !isMomentDetail;
   const items = isTargetChapter ? getFolioDockItemsForChapter(activeBookId) : [];
 
   if (!isTargetChapter || items.length === 0) {
@@ -2295,18 +2299,34 @@ function bindBookShelfEvents() {
         (typeof psOverlayOpen !== 'undefined' && psOverlayOpen);
 
       if (!isTypingTarget && !isAnyOtherModalOpen && (isArtActive || isTurntableOpen)) {
+        const artMode = typeof getEffectiveArtLayoutMode === 'function' ? getEffectiveArtLayoutMode() : 'wheel';
         if ((e.code === 'Space' || e.key === ' ') && tagName !== 'BUTTON' && tagName !== 'A') {
           if (typeof toggleVinylPlayPause === 'function') {
             e.preventDefault();
             toggleVinylPlayPause();
           }
+        } else if (isArtActive && artMode === 'wheel' && e.key === 'ArrowUp' && typeof artMoveWheelByDelta === 'function') {
+          e.preventDefault();
+          artMoveWheelByDelta(-1);
+        } else if (isArtActive && artMode === 'wheel' && e.key === 'ArrowDown' && typeof artMoveWheelByDelta === 'function') {
+          e.preventDefault();
+          artMoveWheelByDelta(1);
+        } else if (isArtActive && e.key === 'Enter' && tagName !== 'BUTTON' && tagName !== 'A' && typeof artPlayFocusedTrack === 'function') {
+          e.preventDefault();
+          artPlayFocusedTrack();
         } else if (e.key === 'ArrowLeft') {
-          if (typeof playAdjacentVinyl === 'function') {
+          if (isArtActive && artMode === 'coverflow' && !isVinylPlaying && typeof artMoveCoverFlowByDelta === 'function') {
+            e.preventDefault();
+            artMoveCoverFlowByDelta(-1);
+          } else if (typeof playAdjacentVinyl === 'function') {
             e.preventDefault();
             playAdjacentVinyl(-1);
           }
         } else if (e.key === 'ArrowRight') {
-          if (typeof playAdjacentVinyl === 'function') {
+          if (isArtActive && artMode === 'coverflow' && !isVinylPlaying && typeof artMoveCoverFlowByDelta === 'function') {
+            e.preventDefault();
+            artMoveCoverFlowByDelta(1);
+          } else if (typeof playAdjacentVinyl === 'function') {
             e.preventDefault();
             playAdjacentVinyl(1);
           }

@@ -63,7 +63,7 @@ function ensureSupabaseClient() {
   return supabaseClient;
 }
 
-const SITE_ASSET_VERSION = '20261223-8';
+const SITE_ASSET_VERSION = '20261223-10';
 const FEATURE_SCRIPT_URLS = {
   friends: `./js/friends.js?v=${SITE_ASSET_VERSION}`,
   moment: `./js/moment.js?v=${SITE_ASSET_VERSION}`,
@@ -1217,6 +1217,7 @@ const DEFAULT_SITE_CONFIG = {
   backgroundKey: '',
   defaultBookId: 'profile',
   winterSnowEnabled: false,
+  artLayoutMode: 'wheel',
   wheelSoundConfig: {
     defaultMode: 'tick',
     instrument: 'musicbox',
@@ -1262,6 +1263,15 @@ function sanitizeDefaultBookId(val, fallback = DEFAULT_SITE_CONFIG.defaultBookId
   return ALLOWED_DEFAULT_BOOK_IDS.has(clean) ? (clean || fallback) : fallback;
 }
 
+function sanitizeArtLayoutMode(val, fallback = DEFAULT_SITE_CONFIG.artLayoutMode) {
+  const clean = typeof val === 'string' ? val.trim() : '';
+  return clean === 'coverflow' ? 'coverflow' : (clean === 'wheel' ? 'wheel' : fallback);
+}
+
+function getArtLayoutMode() {
+  return sanitizeArtLayoutMode(siteConfig && siteConfig.artLayoutMode, 'wheel');
+}
+
 let siteConfig = (() => {
   try {
     const raw = localStorage.getItem(SITE_CONFIG_CACHE_KEY);
@@ -1296,6 +1306,7 @@ let siteConfig = (() => {
         backgroundKey: typeof parsed.backgroundKey === 'string' ? parsed.backgroundKey.trim().slice(0, 200) : '',
         defaultBookId: sanitizeDefaultBookId(parsed.defaultBookId, DEFAULT_SITE_CONFIG.defaultBookId),
         winterSnowEnabled: Boolean(parsed.winterSnowEnabled),
+        artLayoutMode: sanitizeArtLayoutMode(parsed.artLayoutMode, DEFAULT_SITE_CONFIG.artLayoutMode),
         wheelSoundConfig: sanitizeWheelSoundConfig(parsed.wheelSoundConfig)
       };
     }
@@ -1315,6 +1326,7 @@ let siteConfig = (() => {
     backgroundKey: '',
     defaultBookId: DEFAULT_SITE_CONFIG.defaultBookId,
     winterSnowEnabled: false,
+    artLayoutMode: DEFAULT_SITE_CONFIG.artLayoutMode,
     wheelSoundConfig: sanitizeWheelSoundConfig(null)
   };
 })();
@@ -1643,6 +1655,13 @@ async function fetchSiteConfig() {
         changed = true;
       }
     }
+    if (typeof data.artLayoutMode === 'string') {
+      const nextArtLayout = sanitizeArtLayoutMode(data.artLayoutMode, DEFAULT_SITE_CONFIG.artLayoutMode);
+      if (nextArtLayout !== siteConfig.artLayoutMode) {
+        siteConfig.artLayoutMode = nextArtLayout;
+        changed = true;
+      }
+    }
     if (data.wheelSoundConfig && typeof data.wheelSoundConfig === 'object') {
       siteConfig.wheelSoundConfig = sanitizeWheelSoundConfig(data.wheelSoundConfig);
       changed = true;
@@ -1651,7 +1670,7 @@ async function fetchSiteConfig() {
       persistSiteConfigLocal();
       applySiteAppearanceFromConfig();
       if (typeof syncButterflyBubbleUi === 'function') syncButterflyBubbleUi();
-      if (typeof currentView !== 'undefined' && currentView === 'chapter' && (activeBookId === 'profile' || activeBookId === 'moment')) {
+      if (typeof currentView !== 'undefined' && currentView === 'chapter' && (activeBookId === 'profile' || activeBookId === 'moment' || activeBookId === 'art')) {
         renderChapterContent(activeBookId);
         setTimeout(() => syncButterflyToCloseButton(false), 60);
       }
@@ -1715,6 +1734,9 @@ async function saveSiteConfigToR2(partialUpdates = {}) {
   }
   if (typeof partialUpdates.winterSnowEnabled === 'boolean') {
     siteConfig.winterSnowEnabled = partialUpdates.winterSnowEnabled;
+  }
+  if (typeof partialUpdates.artLayoutMode === 'string') {
+    siteConfig.artLayoutMode = sanitizeArtLayoutMode(partialUpdates.artLayoutMode, DEFAULT_SITE_CONFIG.artLayoutMode);
   }
   if (partialUpdates.wheelSoundConfig && typeof partialUpdates.wheelSoundConfig === 'object') {
     siteConfig.wheelSoundConfig = sanitizeWheelSoundConfig(partialUpdates.wheelSoundConfig);

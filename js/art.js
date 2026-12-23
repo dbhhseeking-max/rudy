@@ -32,6 +32,192 @@ let vinylSleepFadeTimerId = null;
 let vinylSleepBaseVolume = 0.85;
 const vinylCoverRgbCache = new Map();
 
+// Apple iOS Glass Dual-Mode Art State (Wheel + Cover Flow) & Acoustic Ruler
+let artUploadDrawerOpen = false;
+let artOpenMenuTrackId = null;
+let artActiveFocusTrackId = null;
+let artWheelPos = 0;
+let artWheelTarget = 0;
+let artWheelRafId = null;
+let artWheelLastIdx = -1;
+let artWheelScrubbing = false;
+let artWheelDeltaAccum = 0;
+let artWheelLastScrollMs = 0;
+let artStageIdx = 0;
+let artCfDeltaAccum = 0;
+let artCfLastScrollMs = 0;
+const ART_RULER_TICK_COUNT = 40;
+const artRulerSmoothed = new Float32Array(ART_RULER_TICK_COUNT);
+let artRulerDecayRafId = null;
+let artRulerAccentRgb = '10, 132, 255';
+let artDocClickBound = false;
+
+function getVisibleArtTracks() {
+  if (!Array.isArray(artVinylTracks) || artVinylTracks.length === 0) return [];
+  const selectedLower = selectedArtMood === 'ALL' ? 'ALL' : String(selectedArtMood || '').trim().toLowerCase();
+  if (selectedLower === 'ALL') return artVinylTracks.slice();
+  const stats = getArtMoodStats();
+  const match = stats.find(item => item.key === selectedLower);
+  if (!match) {
+    selectedArtMood = 'ALL';
+    return artVinylTracks.slice();
+  }
+  return artVinylTracks.filter(t => String((t && t.mood) || '').trim().replace(/\s+/g, ' ').toLowerCase() === match.key);
+}
+
+function getEffectiveArtLayoutMode() {
+  return typeof getArtLayoutMode === 'function' ? getArtLayoutMode() : 'wheel';
+}
+
+function setArtLayoutMode(nextMode) {
+  if (!isAuthorAuthenticated) return;
+  const clean = nextMode === 'coverflow' ? 'coverflow' : 'wheel';
+  if (getEffectiveArtLayoutMode() === clean) return;
+
+  const visible = getVisibleArtTracks();
+  const currentIdx = getEffectiveArtLayoutMode() === 'wheel' ? Math.round(artWheelPos) : artStageIdx;
+  const focused = visible[Math.max(0, Math.min(visible.length - 1, currentIdx))];
+  if (focused) artActiveFocusTrackId = focused.id;
+
+  artOpenMenuTrackId = null;
+  if (typeof siteConfig === 'object' && siteConfig) {
+    siteConfig.artLayoutMode = clean;
+  }
+  if (typeof persistSiteConfigLocal === 'function') {
+    persistSiteConfigLocal();
+  }
+  if (currentView === 'chapter' && activeBookId === 'art') {
+    renderChapterContent('art');
+    setTimeout(() => syncButterflyToCloseButton(false), 60);
+  }
+  if (typeof saveSiteConfigToR2 === 'function') {
+    saveSiteConfigToR2({ artLayoutMode: clean }).catch((err) => {
+      console.warn('Art layout sync skipped:', err);
+    });
+  }
+}
+
+function toggleArtUploadDrawer(forceState) {
+  if (!isAuthorAuthenticated) return;
+  artUploadDrawerOpen = typeof forceState === 'boolean' ? forceState : !artUploadDrawerOpen;
+  artOpenMenuTrackId = null;
+  if (currentView === 'chapter' && activeBookId === 'art') {
+    renderChapterContent('art');
+    setTimeout(() => {
+      syncButterflyToCloseButton(false);
+      if (artUploadDrawerOpen) {
+        const inp = document.getElementById('vinyl-title-input');
+        if (inp) inp.focus();
+      }
+    }, 60);
+  }
+}
+
+function toggleArtTrackMenu(trackId, evt) {
+  if (evt) {
+    evt.preventDefault();
+    evt.stopPropagation();
+  }
+  if (!isAuthorAuthenticated) return;
+  artOpenMenuTrackId = artOpenMenuTrackId === trackId ? null : trackId;
+  document.querySelectorAll('.art-more-popover').forEach((pop) => {
+    const match = pop.getAttribute('data-menu-track-id') === artOpenMenuTrackId;
+    pop.classList.toggle('is-open', match);
+  });
+}
+
+function closeArtTrackMenus() {
+  if (!artOpenMenuTrackId) return;
+  artOpenMenuTrackId = null;
+  document.querySelectorAll('.art-more-popover.is-open').forEach((pop) => {
+    pop.classList.remove('is-open');
+  });
+}
+
+function ensureArtDocClickListener() {
+  if (artDocClickBound) return;
+  artDocClickBound = true;
+  document.addEventListener('click', (e) => {
+    if (!artOpenMenuTrackId) return;
+    if (e.target && e.target.closest && e.target.closest('.art-more-wrap')) return;
+    closeArtTrackMenus();
+  });
+}
+
+function boostCoverRgbForRuler(rgbTriplet, isLight = false) {
+  const parts = String(rgbTriplet || '').split(',').map(v => Math.max(0, Math.min(255, Number(v.trim()) || 0)));
+  let r = parts.length === 3 ? parts[0] : 10;
+  let g = parts.length === 3 ? parts[1] : 132;
+  let b = parts.length === 3 ? parts[2] : 255;
+
+  const r1 = r / 255;
+  const g1 = g / 255;
+  const b1 = b / 255;
+  const maxC = Math.max(r1, g1, b1);
+  const minC = Math.min(r1, g1, b1);
+  const delta = maxC - minC;
+  const sat = maxC > 0 ? delta / maxC : 0;
+  const luma = 0.299 * r1 + 0.587 * g1 + 0.114 * b1;
+
+  // Grayscale / B&W / near-black / near-white covers blend into a crisp luminous pearl-blue
+  if (sat < 0.14 || maxC < 0.12 || minC > 0.92) {
+    const tR = isLight ? 0 : 125;
+    const tG = isLight ? 122 : 196;
+    const tB = isLight ? 255 : 255;
+    return `${Math.round(r * 0.2 + tR * 0.8)}, ${Math.round(g * 0.2 + tG * 0.8)}, ${Math.round(b * 0.2 + tB * 0.8)}`;
+  }
+
+  // Clamp luminance gently so vivid album hues read crisply against dark or light glass
+  const minLuma = isLight ? 0.30 : 0.46;
+  const maxLuma = isLight ? 0.56 : 0.78;
+  let targetLuma = luma;
+  if (luma < minLuma) targetLuma = minLuma;
+  if (luma > maxLuma) targetLuma = maxLuma;
+
+  if (targetLuma !== luma && luma > 0.001) {
+    if (targetLuma > luma) {
+      const lift = (targetLuma - luma) / (1 - luma);
+      r = Math.round(r + (255 - r) * lift);
+      g = Math.round(g + (255 - g) * lift);
+      b = Math.round(b + (255 - b) * lift);
+    } else {
+      const scale = targetLuma / luma;
+      r = Math.round(r * scale);
+      g = Math.round(g * scale);
+      b = Math.round(b * scale);
+    }
+  }
+
+  r = Math.max(0, Math.min(255, r));
+  g = Math.max(0, Math.min(255, g));
+  b = Math.max(0, Math.min(255, b));
+  return `${r}, ${g}, ${b}`;
+}
+
+function syncArtRulerAccentColor(track) {
+  if (!track) return;
+  const isLight = document.documentElement.classList.contains('theme-light');
+  extractDominantRgbFromCover(track.coverUrl, track.accent, (rawRgb) => {
+    const boosted = boostCoverRgbForRuler(rawRgb, isLight);
+    artRulerAccentRgb = boosted;
+    document.documentElement.style.setProperty('--art-ruler-rgb', boosted);
+    const shell = document.getElementById('art-stage-shell');
+    if (shell) shell.style.setProperty('--art-ruler-rgb', boosted);
+  });
+}
+
+function getArtTrackForRulerAccent() {
+  const visible = getVisibleArtTracks();
+  if (visible.length === 0) return null;
+  if (isVinylPlaying && activeVinylId) {
+    const playing = artVinylTracks.find(t => t.id === activeVinylId);
+    if (playing) return playing;
+  }
+  const mode = getEffectiveArtLayoutMode();
+  const idx = mode === 'coverflow' ? artStageIdx : Math.round(artWheelPos);
+  return visible[Math.max(0, Math.min(visible.length - 1, idx))] || visible[0];
+}
+
 function setArtMoodFilter(mood) {
   selectedArtMood = mood ? String(mood).trim() : 'ALL';
   if (currentView === 'chapter' && activeBookId === 'art') {
@@ -263,10 +449,10 @@ function buildArtMoodQuickPickHtml(inputId, currentValue = '') {
           <button
             type="button"
             onclick="applyArtMoodPreset('${escapeHtmlSafely(inputId)}', '${escapeHtmlSafely(item.label)}', this)"
-            class="js-art-mood-chip px-2 py-0.5 rounded-full border font-mono-code text-[10px] transition cursor-pointer ${
+            class="js-art-mood-chip px-2.5 py-0.5 rounded-full border text-[11px] transition cursor-pointer ${
               isSelected
-                ? 'border-[#f0a8c3]/70 bg-[#d47a9c]/25 text-[#f0a8c3]'
-                : 'border-white/12 bg-white/[0.03] text-white/60 hover:text-[#e4d4a7] hover:border-[#e4d4a7]/45'
+                ? 'border-[#0a84ff]/70 bg-[#0a84ff]/20 text-[#0a84ff]'
+                : 'border-white/15 bg-white/[0.04] text-white/65 hover:text-[#0a84ff] hover:border-[#0a84ff]/45'
             }"
             data-mood-chip="${escapeHtmlSafely(item.key)}"
           >${escapeHtmlSafely(item.label)}</button>
@@ -276,9 +462,9 @@ function buildArtMoodQuickPickHtml(inputId, currentValue = '') {
         <button
           type="button"
           onclick="toggleArtGenreManager(true)"
-          class="px-2 py-0.5 rounded-full border border-white/15 bg-white/[0.04] hover:border-[#0a84ff]/55 font-mono-code text-[10px] text-[#0a84ff] transition cursor-pointer"
+          class="px-2.5 py-0.5 rounded-full border border-white/15 bg-white/[0.04] hover:border-[#0a84ff]/55 text-[11px] text-[#0a84ff] transition cursor-pointer"
           title="Rename, merge, or delete Art genres"
-        >⚙ Manage</button>
+        >Manage</button>
       ` : ''}
     </div>
   `;
@@ -294,10 +480,10 @@ function applyArtMoodPreset(inputId, moodLabel, btnEl) {
     const targetLower = String(moodLabel || '').toLowerCase();
     container.querySelectorAll('.js-art-mood-chip').forEach((chip) => {
       const isMatch = chip.getAttribute('data-mood-chip') === targetLower;
-      chip.className = `js-art-mood-chip px-2 py-0.5 rounded-full border font-mono-code text-[10px] transition cursor-pointer ${
+      chip.className = `js-art-mood-chip px-2.5 py-0.5 rounded-full border text-[11px] transition cursor-pointer ${
         isMatch
-          ? 'border-[#f0a8c3]/70 bg-[#d47a9c]/25 text-[#f0a8c3]'
-          : 'border-white/12 bg-white/[0.03] text-white/60 hover:text-[#e4d4a7] hover:border-[#e4d4a7]/45'
+          ? 'border-[#0a84ff]/70 bg-[#0a84ff]/20 text-[#0a84ff]'
+          : 'border-white/15 bg-white/[0.04] text-white/65 hover:text-[#0a84ff] hover:border-[#0a84ff]/45'
       }`;
     });
   }
@@ -441,501 +627,975 @@ function buildTrackButterflySealSvg(track, sizePx = 22) {
   return { svg, code };
 }
 
+function buildArtTrackSleeveMarkup(track, numStr, isInPlayer) {
+  const safeTitle = escapeHtmlSafely(track.title || 'Untitled');
+  const sleeveAccent = sanitizeHexColor(track.accent, '#304966');
+  const safeCoverUrl = sanitizeSafeMediaUrl(track.coverUrl);
+  const fallbackMarkup = `<div class="art-sleeve-fallback w-full h-full p-3 flex flex-col justify-between text-left" style="background: linear-gradient(145deg, ${sleeveAccent}, #141922);">
+    <span data-sleeve-tag="${track.id}" class="font-mono-code text-[9px] tracking-[0.14em] text-white/75 uppercase">${isInPlayer ? 'ON DECK' : `SIDE A · ${numStr}`}</span>
+    <span class="font-serif-editorial italic text-sm text-white/95 leading-snug line-clamp-2">${safeTitle}</span>
+  </div>`;
+  if (safeCoverUrl) {
+    return `${fallbackMarkup}<img src="${escapeHtmlSafely(safeCoverUrl)}" alt="${safeTitle}" loading="lazy" decoding="async" onload="this.classList.add('is-img-loaded')" onerror="this.remove();" class="fade-media-img absolute inset-0 w-full h-full object-cover" />`;
+  }
+  return fallbackMarkup;
+}
+
+function buildArtDiscLabelMarkup(track) {
+  const sleeveAccent = sanitizeHexColor(track.accent, '#304966');
+  const safeCoverUrl = sanitizeSafeMediaUrl(track.coverUrl);
+  if (safeCoverUrl) {
+    return `<img src="${escapeHtmlSafely(safeCoverUrl)}" alt="" loading="lazy" decoding="async" onload="this.classList.add('is-img-loaded')" onerror="this.style.display='none'; this.classList.add('is-img-loaded');" class="fade-media-img w-full h-full object-cover rounded-full" />`;
+  }
+  return `<span class="w-full h-full rounded-full block" style="background-color: ${sleeveAccent};"></span>`;
+}
+
+function buildArtAdminMenuHtml(trackId, alignUp = false) {
+  if (!isAuthorAuthenticated) return '';
+  const isOpen = artOpenMenuTrackId === trackId;
+  return `
+    <div class="art-more-wrap">
+      <button
+        type="button"
+        class="art-more-btn"
+        aria-label="Track options"
+        aria-expanded="${isOpen ? 'true' : 'false'}"
+        onclick="toggleArtTrackMenu('${trackId}', event)"
+      >
+        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+          <circle cx="5" cy="12" r="1.8"></circle>
+          <circle cx="12" cy="12" r="1.8"></circle>
+          <circle cx="19" cy="12" r="1.8"></circle>
+        </svg>
+      </button>
+      <div class="art-more-popover ${isOpen ? 'is-open' : ''} ${alignUp ? 'is-up' : ''}" data-menu-track-id="${trackId}">
+        <button type="button" class="art-more-item" onclick="closeArtTrackMenus(); toggleEditVinylReview('${trackId}')">
+          Edit Track
+        </button>
+        <button type="button" class="art-more-item is-danger" data-confirm="false" onclick="deleteVinylTrack('${trackId}', this)">
+          Delete
+        </button>
+      </div>
+    </div>
+  `;
+}
+
+function buildArtInlineEditorHtml(track) {
+  const safeTitle = escapeHtmlSafely(track.title || 'Untitled');
+  const safeArtist = escapeHtmlSafely(track.artist || 'Curated by Rudy');
+  const safeMood = escapeHtmlSafely(track.mood || '');
+  const safeReview = escapeHtmlSafely(track.review || '');
+  return `
+    <div class="art-inline-editor">
+      <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+        <input
+          id="vinyl-inline-title-editor-${track.id}"
+          type="text"
+          maxlength="100"
+          value="${safeTitle}"
+          placeholder="Track Title"
+          class="art-glass-input"
+        />
+        <input
+          id="vinyl-inline-artist-editor-${track.id}"
+          type="text"
+          maxlength="80"
+          value="${safeArtist}"
+          placeholder="Artist"
+          class="art-glass-input"
+        />
+        <input
+          id="vinyl-inline-mood-editor-${track.id}"
+          type="text"
+          maxlength="48"
+          list="vinyl-mood-suggestions"
+          value="${safeMood}"
+          placeholder="Genre"
+          class="art-glass-input"
+        />
+      </div>
+      ${buildArtMoodQuickPickHtml(`vinyl-inline-mood-editor-${track.id}`, track.mood || '')}
+      <div class="flex flex-wrap items-center gap-2">
+        <label class="art-toolbar-pill cursor-pointer">
+          <span>Replace Cover</span>
+          <input type="file" accept="image/*" onchange="handleEditVinylCoverPick(event, '${track.id}')" class="hidden" />
+        </label>
+        <span id="vinyl-edit-cover-name-${track.id}" class="art-muted-meta truncate"></span>
+      </div>
+      <textarea
+        id="vinyl-inline-review-editor-${track.id}"
+        rows="3"
+        placeholder="Write your liner notes or listening impression..."
+        class="art-glass-input art-glass-textarea"
+      >${safeReview}</textarea>
+      <div class="flex items-center justify-end gap-2">
+        <button type="button" onclick="toggleEditVinylReview(null)" class="art-toolbar-pill cursor-pointer">Cancel</button>
+        <button
+          id="btn-save-vinyl-review-${track.id}"
+          type="button"
+          onclick="saveEditedVinylReview('${track.id}')"
+          class="art-play-pill cursor-pointer"
+        >Save Changes</button>
+      </div>
+    </div>
+  `;
+}
+
+function buildArtCoverFlowMetaHtml(track, idx, total) {
+  if (!track) return '';
+  const isInPlayer = extractedVinylId === track.id;
+  const isThisSpinning = isInPlayer && isVinylPlaying;
+  const isEditingThis = isAuthorAuthenticated && editingVinylReviewId === track.id;
+  const safeTitle = escapeHtmlSafely(track.title || 'Untitled');
+  const safeArtist = escapeHtmlSafely(track.artist || 'Curated by Rudy');
+  const safeMood = escapeHtmlSafely(String(track.mood || '').trim());
+  const rawReview = String(track.review || '').trim();
+  const safeReview = escapeHtmlSafely(rawReview);
+
+  const dotsHtml = total > 1 && total <= 14
+    ? `<div class="art-cf-dots">${Array.from({ length: total }).map((_, i) => `<button type="button" aria-label="Go to track ${i + 1}" onclick="artRollCoverFlowTo(${i})" class="art-cf-dot ${i === idx ? 'is-active' : ''}"></button>`).join('')}</div>`
+    : '';
+
+  return `
+    <div class="art-cf-head">
+      <div class="min-w-0">
+        <h3 class="art-cf-title">${safeTitle}</h3>
+        <div class="art-cf-subline">
+          <span class="art-cf-artist">${safeArtist}</span>
+          ${safeMood ? `<span class="art-genre-badge">${safeMood}</span>` : ''}
+        </div>
+      </div>
+      <div class="art-cf-actions">
+        <button
+          type="button"
+          data-shelf-playbtn="${track.id}"
+          onclick="selectVinylTrack('${track.id}', true)"
+          class="art-play-pill ${isThisSpinning ? 'is-playing' : ''}"
+        >
+          ${getVinylPlaySvg(isThisSpinning)}
+          <span>${isThisSpinning ? 'Pause' : 'Play'}</span>
+        </button>
+        <span class="art-cf-eq-bars ${isThisSpinning ? 'is-active' : ''}" aria-hidden="true">
+          <span></span><span></span><span></span><span></span><span></span>
+        </span>
+        ${buildArtAdminMenuHtml(track.id, true)}
+      </div>
+    </div>
+    ${isEditingThis
+      ? buildArtInlineEditorHtml(track)
+      : (rawReview ? `<div class="art-cf-notes-card"><p class="art-cf-review">${safeReview}</p></div>` : '')}
+    <div class="art-cf-foot">
+      ${dotsHtml}
+      <span id="art-cf-counter" class="art-wheel-counter">${String(idx + 1).padStart(2, '0')} / ${String(total).padStart(2, '0')}</span>
+    </div>
+  `;
+}
+
 function buildArtHtml() {
+  const layoutMode = getEffectiveArtLayoutMode();
   const artMoodStats = getArtMoodStats();
   const moodDatalistHtml = artMoodStats.length > 0
     ? `<datalist id="vinyl-mood-suggestions">${artMoodStats.map(item => `<option value="${escapeHtmlSafely(item.label)}"></option>`).join('')}</datalist>`
     : '';
-  const composerMoodQuickPickHtml = isAuthorAuthenticated
-    ? buildArtMoodQuickPickHtml('vinyl-mood-input', '')
-    : '';
 
-  const authorVinylComposerHtml = isAuthorAuthenticated
+  const selectedMoodLower = selectedArtMood === 'ALL' ? 'ALL' : String(selectedArtMood).trim().toLowerCase();
+  const matchedMoodItem = selectedMoodLower === 'ALL'
+    ? null
+    : artMoodStats.find(item => item.key === selectedMoodLower);
+  if (selectedMoodLower !== 'ALL' && !matchedMoodItem) {
+    selectedArtMood = 'ALL';
+  }
+  const activeMoodKey = matchedMoodItem ? matchedMoodItem.key : 'ALL';
+  const visibleTracks = getVisibleArtTracks();
+
+  const adminToolbarControlsHtml = isAuthorAuthenticated
     ? `
-      <div class="ios-glass-card rounded-2xl border border-[#d47a9c]/35 p-4 sm:p-5 space-y-3.5 shadow-xl">
-        <div class="flex flex-wrap items-center justify-between gap-2 pr-20">
-          <div class="flex items-center gap-2">
-            <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
-            <span class="font-mono-code text-[11px] tracking-widest uppercase text-[#f0a8c3]">
-              AUTHOR MODE · UPLOAD VINYL TO CLOUDFLARE R2
-            </span>
-          </div>
-          <button
-            type="button"
-            onclick="handleAuthorLogout()"
-            class="font-mono-code text-[11px] text-white/45 hover:text-rose-300 transition cursor-pointer"
-          >
-            [ SIGN OUT ]
-          </button>
-        </div>
-
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-          <input
-            id="vinyl-title-input"
-            type="text"
-            maxlength="80"
-            placeholder="Track Title (e.g. Clair de Lune)"
-            class="rounded-lg bg-black/45 border border-white/15 px-3 py-2 text-xs text-[#f3f1ec] placeholder-white/35 focus:outline-none focus:border-[#e4d4a7]"
-          />
-          <input
-            id="vinyl-artist-input"
-            type="text"
-            maxlength="60"
-            placeholder="Artist / Composer"
-            class="rounded-lg bg-black/45 border border-white/15 px-3 py-2 text-xs text-[#f3f1ec] placeholder-white/35 focus:outline-none focus:border-[#0a84ff]"
-          />
-          <input
-            id="vinyl-mood-input"
-            type="text"
-            maxlength="32"
-            list="vinyl-mood-suggestions"
-            placeholder="Mood / Genre (e.g. Late Night Piano)"
-            class="rounded-lg bg-black/45 border border-white/15 px-3 py-2 text-xs text-[#0a84ff] placeholder-white/35 focus:outline-none focus:border-[#0a84ff]"
-          />
-        </div>
-        ${composerMoodQuickPickHtml}
-
-        <textarea
-          id="vinyl-review-input"
-          rows="3"
-          placeholder="Write your custom music review, listening impression, or favorite lyric..."
-          class="w-full rounded-xl bg-black/45 border border-white/15 p-3 text-xs sm:text-sm text-[#f3f1ec] placeholder-white/35 focus:outline-none focus:border-[#0a84ff]"
-        ></textarea>
-
-        <div class="flex flex-wrap items-center justify-between gap-2.5 pt-0.5">
-          <div class="flex flex-wrap items-center gap-2">
-            <label class="ios-accent-pill-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-mono-code cursor-pointer transition">
-              <span>♪ AUDIO FILE</span>
-              <input
-                id="vinyl-audio-file"
-                type="file"
-                accept="audio/*,.mp3,.m4a,.wav,.flac,.ogg,.aac"
-                onchange="handleVinylAudioPick(event)"
-                class="hidden"
-              />
-            </label>
-
-            <label class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-white/15 bg-white/[0.04] hover:bg-white/[0.08] text-xs font-mono-code text-white/75 cursor-pointer transition">
-              <span>+ COVER ART (OPTIONAL)</span>
-              <input
-                id="vinyl-cover-file"
-                type="file"
-                accept="image/*"
-                onchange="handleVinylCoverPick(event)"
-                class="hidden"
-              />
-            </label>
-          </div>
-
-          <button
-            id="btn-publish-vinyl"
-            type="button"
-            onclick="publishNewVinylTrack()"
-            class="ios-primary-btn px-4 py-2 rounded-xl font-mono-code text-xs font-medium tracking-wide transition cursor-pointer shadow"
-          >
-            PRESS VINYL ↵
-          </button>
-        </div>
-
-        <div id="vinyl-picked-summary" class="font-mono-code text-[11px] text-white/55 hidden"></div>
-        <p id="vinyl-composer-status" class="font-mono-code text-[11px] text-amber-300 hidden"></p>
+      <div class="art-layout-segmented" role="tablist" aria-label="Art view layout">
+        <button
+          type="button"
+          role="tab"
+          aria-selected="${layoutMode === 'wheel' ? 'true' : 'false'}"
+          onclick="setArtLayoutMode('wheel')"
+          class="art-layout-seg-btn ${layoutMode === 'wheel' ? 'is-active' : ''}"
+        >Wheel</button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected="${layoutMode === 'coverflow' ? 'true' : 'false'}"
+          onclick="setArtLayoutMode('coverflow')"
+          class="art-layout-seg-btn ${layoutMode === 'coverflow' ? 'is-active' : ''}"
+        >Stage</button>
       </div>
+      <button
+        type="button"
+        onclick="toggleArtUploadDrawer()"
+        class="art-toolbar-pill is-accent ${artUploadDrawerOpen ? 'is-active' : ''}"
+      >${artUploadDrawerOpen ? 'Close' : '+ Add Vinyl'}</button>
     `
     : '';
 
-  let vinylCollectionHtml = '';
-  if (artVinylTracks.length > 0) {
-    const selectedMoodLower = selectedArtMood === 'ALL' ? 'ALL' : String(selectedArtMood).trim().toLowerCase();
-    const matchedMoodItem = selectedMoodLower === 'ALL'
-      ? null
-      : artMoodStats.find(item => item.key === selectedMoodLower);
-    if (selectedMoodLower !== 'ALL' && !matchedMoodItem) {
-      selectedArtMood = 'ALL';
+  const toolbarHtml = `
+    <div class="art-toolbar">
+      <div class="art-toolbar-group">
+        <button
+          type="button"
+          onclick="setArtMoodFilter('ALL')"
+          class="art-toolbar-pill ${activeMoodKey === 'ALL' ? 'is-active' : ''}"
+        >All</button>
+        ${artMoodStats.length > 0 ? `
+          <button
+            type="button"
+            onclick="toggleArtGenreBarExpand()"
+            class="art-toolbar-pill ${artGenresExpanded || activeMoodKey !== 'ALL' ? 'is-active' : ''}"
+          >${activeMoodKey !== 'ALL' && matchedMoodItem ? escapeHtmlSafely(matchedMoodItem.label) : 'Genres'} ${artGenresExpanded ? '▴' : '▾'}</button>
+        ` : ''}
+        ${adminToolbarControlsHtml}
+      </div>
+    </div>
+  `;
+
+  let genreDrawerHtml = '';
+  if (artGenresExpanded && artMoodStats.length > 0) {
+    const selectedMoodStat = artMoodStats.find(item => item.key === String(artEditingMoodTarget || '').toLowerCase()) || artMoodStats[0];
+    if (artGenreManagerOpen && !artEditingMoodTarget && selectedMoodStat) {
+      artEditingMoodTarget = selectedMoodStat.label;
     }
-    const activeMoodKey = matchedMoodItem ? matchedMoodItem.key : 'ALL';
-    const visibleTracks = activeMoodKey === 'ALL'
-      ? artVinylTracks
-      : artVinylTracks.filter(t => String((t && t.mood) || '').trim().replace(/\s+/g, ' ').toLowerCase() === activeMoodKey);
+    const artStatusTone = artMoodManagerTone === 'ok'
+      ? 'text-emerald-400'
+      : (artMoodManagerTone === 'err' ? 'text-rose-400' : 'text-white/60');
 
-    let moodFilterBarHtml = '';
-    if (artMoodStats.length >= 1) {
-      if (!artGenresExpanded) {
-        moodFilterBarHtml = `
-          <div class="flex flex-wrap items-center gap-1.5" style="padding-right: 46px;">
-            ${activeMoodKey !== 'ALL' && matchedMoodItem ? `
-              <button
-                type="button"
-                onclick="setArtMoodFilter('ALL')"
-                class="ios-glass-pill px-3 py-1 rounded-full border border-[#0a84ff]/65 bg-[#0a84ff]/18 font-mono-code text-[10px] text-[#0a84ff] transition cursor-pointer"
-                title="Clear genre filter"
-              >♪ ${escapeHtmlSafely(matchedMoodItem.label)} ✕</button>
-            ` : ''}
-            <button
-              type="button"
-              onclick="toggleArtGenreBarExpand()"
-              class="ios-glass-pill px-3 py-1 rounded-full border border-white/15 font-mono-code text-[10px] text-white/70 hover:text-[#0a84ff] transition cursor-pointer"
-            >${activeMoodKey !== 'ALL' ? `All Genres (${artMoodStats.length}) ▾` : `♪ Filter Genre (${artMoodStats.length}) ▾`}</button>
-          </div>
-        `;
-      } else {
-        const selectedMoodStat = artMoodStats.find(item => item.key === String(artEditingMoodTarget || '').toLowerCase()) || artMoodStats[0];
-        if (artGenreManagerOpen && !artEditingMoodTarget && selectedMoodStat) {
-          artEditingMoodTarget = selectedMoodStat.label;
-        }
-        const artStatusTone = artMoodManagerTone === 'ok'
-          ? 'text-emerald-400'
-          : (artMoodManagerTone === 'err' ? 'text-rose-400' : 'text-white/55');
-
-        const artManagerPanelHtml = (isAuthorAuthenticated && artGenreManagerOpen && selectedMoodStat)
-          ? `
-            <div class="w-full mt-2 rounded-xl border border-white/12 bg-black/30 p-3 space-y-2.5">
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <span class="font-mono-code text-[10px] uppercase tracking-wider text-white/55">
-                  Genre Cleanup &amp; Merge · Selected: <strong class="text-[#e4d4a7]">${escapeHtmlSafely(selectedMoodStat.label)}</strong> (${selectedMoodStat.count})
-                </span>
-                <span class="font-mono-code text-[10px] text-white/35">Click any genre pill above to select</span>
-              </div>
-              <form onsubmit="renameOrMergeArtMood(event)" class="flex flex-wrap items-center gap-2">
-                <input
-                  id="art-mood-merge-input"
-                  type="text"
-                  maxlength="40"
-                  value="${escapeHtmlSafely(selectedMoodStat.label)}"
-                  placeholder="Rename or merge into e.g. INDIE POP"
-                  class="flex-1 min-w-[170px] rounded-lg bg-black/45 border border-white/15 px-3 py-1.5 text-xs font-mono-code text-[#f3f1ec] placeholder-white/35 focus:outline-none focus:border-[#0a84ff]"
-                />
-                <button
-                  type="submit"
-                  class="ios-primary-btn px-3 py-1.5 rounded-lg font-mono-code text-[10px] font-medium transition cursor-pointer shrink-0"
-                >MERGE / RENAME ↵</button>
-                <button
-                  type="button"
-                  onclick="deleteArtMoodAcrossTracks('${escapeHtmlSafely(selectedMoodStat.label)}')"
-                  class="px-3 py-1.5 rounded-lg border font-mono-code text-[10px] transition cursor-pointer shrink-0 ${
-                    artPendingDeleteMood === selectedMoodStat.label
-                      ? 'border-rose-400 bg-rose-500/25 text-rose-200'
-                      : 'border-white/15 hover:border-rose-400/55 text-rose-300'
-                  }"
-                >${artPendingDeleteMood === selectedMoodStat.label ? 'CONFIRM DELETE?' : 'DELETE GENRE'}</button>
-              </form>
-              ${artMoodManagerMsg ? `<p class="font-mono-code text-[10px] ${artStatusTone}">${escapeHtmlSafely(artMoodManagerMsg)}</p>` : ''}
-            </div>
-          `
-          : '';
-
-        moodFilterBarHtml = `
-          <div class="flex flex-wrap items-center gap-1.5" style="padding-right: 46px;">
-            <button
-              type="button"
-              onclick="toggleArtGenreBarExpand()"
-              class="ios-glass-pill px-3 py-1 rounded-full border border-[#0a84ff]/45 font-mono-code text-[10px] text-[#0a84ff] transition cursor-pointer"
-            >♪ Hide Genres ▲</button>
-            <button
-              type="button"
-              onclick="setArtMoodFilter('ALL')"
-              class="px-2.5 py-1 rounded-full border font-mono-code text-[10px] transition cursor-pointer ${activeMoodKey === 'ALL' ? 'border-[#0a84ff]/65 bg-[#0a84ff]/18 text-[#0a84ff]' : 'border-white/10 bg-white/[0.03] text-white/55 hover:text-white'}"
-            >ALL (${artVinylTracks.length})</button>
-            ${artMoodStats.map((item) => {
-              const isSelectedManage = artGenreManagerOpen && selectedMoodStat && selectedMoodStat.key === item.key;
-              const isActiveFilter = !artGenreManagerOpen && activeMoodKey === item.key;
-              return `
-                <button
-                  type="button"
-                  onclick="${artGenreManagerOpen ? `selectArtMoodToManage('${escapeHtmlSafely(item.label)}')` : `setArtMoodFilter('${escapeHtmlSafely(item.label)}')`}"
-                  class="px-2.5 py-1 rounded-full border font-mono-code text-[10px] transition cursor-pointer ${
-                    isSelectedManage
-                      ? 'border-[#0a84ff]/80 bg-[#0a84ff]/20 text-[#0a84ff]'
-                      : (isActiveFilter
-                        ? 'border-[#0a84ff]/65 bg-[#0a84ff]/18 text-[#0a84ff]'
-                        : 'border-white/10 bg-white/[0.03] text-white/55 hover:text-white')
-                  }"
-                >${escapeHtmlSafely(item.label)} (${item.count})</button>
-              `;
-            }).join('')}
-            ${isAuthorAuthenticated ? `
-              <button
-                type="button"
-                onclick="toggleArtGenreManager()"
-                class="px-2.5 py-1 rounded-full border font-mono-code text-[10px] transition cursor-pointer ${
-                  artGenreManagerOpen
-                    ? 'border-[#0a84ff]/65 bg-[#0a84ff]/20 text-[#0a84ff]'
-                    : 'border-white/15 bg-white/[0.04] text-white/70 hover:text-[#0a84ff]'
-                }"
-              >${artGenreManagerOpen ? 'Done Managing' : '⚙ Manage'}</button>
-            ` : ''}
-            ${artManagerPanelHtml}
-          </div>
-        `;
-      }
-    }
-
-    const cardsHtml = visibleTracks.map((track, idx) => {
-      const isInPlayer = extractedVinylId === track.id;
-      const isThisSpinning = isInPlayer && isVinylPlaying;
-      const isEditingThis = isAuthorAuthenticated && editingVinylReviewId === track.id;
-      const safeTitle = escapeHtmlSafely(track.title || 'Untitled');
-      const safeArtist = escapeHtmlSafely(track.artist || 'Curated by Rudy');
-      const safeMood = escapeHtmlSafely(track.mood || 'VINYL ARCHIVE');
-      const safeReview = escapeHtmlSafely(track.review || '');
-      const numStr = String(idx + 1).padStart(2, '0');
-      const sleeveAccent = sanitizeHexColor(track.accent, '#522437');
-      const safeCoverUrl = sanitizeSafeMediaUrl(track.coverUrl);
-
-      const sleeveArt = safeCoverUrl
-        ? `<img src="${escapeHtmlSafely(safeCoverUrl)}" alt="${safeTitle}" loading="lazy" decoding="async" onload="this.classList.add('is-img-loaded')" onerror="this.style.display='none'; this.classList.add('is-img-loaded');" class="fade-media-img w-full h-full object-cover" />`
-        : `<div class="w-full h-full p-2.5 flex flex-col justify-between text-left" style="background: linear-gradient(145deg, ${sleeveAccent}, #161216);">
-             <span data-sleeve-tag="${track.id}" class="font-mono-code text-[8px] tracking-[0.16em] text-[#e4d4a7]/80">
-               ${isInPlayer ? 'EMPTY · ON DECK' : `SIDE A · ${numStr}`}
-             </span>
-             <span class="font-serif-editorial italic text-xs text-[#f6e7d8] leading-snug line-clamp-2">${safeTitle}</span>
-           </div>`;
-
-      const discCenterLabel = safeCoverUrl
-        ? `<img src="${escapeHtmlSafely(safeCoverUrl)}" alt="" loading="lazy" decoding="async" onload="this.classList.add('is-img-loaded')" onerror="this.style.display='none'; this.classList.add('is-img-loaded');" class="fade-media-img w-full h-full object-cover rounded-full" />`
-        : `<span class="w-full h-full rounded-full block" style="background-color: ${sleeveAccent};"></span>`;
-
-      const reviewSectionHtml = isEditingThis
-        ? `
-          <div class="space-y-2.5 pt-1">
-            <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              <input
-                id="vinyl-inline-title-editor-${track.id}"
-                type="text"
-                maxlength="100"
-                value="${safeTitle}"
-                placeholder="Track Title"
-                class="rounded-lg bg-black/45 border border-white/15 px-3 py-1.5 text-xs text-[#f3f1ec] focus:outline-none focus:border-[#e4d4a7]"
-              />
-              <input
-                id="vinyl-inline-artist-editor-${track.id}"
-                type="text"
-                maxlength="80"
-                value="${safeArtist}"
-                placeholder="Artist / Composer"
-                class="rounded-lg bg-black/45 border border-white/15 px-3 py-1.5 text-xs text-[#f3f1ec] focus:outline-none focus:border-[#e4d4a7]"
-              />
-              <input
-                id="vinyl-inline-mood-editor-${track.id}"
-                type="text"
-                maxlength="48"
-                list="vinyl-mood-suggestions"
-                value="${safeMood}"
-                placeholder="Mood / Genre"
-                class="rounded-lg bg-black/45 border border-white/15 px-3 py-1.5 text-xs text-[#e4d4a7] focus:outline-none focus:border-[#e4d4a7]"
-              />
-            </div>
-            ${buildArtMoodQuickPickHtml(`vinyl-inline-mood-editor-${track.id}`, track.mood || 'VINYL ARCHIVE')}
-            <div class="flex flex-wrap items-center gap-2">
-              <label class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-white/15 bg-white/[0.04] hover:bg-white/[0.08] font-mono-code text-[10px] text-white/75 cursor-pointer transition">
-                <span>+ REPLACE COVER</span>
-                <input
-                  type="file"
-                  accept="image/*"
-                  onchange="handleEditVinylCoverPick(event, '${track.id}')"
-                  class="hidden"
-                />
-              </label>
-              <span id="vinyl-edit-cover-name-${track.id}" class="font-mono-code text-[10px] text-white/45 truncate"></span>
-            </div>
-            <textarea
-              id="vinyl-inline-review-editor-${track.id}"
-              rows="3"
-              placeholder="Write your custom music review..."
-              class="w-full rounded-lg bg-black/45 border border-[#e4d4a7]/45 p-3 text-sm text-[#f3f1ec] leading-relaxed focus:outline-none focus:border-[#e4d4a7]"
-            >${safeReview}</textarea>
-            <div class="flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onclick="toggleEditVinylReview(null)"
-                class="px-3 py-1 rounded-lg border border-white/15 font-mono-code text-[10px] text-white/60 hover:text-white transition cursor-pointer"
-              >
-                CANCEL
-              </button>
-              <button
-                id="btn-save-vinyl-review-${track.id}"
-                type="button"
-                onclick="saveEditedVinylReview('${track.id}')"
-                class="px-3.5 py-1 rounded-lg bg-[#e4d4a7] hover:bg-[#efe2be] text-[#0c0d0f] font-mono-code text-[10px] font-medium transition cursor-pointer"
-              >
-                SAVE TRACK TO R2 ↵
-              </button>
-            </div>
-          </div>
-        `
-        : `
-          <p class="font-serif-editorial text-[15px] sm:text-base leading-relaxed text-white/85 whitespace-pre-line break-words">
-            ${safeReview || '<span class="italic text-white/35">No music review written yet.</span>'}
-          </p>
-        `;
-
-      const authorActionsHtml = isAuthorAuthenticated
-        ? `
-          <div class="flex items-center gap-3">
-            <button
-              type="button"
-              onclick="toggleEditVinylReview('${track.id}')"
-              class="font-mono-code text-[10px] tracking-wider uppercase text-[#0a84ff]/85 hover:text-[#0a84ff] transition cursor-pointer"
-            >
-              [ EDIT TRACK ]
-            </button>
-            <button
-              type="button"
-              data-confirm="false"
-              onclick="deleteVinylTrack('${track.id}', this)"
-              class="font-mono-code text-[10px] tracking-wider uppercase text-white/40 hover:text-rose-400 transition cursor-pointer"
-            >
-              [ REMOVE ]
-            </button>
-          </div>
-        `
-        : '';
-
-      return `
-        <article
-          data-vinyl-card="${track.id}"
-          class="vinyl-card ios-glass-card ${isInPlayer ? 'is-in-player border-[#0a84ff]/45' : 'border-white/10 hover:border-white/20'} ${isThisSpinning ? 'is-playing' : ''} rounded-2xl border p-4 sm:p-5 space-y-4 transition"
-        >
-          <div class="vinyl-card-row">
-            <!-- Scheme B: 1:1 Square Sleeve + Right Extractable Disc (Flies to Player) + Orbiting Butterflies -->
-            <button
-              type="button"
-              onclick="selectVinylTrack('${track.id}', true)"
-              aria-label="Play ${safeTitle}"
-              class="vinyl-stage cursor-pointer focus:outline-none"
-            >
-              <!-- 3 Tiny Champagne-Gold Butterflies Orbiting While This Record Plays -->
-              <div class="vinyl-orbit-swarm" aria-hidden="true">
-                <span class="vinyl-mini-bfly bfly-1">${buildArtOrbitButterflySvg(`v1_${idx}`)}</span>
-                <span class="vinyl-mini-bfly bfly-2">${buildArtOrbitButterflySvg(`v2_${idx}`)}</span>
-                <span class="vinyl-mini-bfly bfly-3">${buildArtOrbitButterflySvg(`v3_${idx}`)}</span>
-              </div>
-
-              <!-- Right-Peeking Vinyl Disc -->
-              <div class="vinyl-disc-wrap peek-disc">
-                <div class="vinyl-disc flex items-center justify-center">
-                  <span class="vinyl-disc-label">
-                    ${discCenterLabel}
-                    <span class="absolute w-2 h-2 rounded-full bg-[#0c0d0f] border border-white/30"></span>
-                  </span>
-                </div>
-              </div>
-
-              <!-- 1:1 Square Record Sleeve + Crisp ON DECK Badge -->
-              <div class="vinyl-sleeve">
-                ${sleeveArt}
-                <span data-sleeve-deck-pill="${track.id}" class="vinyl-ondeck-pill">ON DECK</span>
-              </div>
-            </button>
-
-            <div class="flex-1 min-w-0 space-y-1.5">
-              <div class="flex flex-wrap items-center gap-2 font-mono-code text-[10px] tracking-[0.16em] uppercase">
-                <span data-shelf-badge="${track.id}" class="inline-flex items-center gap-1.5 shrink-0 ${isInPlayer ? 'text-[#0a84ff]' : 'text-[#ff375f]/85'}">
-                  ${isThisSpinning
-                    ? `<span class="inline-flex items-end gap-[2px] h-2.5"><span class="eq-bar"></span><span class="eq-bar"></span><span class="eq-bar"></span></span><span>IN PLAYER · SPINNING</span>`
-                    : (isInPlayer ? '● ON DECK' : `VINYL · ${numStr}`)}
-                </span>
-                <span class="text-white/25">·</span>
-                <span class="vinyl-genre-tag text-white/50">${safeMood}</span>
-              </div>
-
-              <h3 class="font-serif-editorial text-xl sm:text-2xl text-[#f3f1ec] leading-snug break-words">
-                ${safeTitle}
-              </h3>
-              <p class="font-serif-editorial italic text-xs sm:text-sm text-white/60">
-                ${safeArtist}
-              </p>
-
-              <div class="pt-1">
-                <button
-                  type="button"
-                  data-shelf-playbtn="${track.id}"
-                  onclick="selectVinylTrack('${track.id}', true)"
-                  class="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full border ${isThisSpinning ? 'border-[#0a84ff]/60 bg-[#0a84ff]/20 text-[#0a84ff]' : 'border-white/15 bg-white/[0.04] hover:border-[#0a84ff]/45 hover:text-[#0a84ff] text-white/80'} font-mono-code text-[10px] transition cursor-pointer"
-                >
-                  ${isThisSpinning ? '❚❚ PAUSE' : (isInPlayer ? '▶ RESUME ON DECK' : '▶ PULL & PLAY')}
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <!-- Rudy's Custom Music Review / Editorial Liner Notes -->
-          <div class="vinyl-liner-notes space-y-2">
-            <div class="flex flex-wrap items-center justify-between gap-2 pb-1">
-              <div class="flex items-center gap-2.5">
-                <span class="font-mono-code text-[10px] tracking-[0.18em] uppercase text-[#0a84ff]/85">
-                  ✦ LINER NOTES · NO.${numStr}
-                </span>
-                ${(() => { const seal = buildTrackButterflySealSvg(track, 20); return `<span class="vinyl-seal-badge" title="Unique generative butterfly seal ${seal.code}">${seal.svg}<span>${seal.code}</span></span>`; })()}
-              </div>
-              ${authorActionsHtml}
-            </div>
-            ${reviewSectionHtml}
-          </div>
-        </article>
-      `;
-    }).join('');
-
-    const emptyGenreCardHtml = visibleTracks.length === 0
+    const artManagerPanelHtml = (isAuthorAuthenticated && artGenreManagerOpen && selectedMoodStat)
       ? `
-        <div class="ios-glass-card rounded-2xl border border-dashed border-white/15 p-8 text-center space-y-3">
-          <p class="font-serif-editorial italic text-lg text-white/80">
-            No vinyl records match this genre yet.
-          </p>
+        <div class="art-genre-manager">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <span class="text-[11px] text-white/65">
+              Selected: <strong>${escapeHtmlSafely(selectedMoodStat.label)}</strong> (${selectedMoodStat.count})
+            </span>
+            <span class="text-[11px] text-white/40">Click a genre pill above to select</span>
+          </div>
+          <form onsubmit="renameOrMergeArtMood(event)" class="flex flex-wrap items-center gap-2">
+            <input
+              id="art-mood-merge-input"
+              type="text"
+              maxlength="40"
+              value="${escapeHtmlSafely(selectedMoodStat.label)}"
+              placeholder="Rename or merge genre"
+              class="art-glass-input flex-1 min-w-[170px]"
+            />
+            <button type="submit" class="art-play-pill cursor-pointer shrink-0">Save / Merge</button>
+            <button
+              type="button"
+              onclick="deleteArtMoodAcrossTracks('${escapeHtmlSafely(selectedMoodStat.label)}')"
+              class="art-toolbar-pill is-danger cursor-pointer shrink-0"
+            >${artPendingDeleteMood === selectedMoodStat.label ? 'Confirm Delete?' : 'Delete Genre'}</button>
+          </form>
+          ${artMoodManagerMsg ? `<p class="text-[11px] ${artStatusTone}">${escapeHtmlSafely(artMoodManagerMsg)}</p>` : ''}
+        </div>
+      `
+      : '';
+
+    genreDrawerHtml = `
+      <div class="art-genre-tray">
+        <div class="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             onclick="setArtMoodFilter('ALL')"
-            class="ios-glass-pill px-4 py-1.5 rounded-full border border-[#0a84ff]/50 bg-[#0a84ff]/15 font-mono-code text-[11px] text-[#0a84ff] hover:bg-[#0a84ff]/25 transition cursor-pointer"
-          >Show All Genres</button>
+            class="art-genre-chip ${activeMoodKey === 'ALL' ? 'is-active' : ''}"
+          >All (${artVinylTracks.length})</button>
+          ${artMoodStats.map((item) => {
+            const isSelectedManage = artGenreManagerOpen && selectedMoodStat && selectedMoodStat.key === item.key;
+            const isActiveFilter = !artGenreManagerOpen && activeMoodKey === item.key;
+            return `
+              <button
+                type="button"
+                onclick="${artGenreManagerOpen ? `selectArtMoodToManage('${escapeHtmlSafely(item.label)}')` : `setArtMoodFilter('${escapeHtmlSafely(item.label)}')`}"
+                class="art-genre-chip ${(isSelectedManage || isActiveFilter) ? 'is-active' : ''}"
+              >${escapeHtmlSafely(item.label)} <span class="opacity-60">${item.count}</span></button>
+            `;
+          }).join('')}
+          ${isAuthorAuthenticated ? `
+            <button
+              type="button"
+              onclick="toggleArtGenreManager()"
+              class="art-genre-chip is-manage ${artGenreManagerOpen ? 'is-active' : ''}"
+            >${artGenreManagerOpen ? 'Done' : 'Manage'}</button>
+          ` : ''}
         </div>
-      `
-      : cardsHtml;
-
-    vinylCollectionHtml = `
-      <div class="space-y-4">
-        ${moodFilterBarHtml}
-        <div class="space-y-4">
-          ${emptyGenreCardHtml}
-        </div>
-      </div>
-    `;
-  } else if (!hasFetchedArtCatalog) {
-    vinylCollectionHtml = `
-      <div class="space-y-4">
-        ${[1, 2, 3].map(() => `
-          <div class="ios-glass-card rounded-2xl border border-white/10 p-5 flex items-center gap-4">
-            <div class="rudy-skeleton-box w-24 h-24 rounded-xl shrink-0"></div>
-            <div class="flex-1 space-y-2.5">
-              <span class="rudy-skeleton-line w-24 h-2.5 block"></span>
-              <span class="rudy-skeleton-line w-3/5 h-4 block"></span>
-              <span class="rudy-skeleton-line w-2/5 h-3 block"></span>
-            </div>
-          </div>
-        `).join('')}
-      </div>
-    `;
-  } else {
-    vinylCollectionHtml = `
-      <div class="rounded-2xl border border-dashed border-white/15 bg-white/[0.02] p-8 text-center space-y-3">
-        <div class="w-20 h-20 mx-auto rounded-full vinyl-disc flex items-center justify-center opacity-85">
-          <span class="w-6 h-6 rounded-full bg-[#2c2c30] border border-white/25"></span>
-        </div>
-        <p class="font-serif-editorial italic text-xl text-white/85 pt-1">
-          The Vinyl Archive awaits its first record.
-        </p>
-        <p class="font-mono-code text-[11px] text-white/45">
-          ${isAuthorAuthenticated ? 'Upload your first music file and write your review above — saved directly in Cloudflare R2.' : 'Curated vinyl records and music reviews by Rudy will appear here soon.'}
-        </p>
+        ${artManagerPanelHtml}
       </div>
     `;
   }
 
+  const authorUploadSheetHtml = (isAuthorAuthenticated && artUploadDrawerOpen)
+    ? `
+      <div class="art-upload-sheet">
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+            <h3 class="art-upload-title">Add Vinyl Record</h3>
+          </div>
+          <div class="flex items-center gap-2">
+            <button type="button" onclick="handleAuthorLogout()" class="art-toolbar-pill cursor-pointer">Sign Out</button>
+            <button type="button" onclick="toggleArtUploadDrawer(false)" aria-label="Close upload panel" class="art-more-btn">✕</button>
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <input id="vinyl-title-input" type="text" maxlength="80" placeholder="Track Title (e.g. Clair de Lune)" class="art-glass-input" />
+          <input id="vinyl-artist-input" type="text" maxlength="60" placeholder="Artist / Composer" class="art-glass-input" />
+          <input id="vinyl-mood-input" type="text" maxlength="32" list="vinyl-mood-suggestions" placeholder="Genre / Mood" class="art-glass-input" />
+        </div>
+        ${buildArtMoodQuickPickHtml('vinyl-mood-input', '')}
+        <textarea id="vinyl-review-input" rows="3" placeholder="Optional liner notes, listening impression, or favorite lyric..." class="art-glass-input art-glass-textarea"></textarea>
+        <div class="flex flex-wrap items-center justify-between gap-2.5">
+          <div class="flex flex-wrap items-center gap-2">
+            <label class="art-toolbar-pill is-accent cursor-pointer">
+              <span>Audio File</span>
+              <input id="vinyl-audio-file" type="file" accept="audio/*,.mp3,.m4a,.wav,.flac,.ogg,.aac" onchange="handleVinylAudioPick(event)" class="hidden" />
+            </label>
+            <label class="art-toolbar-pill cursor-pointer">
+              <span>Cover Art</span>
+              <input id="vinyl-cover-file" type="file" accept="image/*" onchange="handleVinylCoverPick(event)" class="hidden" />
+            </label>
+          </div>
+          <button id="btn-publish-vinyl" type="button" onclick="publishNewVinylTrack()" class="art-play-pill cursor-pointer">
+            Publish Vinyl
+          </button>
+        </div>
+        <div id="vinyl-picked-summary" class="art-muted-meta hidden"></div>
+        <p id="vinyl-composer-status" class="text-xs text-amber-300 hidden"></p>
+      </div>
+    `
+    : '';
+
+  let mainStageHtml = '';
+  if (artVinylTracks.length === 0 && !hasFetchedArtCatalog) {
+    mainStageHtml = `
+      <div class="art-empty-stage">
+        <div class="rudy-skeleton-box w-36 h-36 rounded-2xl"></div>
+        <div class="space-y-2.5 w-60 max-w-full">
+          <span class="rudy-skeleton-line w-4/5 h-5 block mx-auto"></span>
+          <span class="rudy-skeleton-line w-1/2 h-3.5 block mx-auto"></span>
+        </div>
+      </div>
+    `;
+  } else if (artVinylTracks.length === 0) {
+    mainStageHtml = `
+      <div class="art-empty-stage">
+        <div class="w-20 h-20 rounded-full vinyl-disc flex items-center justify-center opacity-85">
+          <span class="w-6 h-6 rounded-full bg-[#2c2c30] border border-white/25"></span>
+        </div>
+        <p class="font-serif-editorial italic text-xl text-white/85">No vinyl records yet.</p>
+        ${isAuthorAuthenticated ? `<button type="button" onclick="toggleArtUploadDrawer(true)" class="art-play-pill cursor-pointer">+ Add First Vinyl</button>` : ''}
+      </div>
+    `;
+  } else if (visibleTracks.length === 0) {
+    mainStageHtml = `
+      <div class="art-empty-stage">
+        <p class="font-serif-editorial italic text-lg text-white/80">No records in this genre.</p>
+        <button type="button" onclick="setArtMoodFilter('ALL')" class="art-toolbar-pill is-active cursor-pointer">Show All Records</button>
+      </div>
+    `;
+  } else {
+    let focusIdx = 0;
+    const preferredId = artActiveFocusTrackId || activeVinylId;
+    if (preferredId) {
+      const found = visibleTracks.findIndex(t => t.id === preferredId);
+      if (found >= 0) focusIdx = found;
+    }
+    focusIdx = Math.max(0, Math.min(visibleTracks.length - 1, focusIdx));
+    artActiveFocusTrackId = visibleTracks[focusIdx].id;
+
+    if (layoutMode === 'coverflow') {
+      artStageIdx = focusIdx;
+      const cardsHtml = visibleTracks.map((track, idx) => {
+        const isInPlayer = extractedVinylId === track.id;
+        const isThisSpinning = isInPlayer && isVinylPlaying;
+        const numStr = String(idx + 1).padStart(2, '0');
+        const safeTitle = escapeHtmlSafely(track.title || 'Untitled');
+        return `
+          <div
+            data-cf-idx="${idx}"
+            data-vinyl-card="${track.id}"
+            onclick="artHandleCoverFlowCardClick(${idx}, '${track.id}')"
+            class="art-cf-card ${idx === focusIdx ? 'is-cf-center' : ''} ${isInPlayer ? 'is-in-player' : ''} ${isThisSpinning ? 'is-playing' : ''}"
+          >
+            <div class="art-cf-disc-stage vinyl-stage">
+              <div class="vinyl-disc-wrap peek-disc">
+                <div class="vinyl-disc flex items-center justify-center">
+                  <span class="vinyl-disc-label">
+                    ${buildArtDiscLabelMarkup(track)}
+                    <span class="absolute w-2.5 h-2.5 rounded-full bg-[#0c0d0f] border border-white/30"></span>
+                  </span>
+                </div>
+              </div>
+              <div class="vinyl-sleeve art-cf-sleeve" aria-label="${safeTitle}">
+                ${buildArtTrackSleeveMarkup(track, numStr, isInPlayer)}
+                <span data-sleeve-deck-pill="${track.id}" class="vinyl-ondeck-pill">ON DECK</span>
+              </div>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      mainStageHtml = `
+        <div class="art-cf-area">
+          <div class="art-cf-stage-wrap">
+            ${visibleTracks.length > 1 ? `
+              <button type="button" class="art-cf-nav-btn is-prev" aria-label="Previous record" onclick="artMoveCoverFlowByDelta(-1)">
+                <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"></polyline></svg>
+              </button>
+            ` : ''}
+            <div id="art-cf-viewport" class="art-cf-viewport" role="listbox" aria-label="Vinyl Cover Flow">
+              ${cardsHtml}
+            </div>
+            ${visibleTracks.length > 1 ? `
+              <button type="button" class="art-cf-nav-btn is-next" aria-label="Next record" onclick="artMoveCoverFlowByDelta(1)">
+                <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"></polyline></svg>
+              </button>
+            ` : ''}
+          </div>
+          <div id="art-cf-meta" class="art-cf-meta">
+            ${buildArtCoverFlowMetaHtml(visibleTracks[focusIdx], focusIdx, visibleTracks.length)}
+          </div>
+        </div>
+      `;
+    } else {
+      artWheelPos = focusIdx;
+      artWheelTarget = focusIdx;
+      artWheelLastIdx = focusIdx;
+
+      const cardsHtml = visibleTracks.map((track, idx) => {
+        const isInPlayer = extractedVinylId === track.id;
+        const isThisSpinning = isInPlayer && isVinylPlaying;
+        const isEditingThis = isAuthorAuthenticated && editingVinylReviewId === track.id;
+        const numStr = String(idx + 1).padStart(2, '0');
+        const safeTitle = escapeHtmlSafely(track.title || 'Untitled');
+        const safeArtist = escapeHtmlSafely(track.artist || 'Curated by Rudy');
+        const safeMood = escapeHtmlSafely(String(track.mood || '').trim());
+        const rawReview = String(track.review || '').trim();
+        const safeReview = escapeHtmlSafely(rawReview);
+        const safeCoverUrl = sanitizeSafeMediaUrl(track.coverUrl);
+        const fallbackGrad = `linear-gradient(145deg, ${sanitizeHexColor(track.accent, '#304966')}, #1a212e)`;
+        const miniCover = safeCoverUrl
+          ? `<img src="${escapeHtmlSafely(safeCoverUrl)}" alt="" loading="lazy" onerror="this.style.display='none';" class="w-full h-full object-cover" />`
+          : `<span class="w-full h-full block" style="background:${fallbackGrad};"></span>`;
+
+        return `
+          <article
+            data-art-wheel-idx="${idx}"
+            data-vinyl-card="${track.id}"
+            onclick="artHandleWheelCardClick(${idx}, '${track.id}', event)"
+            class="art-wheel-card ${idx === focusIdx ? 'is-wheel-center' : ''} ${isInPlayer ? 'is-in-player' : ''} ${isThisSpinning ? 'is-playing' : ''} ${isEditingThis ? 'is-editing-card' : ''}"
+          >
+            <div class="art-wheel-tab-row">
+              <span class="art-wheel-tab-thumb" style="background:${fallbackGrad};">${miniCover}</span>
+              <span class="art-wheel-tab-title truncate">${safeTitle}</span>
+              <span class="art-wheel-tab-sep">—</span>
+              <span class="art-wheel-tab-artist truncate">${safeArtist}</span>
+              <span class="art-wheel-tab-playdot ${isThisSpinning ? 'is-active' : ''}" aria-hidden="true"></span>
+            </div>
+            <div class="art-wheel-hero">
+              <button
+                type="button"
+                onclick="event.stopPropagation(); selectVinylTrack('${track.id}', true)"
+                aria-label="Play ${safeTitle}"
+                class="vinyl-stage art-wheel-sleeve-btn cursor-pointer focus:outline-none"
+              >
+                <div class="vinyl-orbit-swarm" aria-hidden="true">
+                  <span class="vinyl-mini-bfly bfly-1">${buildArtOrbitButterflySvg(`aw1_${idx}`)}</span>
+                  <span class="vinyl-mini-bfly bfly-2">${buildArtOrbitButterflySvg(`aw2_${idx}`)}</span>
+                  <span class="vinyl-mini-bfly bfly-3">${buildArtOrbitButterflySvg(`aw3_${idx}`)}</span>
+                </div>
+                <div class="vinyl-disc-wrap peek-disc">
+                  <div class="vinyl-disc flex items-center justify-center">
+                    <span class="vinyl-disc-label">
+                      ${buildArtDiscLabelMarkup(track)}
+                      <span class="absolute w-2.5 h-2.5 rounded-full bg-[#0c0d0f] border border-white/30"></span>
+                    </span>
+                  </div>
+                </div>
+                <div class="vinyl-sleeve art-wheel-sleeve">
+                  ${buildArtTrackSleeveMarkup(track, numStr, isInPlayer)}
+                  <span data-sleeve-deck-pill="${track.id}" class="vinyl-ondeck-pill">ON DECK</span>
+                </div>
+              </button>
+              <div class="art-wheel-info">
+                <h3 class="art-wheel-title">${safeTitle}</h3>
+                <p class="art-wheel-artist">${safeArtist}</p>
+                ${safeMood ? `<span class="art-genre-badge">${safeMood}</span>` : ''}
+                <div class="art-wheel-actions">
+                  <button
+                    type="button"
+                    data-shelf-playbtn="${track.id}"
+                    onclick="event.stopPropagation(); selectVinylTrack('${track.id}', true)"
+                    class="art-play-pill ${isThisSpinning ? 'is-playing' : ''}"
+                  >
+                    ${getVinylPlaySvg(isThisSpinning)}
+                    <span>${isThisSpinning ? 'Pause' : 'Play'}</span>
+                  </button>
+                  ${buildArtAdminMenuHtml(track.id, false)}
+                </div>
+                ${isEditingThis
+                  ? `<div class="art-wheel-editor-wrap" onclick="event.stopPropagation()">${buildArtInlineEditorHtml(track)}</div>`
+                  : (rawReview ? `<p class="art-wheel-review">${safeReview}</p>` : '')}
+              </div>
+            </div>
+          </article>
+        `;
+      }).join('');
+
+      const rulerTicksHtml = Array.from({ length: ART_RULER_TICK_COUNT }).map((_, i) =>
+        `<span class="art-ruler-tick" data-ruler-tick="${i}"></span>`
+      ).join('');
+
+      mainStageHtml = `
+        <div class="art-wheel-area">
+          <div class="art-wheel-stage">
+            <div id="art-wheel-viewport" class="art-wheel-viewport" role="listbox" aria-label="Vinyl archive wheel">
+              ${cardsHtml}
+            </div>
+            <div id="art-wheel-ruler" class="art-wheel-ruler" aria-label="Track position and audio waveform ruler">
+              <div class="art-ruler-ticks">${rulerTicksHtml}</div>
+              <span id="art-wheel-counter" class="art-wheel-counter">${String(focusIdx + 1).padStart(2, '0')} / ${String(visibleTracks.length).padStart(2, '0')}</span>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+  }
+
   return `
-    <div class="space-y-6">
+    <div id="art-stage-shell" class="art-stage-shell" style="--art-ruler-rgb: ${artRulerAccentRgb};">
       ${moodDatalistHtml}
-      ${authorVinylComposerHtml}
-      ${vinylCollectionHtml}
+      ${toolbarHtml}
+      ${genreDrawerHtml}
+      ${authorUploadSheetHtml}
+      ${mainStageHtml}
     </div>
   `;
+}
+
+/* ========================================================================
+   ART WHEEL, 3D COVER FLOW & AUDIO-REACTIVE ACOUSTIC RULER INTERACTIONS
+   ======================================================================== */
+function artGetActiveRulerTickIndex(pos, total) {
+  if (total <= 1) return Math.floor(ART_RULER_TICK_COUNT / 2);
+  const clamped = Math.max(0, Math.min(total - 1, pos));
+  return Math.round((clamped / (total - 1)) * (ART_RULER_TICK_COUNT - 1));
+}
+
+function artApplyWheelTransforms() {
+  const viewport = document.getElementById('art-wheel-viewport');
+  if (!viewport) return;
+  const cards = viewport.querySelectorAll('.art-wheel-card[data-art-wheel-idx]');
+  const total = cards.length;
+  if (!total) return;
+
+  const activeIdx = Math.max(0, Math.min(total - 1, Math.round(artWheelPos)));
+  const visible = getVisibleArtTracks();
+
+  cards.forEach((el) => {
+    const idx = Number(el.getAttribute('data-art-wheel-idx'));
+    const d = idx - artWheelPos;
+    const absD = Math.abs(d);
+    if (absD > 3.6) {
+      el.style.opacity = '0';
+      el.style.visibility = 'hidden';
+      el.style.pointerEvents = 'none';
+      el.classList.remove('is-wheel-center');
+      return;
+    }
+    const sign = d < 0 ? -1 : 1;
+    const y = absD <= 1 ? d * 124 : sign * (124 + (absD - 1) * 56);
+    const scale = Math.max(0.78, 1.0 - absD * 0.068);
+    const rotateX = absD < 0.08 ? 0 : Math.max(-28, Math.min(28, -d * 9));
+    const opacity = absD < 0.42 ? 1 : Math.max(0.10, 0.72 - absD * 0.21);
+    const zIndex = 60 - Math.round(absD * 10);
+    const isCenter = idx === activeIdx;
+
+    el.style.visibility = 'visible';
+    el.style.pointerEvents = 'auto';
+    el.style.zIndex = String(zIndex);
+    el.style.opacity = opacity.toFixed(3);
+    el.style.transform = `translate3d(-50%, calc(-50% + ${y.toFixed(1)}px), 0) perspective(1100px) rotateX(${rotateX.toFixed(1)}deg) scale(${scale.toFixed(3)})`;
+    el.classList.toggle('is-wheel-center', isCenter);
+  });
+
+  if (visible[activeIdx]) {
+    artActiveFocusTrackId = visible[activeIdx].id;
+    if (activeIdx !== artWheelLastIdx) {
+      artWheelLastIdx = activeIdx;
+      closeArtTrackMenus();
+      if (!isVinylPlaying) {
+        syncArtRulerAccentColor(visible[activeIdx]);
+      }
+    }
+  }
+
+  const counterEl = document.getElementById('art-wheel-counter');
+  if (counterEl) {
+    counterEl.textContent = `${String(activeIdx + 1).padStart(2, '0')} / ${String(total).padStart(2, '0')}`;
+  }
+
+  const ruler = document.getElementById('art-wheel-ruler');
+  if (ruler) {
+    const activeTickIdx = artGetActiveRulerTickIndex(activeIdx, total);
+    const ticks = ruler._cachedTicks || (ruler._cachedTicks = Array.from(ruler.querySelectorAll('.art-ruler-tick')));
+    for (let i = 0; i < ticks.length; i++) {
+      const dist = Math.abs(i - activeTickIdx);
+      ticks[i].classList.toggle('is-active', dist === 0);
+      ticks[i].classList.toggle('is-near', dist === 1);
+      ticks[i].classList.toggle('is-major', i % 5 === 0);
+    }
+  }
+}
+
+function artStartWheelSpring() {
+  if (artWheelRafId) return;
+  const step = () => {
+    const diff = artWheelTarget - artWheelPos;
+    if (Math.abs(diff) < 0.004) {
+      artWheelPos = artWheelTarget;
+      artApplyWheelTransforms();
+      artWheelRafId = null;
+      return;
+    }
+    artWheelPos += diff * 0.24;
+    artApplyWheelTransforms();
+    artWheelRafId = requestAnimationFrame(step);
+  };
+  artWheelRafId = requestAnimationFrame(step);
+}
+
+function artRollWheelTo(targetIdx) {
+  const viewport = document.getElementById('art-wheel-viewport');
+  const total = viewport ? viewport.querySelectorAll('.art-wheel-card[data-art-wheel-idx]').length : 0;
+  if (total <= 0) return;
+  artWheelTarget = Math.max(0, Math.min(total - 1, Math.round(targetIdx)));
+  artStartWheelSpring();
+}
+
+function artMoveWheelByDelta(delta) {
+  const viewport = document.getElementById('art-wheel-viewport');
+  if (!viewport) return false;
+  const total = viewport.querySelectorAll('.art-wheel-card[data-art-wheel-idx]').length;
+  if (!total) return false;
+  artRollWheelTo(Math.round(artWheelTarget) + delta);
+  return true;
+}
+
+function artHandleWheelCardClick(idx, trackId, evt) {
+  if (evt && evt.target && evt.target.closest && evt.target.closest('.art-more-wrap, .art-inline-editor, .art-play-pill, .art-wheel-sleeve-btn')) {
+    return;
+  }
+  const activeIdx = Math.round(artWheelPos);
+  if (activeIdx !== idx) {
+    artRollWheelTo(idx);
+  } else {
+    artActiveFocusTrackId = trackId;
+  }
+}
+
+function artApplyCoverFlowTransforms() {
+  const viewport = document.getElementById('art-cf-viewport');
+  if (!viewport) return;
+  const cards = viewport.querySelectorAll('.art-cf-card[data-cf-idx]');
+  const total = cards.length;
+  if (!total) return;
+
+  artStageIdx = Math.max(0, Math.min(total - 1, Math.round(artStageIdx)));
+  const compact = window.innerWidth < 640;
+
+  cards.forEach((el) => {
+    const idx = Number(el.getAttribute('data-cf-idx'));
+    const offset = idx - artStageIdx;
+    const absOff = Math.abs(offset);
+    if (absOff > 3) {
+      el.style.opacity = '0';
+      el.style.visibility = 'hidden';
+      el.style.pointerEvents = 'none';
+      el.classList.remove('is-cf-center');
+      return;
+    }
+    const sign = offset < 0 ? -1 : 1;
+    const baseGap = compact ? 132 : 206;
+    const extraGap = compact ? 66 : 96;
+    const tx = offset === 0 ? 0 : sign * (baseGap + (absOff - 1) * extraGap);
+    const rotY = offset === 0 ? 0 : -sign * (absOff === 1 ? 34 : 42);
+    const scale = offset === 0 ? 1 : (absOff === 1 ? 0.76 : 0.60);
+    const tz = offset === 0 ? 40 : -absOff * 52;
+    const opacity = offset === 0 ? 1 : (absOff === 1 ? 0.78 : (absOff === 2 ? 0.42 : 0.14));
+    const zIndex = 40 - absOff * 8;
+
+    el.style.visibility = 'visible';
+    el.style.pointerEvents = 'auto';
+    el.style.zIndex = String(zIndex);
+    el.style.opacity = opacity.toFixed(2);
+    el.style.transform = `translate3d(calc(-50% + ${tx}px), -50%, ${tz}px) perspective(1100px) rotateY(${rotY}deg) scale(${scale})`;
+    el.classList.toggle('is-cf-center', offset === 0);
+  });
+
+  const visible = getVisibleArtTracks();
+  const activeTrack = visible[artStageIdx];
+  if (activeTrack) {
+    artActiveFocusTrackId = activeTrack.id;
+    const metaEl = document.getElementById('art-cf-meta');
+    if (metaEl) {
+      metaEl.innerHTML = buildArtCoverFlowMetaHtml(activeTrack, artStageIdx, total);
+    }
+    syncArtRulerAccentColor(isVinylPlaying && activeVinylId ? (artVinylTracks.find(t => t.id === activeVinylId) || activeTrack) : activeTrack);
+  }
+}
+
+function artRollCoverFlowTo(targetIdx) {
+  const viewport = document.getElementById('art-cf-viewport');
+  const total = viewport ? viewport.querySelectorAll('.art-cf-card[data-cf-idx]').length : 0;
+  if (total <= 0) return;
+  closeArtTrackMenus();
+  const clamped = Math.max(0, Math.min(total - 1, Math.round(targetIdx)));
+  artStageIdx = clamped;
+  artApplyCoverFlowTransforms();
+}
+
+function artMoveCoverFlowByDelta(delta) {
+  const viewport = document.getElementById('art-cf-viewport');
+  if (!viewport) return false;
+  const total = viewport.querySelectorAll('.art-cf-card[data-cf-idx]').length;
+  if (!total) return false;
+  artRollCoverFlowTo(artStageIdx + delta);
+  return true;
+}
+
+function artHandleCoverFlowCardClick(idx, trackId) {
+  if (idx === artStageIdx) {
+    selectVinylTrack(trackId, true);
+  } else {
+    artRollCoverFlowTo(idx);
+  }
+}
+
+function artPlayFocusedTrack() {
+  const visible = getVisibleArtTracks();
+  if (!visible.length) return;
+  const idx = getEffectiveArtLayoutMode() === 'coverflow' ? artStageIdx : Math.round(artWheelPos);
+  const track = visible[Math.max(0, Math.min(visible.length - 1, idx))];
+  if (track) selectVinylTrack(track.id, true);
+}
+
+function initArtStageInteractions() {
+  ensureArtDocClickListener();
+  const mode = getEffectiveArtLayoutMode();
+
+  const accentTrack = getArtTrackForRulerAccent();
+  if (accentTrack) syncArtRulerAccentColor(accentTrack);
+
+  if (mode === 'wheel') {
+    const viewport = document.getElementById('art-wheel-viewport');
+    if (viewport) {
+      artWheelLastIdx = -1;
+      artApplyWheelTransforms();
+
+      if (viewport.dataset.artWheelBound !== 'true') {
+        viewport.dataset.artWheelBound = 'true';
+        viewport.addEventListener('wheel', (e) => {
+          const scrollableInner = e.target && e.target.closest ? e.target.closest('.art-wheel-review, textarea') : null;
+          if (scrollableInner && scrollableInner.scrollHeight > scrollableInner.clientHeight + 2) {
+            const atTop = scrollableInner.scrollTop <= 0 && e.deltaY < 0;
+            const atBottom = scrollableInner.scrollTop + scrollableInner.clientHeight >= scrollableInner.scrollHeight - 1 && e.deltaY > 0;
+            if (!atTop && !atBottom) return;
+          }
+          if (editingVinylReviewId) return;
+          e.preventDefault();
+          e.stopPropagation();
+          const now = performance.now();
+          if (now - artWheelLastScrollMs > 180) artWheelDeltaAccum = 0;
+          artWheelLastScrollMs = now;
+          artWheelDeltaAccum += e.deltaY;
+          if (Math.abs(artWheelDeltaAccum) >= 42) {
+            artMoveWheelByDelta(artWheelDeltaAccum > 0 ? 1 : -1);
+            artWheelDeltaAccum = 0;
+          }
+        }, { passive: false });
+
+        let touchStartY = 0;
+        let touchStartPos = 0;
+        let touchDragging = false;
+        viewport.addEventListener('touchstart', (e) => {
+          if (editingVinylReviewId || !e.touches || !e.touches[0]) return;
+          touchStartY = e.touches[0].clientY;
+          touchStartPos = artWheelPos;
+          touchDragging = true;
+        }, { passive: true });
+        viewport.addEventListener('touchmove', (e) => {
+          if (!touchDragging || !e.touches || !e.touches[0]) return;
+          const dy = touchStartY - e.touches[0].clientY;
+          if (Math.abs(dy) > 6) e.preventDefault();
+          const total = viewport.querySelectorAll('.art-wheel-card[data-art-wheel-idx]').length;
+          artWheelPos = Math.max(0, Math.min(total - 1, touchStartPos + dy / 118));
+          artWheelTarget = artWheelPos;
+          artApplyWheelTransforms();
+        }, { passive: false });
+        const endTouch = () => {
+          if (!touchDragging) return;
+          touchDragging = false;
+          artRollWheelTo(Math.round(artWheelPos));
+        };
+        viewport.addEventListener('touchend', endTouch, { passive: true });
+        viewport.addEventListener('touchcancel', endTouch, { passive: true });
+      }
+    }
+
+    const ruler = document.getElementById('art-wheel-ruler');
+    if (ruler && ruler.dataset.artRulerBound !== 'true') {
+      ruler.dataset.artRulerBound = 'true';
+      const ticksBox = ruler.querySelector('.art-ruler-ticks');
+      const scrubToPointer = (clientY) => {
+        const vp = document.getElementById('art-wheel-viewport');
+        const total = vp ? vp.querySelectorAll('.art-wheel-card[data-art-wheel-idx]').length : 0;
+        if (total <= 1 || !ticksBox) return;
+        const rect = ticksBox.getBoundingClientRect();
+        const ratio = Math.max(0, Math.min(1, (clientY - rect.top) / Math.max(1, rect.height)));
+        artRollWheelTo(Math.round(ratio * (total - 1)));
+      };
+      ruler.addEventListener('pointerdown', (e) => {
+        artWheelScrubbing = true;
+        ruler.classList.add('is-ruler-scrubbing');
+        try { ruler.setPointerCapture(e.pointerId); } catch (_e) {}
+        scrubToPointer(e.clientY);
+      });
+      ruler.addEventListener('pointermove', (e) => {
+        if (!artWheelScrubbing) return;
+        scrubToPointer(e.clientY);
+      });
+      const stopScrub = () => {
+        artWheelScrubbing = false;
+        ruler.classList.remove('is-ruler-scrubbing');
+      };
+      ruler.addEventListener('pointerup', stopScrub);
+      ruler.addEventListener('pointercancel', stopScrub);
+    }
+  } else {
+    const viewport = document.getElementById('art-cf-viewport');
+    if (viewport) {
+      artApplyCoverFlowTransforms();
+      if (viewport.dataset.artCfBound !== 'true') {
+        viewport.dataset.artCfBound = 'true';
+        viewport.addEventListener('wheel', (e) => {
+          if (editingVinylReviewId) return;
+          const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+          if (Math.abs(delta) < 2) return;
+          e.preventDefault();
+          e.stopPropagation();
+          const now = performance.now();
+          if (now - artCfLastScrollMs > 180) artCfDeltaAccum = 0;
+          artCfLastScrollMs = now;
+          artCfDeltaAccum += delta;
+          if (Math.abs(artCfDeltaAccum) >= 44) {
+            artMoveCoverFlowByDelta(artCfDeltaAccum > 0 ? 1 : -1);
+            artCfDeltaAccum = 0;
+          }
+        }, { passive: false });
+
+        let touchStartX = 0;
+        viewport.addEventListener('touchstart', (e) => {
+          if (e.touches && e.touches[0]) touchStartX = e.touches[0].clientX;
+        }, { passive: true });
+        viewport.addEventListener('touchend', (e) => {
+          if (!e.changedTouches || !e.changedTouches[0]) return;
+          const dx = touchStartX - e.changedTouches[0].clientX;
+          if (Math.abs(dx) > 36) {
+            artMoveCoverFlowByDelta(dx > 0 ? 1 : -1);
+          }
+        }, { passive: true });
+      }
+    }
+  }
+
+  if (isVinylPlaying) {
+    syncTopCapsuleHaloState();
+  }
+}
+
+function paintArtAcousticRuler(fftData, now, bassAvg) {
+  if (artRulerDecayRafId) {
+    cancelAnimationFrame(artRulerDecayRafId);
+    artRulerDecayRafId = null;
+  }
+  const ruler = document.getElementById('art-wheel-ruler');
+  if (!ruler) return;
+  const ticks = ruler._cachedTicks || (ruler._cachedTicks = Array.from(ruler.querySelectorAll('.art-ruler-tick')));
+  if (!ticks.length) return;
+
+  ruler.classList.add('is-wave-active');
+
+  const visible = getVisibleArtTracks();
+  const total = Math.max(1, visible.length);
+  const centerTick = artGetActiveRulerTickIndex(Math.round(artWheelPos), total);
+  const scrubDamp = artWheelScrubbing ? 0.25 : 1;
+
+  for (let i = 0; i < ticks.length; i++) {
+    const dist = Math.abs(i - centerTick);
+    const distNorm = dist / (ticks.length * 0.55);
+    const env = 0.24 + 0.76 * Math.exp(-distNorm * distNorm * 2.1);
+
+    let raw = 0;
+    if (fftData && fftData.length) {
+      const bin = 1 + Math.min(fftData.length - 2, Math.floor((dist / Math.max(1, ticks.length - 1)) * 34));
+      const asymmetry = (i % 2 === 0 ? 1.0 : 0.86);
+      raw = ((fftData[bin] || 0) / 255) * asymmetry;
+      if (raw < 0.08) raw = 0.08 + bassAvg * 0.16;
+    } else {
+      raw = 0.22 + 0.42 * Math.abs(Math.sin(now * 2.1 + i * 0.34)) + 0.18 * Math.cos(now * 3.6 - i * 0.21) + bassAvg * 0.25;
+    }
+
+    const target = Math.min(1, raw * env * scrubDamp);
+    const smoothed = artRulerSmoothed[i] * 0.58 + target * 0.42;
+    artRulerSmoothed[i] = smoothed;
+
+    const isCenter = dist === 0;
+    const scaleX = 1 + smoothed * (isCenter ? 1.85 : 3.15);
+    const glowAlpha = (0.34 + smoothed * 0.66).toFixed(2);
+    const tk = ticks[i];
+    tk.style.transform = `scaleX(${scaleX.toFixed(3)})`;
+    tk.style.opacity = isCenter ? '1' : glowAlpha;
+    if (dist <= 9 || smoothed > 0.22) {
+      tk.style.backgroundColor = `rgba(var(--art-ruler-rgb, 10, 132, 255), ${glowAlpha})`;
+    } else {
+      tk.style.backgroundColor = '';
+    }
+  }
+}
+
+function startArtRulerDecayToRest() {
+  const ruler = document.getElementById('art-wheel-ruler');
+  if (!ruler) {
+    artRulerSmoothed.fill(0);
+    return;
+  }
+  if (artRulerDecayRafId) return;
+  const ticks = ruler._cachedTicks || (ruler._cachedTicks = Array.from(ruler.querySelectorAll('.art-ruler-tick')));
+  const step = () => {
+    let maxVal = 0;
+    for (let i = 0; i < ticks.length; i++) {
+      artRulerSmoothed[i] *= 0.82;
+      if (artRulerSmoothed[i] > maxVal) maxVal = artRulerSmoothed[i];
+      const scaleX = 1 + artRulerSmoothed[i] * 2.6;
+      ticks[i].style.transform = `scaleX(${scaleX.toFixed(3)})`;
+    }
+    if (maxVal > 0.008) {
+      artRulerDecayRafId = requestAnimationFrame(step);
+    } else {
+      artRulerSmoothed.fill(0);
+      artRulerDecayRafId = null;
+      ruler.classList.remove('is-wave-active');
+      for (let i = 0; i < ticks.length; i++) {
+        ticks[i].style.transform = '';
+        ticks[i].style.opacity = '';
+        ticks[i].style.backgroundColor = '';
+      }
+    }
+  };
+  artRulerDecayRafId = requestAnimationFrame(step);
 }
 
 /* ========================================================================
@@ -1489,6 +2149,11 @@ function syncArtShelfPlayingState() {
   }
   if (currentView !== 'chapter' || activeBookId !== 'art') return;
 
+  const activeTrack = artVinylTracks.find(t => t.id === activeVinylId) || getArtTrackForRulerAccent();
+  if (activeTrack && isVinylPlaying) {
+    syncArtRulerAccentColor(activeTrack);
+  }
+
   artVinylTracks.forEach((track, idx) => {
     const isInPlayer = extractedVinylId === track.id;
     const isThisSpinning = isInPlayer && isVinylPlaying;
@@ -1496,34 +2161,33 @@ function syncArtShelfPlayingState() {
 
     const card = document.querySelector(`[data-vinyl-card="${track.id}"]`);
     const sleeveTag = document.querySelector(`[data-sleeve-tag="${track.id}"]`);
-    const badge = document.querySelector(`[data-shelf-badge="${track.id}"]`);
     const playBtn = document.querySelector(`[data-shelf-playbtn="${track.id}"]`);
 
     if (card) {
       card.classList.toggle('is-in-player', isInPlayer);
       card.classList.toggle('is-playing', isThisSpinning);
-      card.classList.toggle('border-[#0a84ff]/45', isInPlayer);
-      card.classList.toggle('bg-[#0a84ff]/[0.04]', isInPlayer);
+      const tabDot = card.querySelector('.art-wheel-tab-playdot');
+      if (tabDot) tabDot.classList.toggle('is-active', isThisSpinning);
     }
     if (sleeveTag) {
       sleeveTag.textContent = isInPlayer ? 'ON DECK' : `SIDE A · ${numStr}`;
     }
-    if (badge) {
-      badge.className = `inline-flex items-center gap-1.5 shrink-0 ${isInPlayer ? 'text-[#0a84ff]' : 'text-[#ff375f]/85'}`;
-      badge.innerHTML = isThisSpinning
-        ? `<span class="inline-flex items-end gap-[2px] h-2.5"><span class="eq-bar"></span><span class="eq-bar"></span><span class="eq-bar"></span></span><span>IN PLAYER · SPINNING</span>`
-        : (isInPlayer ? '● ON DECK' : `VINYL · ${numStr}`);
-    }
     if (playBtn) {
-      playBtn.textContent = isThisSpinning ? '❚❚ PAUSE' : (isInPlayer ? '▶ RESUME ON DECK' : '▶ PULL & PLAY');
-      playBtn.className = `inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full border ${
-        isThisSpinning
-          ? 'border-[#0a84ff]/60 bg-[#0a84ff]/20 text-[#0a84ff]'
-          : 'border-white/15 bg-white/[0.04] hover:border-[#0a84ff]/45 hover:text-[#0a84ff] text-white/80'
-      } font-mono-code text-[10px] transition cursor-pointer`;
+      playBtn.classList.toggle('is-playing', isThisSpinning);
+      playBtn.innerHTML = `${getVinylPlaySvg(isThisSpinning)}<span>${isThisSpinning ? 'Pause' : 'Play'}</span>`;
     }
   });
-  if (typeof syncFolioDockRail === 'function') syncFolioDockRail();
+
+  const cfMeta = document.getElementById('art-cf-meta');
+  if (cfMeta) {
+    const visible = getVisibleArtTracks();
+    const focused = visible[artStageIdx];
+    const eq = cfMeta.querySelector('.art-cf-eq-bars');
+    if (eq && focused) {
+      eq.classList.toggle('is-active', Boolean(isVinylPlaying && extractedVinylId === focused.id));
+    }
+  }
+  syncTopCapsuleHaloState();
 }
 
 async function fetchArtVinylCatalog() {
@@ -1704,6 +2368,8 @@ async function publishNewVinylTrack() {
     editingVinylReviewId = null;
     selectedVinylAudioFile = null;
     selectedVinylCoverFile = null;
+    artUploadDrawerOpen = false;
+    artActiveFocusTrackId = newTrack.id;
 
     renderChapterContent('art');
     syncTopCapsuleVisuals();
@@ -1838,10 +2504,21 @@ function toggleVinylPlayPause() {
 
 function playAdjacentVinyl(direction) {
   if (artVinylTracks.length === 0) return;
-  const currentIdx = artVinylTracks.findIndex(t => t.id === activeVinylId);
+  const visible = currentView === 'chapter' && activeBookId === 'art' ? getVisibleArtTracks() : artVinylTracks;
+  const list = visible.length > 0 ? visible : artVinylTracks;
+  const currentIdx = list.findIndex(t => t.id === activeVinylId);
   const safeIdx = currentIdx >= 0 ? currentIdx : 0;
-  const nextIdx = (safeIdx + direction + artVinylTracks.length) % artVinylTracks.length;
-  selectVinylTrack(artVinylTracks[nextIdx].id, true);
+  const nextIdx = (safeIdx + direction + list.length) % list.length;
+  const nextTrack = list[nextIdx];
+  artActiveFocusTrackId = nextTrack.id;
+  selectVinylTrack(nextTrack.id, true);
+  if (currentView === 'chapter' && activeBookId === 'art') {
+    if (getEffectiveArtLayoutMode() === 'coverflow') {
+      artRollCoverFlowTo(nextIdx);
+    } else {
+      artRollWheelTo(nextIdx);
+    }
+  }
 }
 
 function cycleVinylLoopMode() {
@@ -1955,12 +2632,12 @@ async function deleteVinylTrack(trackId, btnEl) {
 
   if (btnEl && btnEl.dataset.confirm !== 'true') {
     btnEl.dataset.confirm = 'true';
-    btnEl.textContent = '[ CONFIRM REMOVE? ]';
+    btnEl.textContent = 'Confirm Delete?';
     btnEl.classList.add('text-rose-400');
     setTimeout(() => {
       if (btnEl && btnEl.dataset.confirm === 'true') {
         btnEl.dataset.confirm = 'false';
-        btnEl.textContent = '[ REMOVE ]';
+        btnEl.textContent = 'Delete';
         btnEl.classList.remove('text-rose-400');
       }
     }, 3000);
@@ -2276,7 +2953,8 @@ class CapsuleHaloEngine {
   }
 
   attach(canvasEl) {
-    if (!canvasEl) {
+    const isArtWheelLive = currentView === 'chapter' && activeBookId === 'art' && getEffectiveArtLayoutMode() === 'wheel';
+    if (!canvasEl && !isArtWheelLive) {
       this.stop();
       return;
     }
@@ -2288,15 +2966,17 @@ class CapsuleHaloEngine {
       return;
     }
     this.stop();
-    this.activeCanvas = canvasEl;
+    this.activeCanvas = canvasEl || null;
     this.silentSinceMs = 0;
     this.suspendedSinceMs = 0;
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const rect = canvasEl.getBoundingClientRect();
-    const cssSize = Math.round(rect.width) || (isTopVinylCollapsed ? 50 : 64);
-    canvasEl.width = cssSize * dpr;
-    canvasEl.height = cssSize * dpr;
+    if (canvasEl) {
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      const rect = canvasEl.getBoundingClientRect();
+      const cssSize = Math.round(rect.width) || (isTopVinylCollapsed ? 50 : 64);
+      canvasEl.width = cssSize * dpr;
+      canvasEl.height = cssSize * dpr;
+    }
 
     if (this.ctx && this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
@@ -2326,10 +3006,12 @@ class CapsuleHaloEngine {
       const wctx = waveCanvas.getContext('2d');
       if (wctx) wctx.clearRect(0, 0, waveCanvas.width, waveCanvas.height);
     }
+    startArtRulerDecayToRest();
   }
 
   render() {
-    if (!this.activeCanvas || !this.audio || this.audio.paused) {
+    const isArtWheelLive = currentView === 'chapter' && activeBookId === 'art' && getEffectiveArtLayoutMode() === 'wheel';
+    if ((!this.activeCanvas && !isArtWheelLive) || !this.audio || this.audio.paused) {
       this.stop();
       return;
     }
@@ -2340,24 +3022,9 @@ class CapsuleHaloEngine {
     }
 
     const canvas = this.activeCanvas;
-    const c = canvas.getContext('2d');
-    if (!c) {
-      this.stop();
-      return;
-    }
-
+    const c = canvas ? canvas.getContext('2d') : null;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const w = canvas.width / dpr;
-    const h = canvas.height / dpr;
-    const cx = w / 2;
-    const cy = h / 2;
-    const baseRadius = w * 0.27;
-    const bars = 32;
     const now = performance.now() * 0.003;
-
-    c.save();
-    c.setTransform(dpr, 0, 0, dpr, 0, 0);
-    c.clearRect(0, 0, w, h);
 
     let bassAvg = 0;
     let totalEnergy = 0;
@@ -2369,7 +3036,6 @@ class CapsuleHaloEngine {
       if (this.ctx && this.ctx.state !== 'running') {
         if (!this.suspendedSinceMs) this.suspendedSinceMs = frameNow;
         if (frameNow - this.suspendedSinceMs > 800) {
-          c.restore();
           rescueAudioToNativeDirectPlayback();
           return;
         }
@@ -2394,7 +3060,6 @@ class CapsuleHaloEngine {
       if (canJudgeSilence) {
         if (!this.silentSinceMs) this.silentSinceMs = frameNow;
         if (frameNow - this.silentSinceMs > 4500) {
-          c.restore();
           rescueAudioToNativeDirectPlayback();
           return;
         }
@@ -2407,6 +3072,11 @@ class CapsuleHaloEngine {
       bassAvg = 0.26 + 0.16 * Math.sin(now * 2.2) + 0.08 * Math.sin(now * 4.5);
     }
 
+    // Drive Plan A right-edge acoustic ruler smoothly in real time
+    if (isArtWheelLive) {
+      paintArtAcousticRuler(useLiveFft ? this.dataArray : null, now, bassAvg);
+    }
+
     // Modulate champagne-gold border & aura on the top capsule pill + audio-reactive breathing butterfly
     document.querySelectorAll('.js-top-pill-shell').forEach(el => {
       el.classList.add('is-halo-active');
@@ -2415,47 +3085,60 @@ class CapsuleHaloEngine {
     document.body.classList.add('is-vinyl-breathing');
     document.documentElement.style.setProperty('--music-breath', bassAvg.toFixed(3));
 
-    // 1. Soft Champagne-Gold Bass Halo Behind Mini Vinyl
-    const glowR = baseRadius + 7 + bassAvg * 7;
-    const grad = c.createRadialGradient(cx, cy, Math.max(2, baseRadius - 2), cx, cy, glowR + 6);
-    grad.addColorStop(0, 'rgba(228, 212, 167, 0.45)');
-    grad.addColorStop(0.55, 'rgba(240, 214, 158, 0.18)');
-    grad.addColorStop(1, 'rgba(228, 212, 167, 0)');
-    c.fillStyle = grad;
-    c.beginPath();
-    c.arc(cx, cy, glowR + 6, 0, Math.PI * 2);
-    c.fill();
+    if (canvas && c) {
+      const w = canvas.width / dpr;
+      const h = canvas.height / dpr;
+      const cx = w / 2;
+      const cy = h / 2;
+      const baseRadius = w * 0.27;
+      const bars = 32;
 
-    // 2. Crisp Mini Champagne-Gold Audio-Reactive Star Ring Rays
-    c.lineWidth = 1.25;
-    c.lineCap = 'round';
-    for (let i = 0; i < bars; i++) {
-      const angle = (i / bars) * Math.PI * 2 - Math.PI / 2;
-      let amp = 0;
-      if (useLiveFft) {
-        const bin = Math.floor((i / bars) * Math.min(36, this.dataArray.length));
-        amp = (this.dataArray[bin] || 0) / 255;
-      } else {
-        amp = 0.2 + 0.28 * Math.abs(Math.sin(now * 1.9 + i * 0.48)) + 0.08 * Math.cos(now * 3.3 - i * 0.25);
+      c.save();
+      c.setTransform(dpr, 0, 0, dpr, 0, 0);
+      c.clearRect(0, 0, w, h);
+
+      // 1. Soft Champagne-Gold Bass Halo Behind Mini Vinyl
+      const glowR = baseRadius + 7 + bassAvg * 7;
+      const grad = c.createRadialGradient(cx, cy, Math.max(2, baseRadius - 2), cx, cy, glowR + 6);
+      grad.addColorStop(0, 'rgba(228, 212, 167, 0.45)');
+      grad.addColorStop(0.55, 'rgba(240, 214, 158, 0.18)');
+      grad.addColorStop(1, 'rgba(228, 212, 167, 0)');
+      c.fillStyle = grad;
+      c.beginPath();
+      c.arc(cx, cy, glowR + 6, 0, Math.PI * 2);
+      c.fill();
+
+      // 2. Crisp Mini Champagne-Gold Audio-Reactive Star Ring Rays
+      c.lineWidth = 1.25;
+      c.lineCap = 'round';
+      for (let i = 0; i < bars; i++) {
+        const angle = (i / bars) * Math.PI * 2 - Math.PI / 2;
+        let amp = 0;
+        if (useLiveFft) {
+          const bin = Math.floor((i / bars) * Math.min(36, this.dataArray.length));
+          amp = (this.dataArray[bin] || 0) / 255;
+        } else {
+          amp = 0.2 + 0.28 * Math.abs(Math.sin(now * 1.9 + i * 0.48)) + 0.08 * Math.cos(now * 3.3 - i * 0.25);
+        }
+
+        const len = 2 + amp * 8.5;
+        const x1 = cx + Math.cos(angle) * (baseRadius + 1.5);
+        const y1 = cy + Math.sin(angle) * (baseRadius + 1.5);
+        const x2 = cx + Math.cos(angle) * (baseRadius + 1.5 + len);
+        const y2 = cy + Math.sin(angle) * (baseRadius + 1.5 + len);
+
+        const alpha = (0.42 + amp * 0.55).toFixed(2);
+        c.strokeStyle = i % 3 === 0
+          ? `rgba(255, 249, 232, ${alpha})`
+          : `rgba(232, 208, 152, ${alpha})`;
+        c.beginPath();
+        c.moveTo(x1, y1);
+        c.lineTo(x2, y2);
+        c.stroke();
       }
 
-      const len = 2 + amp * 8.5;
-      const x1 = cx + Math.cos(angle) * (baseRadius + 1.5);
-      const y1 = cy + Math.sin(angle) * (baseRadius + 1.5);
-      const x2 = cx + Math.cos(angle) * (baseRadius + 1.5 + len);
-      const y2 = cy + Math.sin(angle) * (baseRadius + 1.5 + len);
-
-      const alpha = (0.42 + amp * 0.55).toFixed(2);
-      c.strokeStyle = i % 3 === 0
-        ? `rgba(255, 249, 232, ${alpha})`
-        : `rgba(232, 208, 152, ${alpha})`;
-      c.beginPath();
-      c.moveTo(x1, y1);
-      c.lineTo(x2, y2);
-      c.stroke();
+      c.restore();
     }
-
-    c.restore();
 
     // 3. Ultra-Thin Hairline Audio Waveform inside 12-inch Turntable Sheet (only when sheet is open)
     if (isTurntableSheetOpen) {
@@ -2526,12 +3209,13 @@ function syncTopCapsuleHaloState() {
   if (!engine) return;
   const dock = document.getElementById('top-vinyl-dock');
   const dockVisible = dock && !dock.classList.contains('hidden');
-  if (isVinylPlaying && dockVisible) {
-    const targetCanvas = document.getElementById(isTopVinylCollapsed ? 'top-orb-halo-canvas' : 'top-capsule-halo-canvas');
-    if (targetCanvas) {
-      engine.attach(targetCanvas);
-      return;
-    }
+  const isOnArt = currentView === 'chapter' && activeBookId === 'art';
+  if (isVinylPlaying && (dockVisible || isOnArt)) {
+    const targetCanvas = dockVisible
+      ? document.getElementById(isTopVinylCollapsed ? 'top-orb-halo-canvas' : 'top-capsule-halo-canvas')
+      : null;
+    engine.attach(targetCanvas);
+    return;
   }
   engine.stop();
 }
