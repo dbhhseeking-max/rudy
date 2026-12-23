@@ -10928,12 +10928,14 @@ html.theme-light .art-sleeve-fallback span {
 
   body.is-wheel-screen-lock #ws-obsidian-root.ws-obsidian-shell.is-zk-mode,
   body.is-wheel-screen-lock .zk-shell,
+  body.is-wheel-screen-lock .zk-body,
   body.is-wheel-screen-lock .zk-wheel-area,
   body.is-wheel-screen-lock .art-stage-shell,
   body.is-wheel-screen-lock .art-wheel-area,
   body.is-wheel-screen-lock .art-cf-area {
     flex: 1 1 auto;
     min-height: 0;
+    width: 100%;
     display: flex;
     flex-direction: column;
   }
@@ -10945,9 +10947,17 @@ html.theme-light .art-sleeve-fallback span {
 
   body.is-wheel-screen-lock .zk-wheel-stage,
   body.is-wheel-screen-lock .art-wheel-stage {
-    flex: 1 1 auto;
+    flex: 1 1 0%;
     min-height: 260px;
-    height: 100% !important;
+    height: auto !important;
+  }
+
+  body.is-wheel-screen-lock .zk-wheel-viewport,
+  body.is-wheel-screen-lock .art-wheel-viewport {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
   }
 
   body.is-wheel-screen-lock .art-cf-area {
