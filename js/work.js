@@ -79,6 +79,8 @@ let wsGraphLinkMode = false;
 let wsGraphLinkSourceId = null;
 let wsGraphMovedDuringDrag = false;
 let wsGraphEventsBound = false;
+let wsGraphActiveTopic = null;
+let wsGraphTopics = [];
 let wsGlobalEventsBound = false;
 let wsMobileMoreOpen = false;
 
@@ -86,7 +88,7 @@ let wsMobileMoreOpen = false;
 let wsViewSurface = 'cabinet'; // 'cabinet' | 'obsidian'
 let zkOpenDrawerId = null; // null (auto-select first drawer) | '__all__' | '__starred__' | '__inbox__' | 'tag:#xxx' | folder.id
 let zkActiveCardId = null; // null | note.id
-let zkPeekedCardId = null; // currently popped-up card in the rummaging stack
+let zkPeekedCardId = null; // currently focused card ID in the iOS Glass Wheel
 let zkSearchQuery = '';
 let zkDrawerAnimateIn = false;
 let zkDrawerMenuOpen = false;
@@ -96,6 +98,55 @@ let zkThoughtTrail = []; // array of note IDs visited in this session
 let zkScrollListenerBound = false;
 let zkScrollRafPending = false;
 let zkMomentRefFetchStarted = false;
+
+// iOS Glass Focus Wheel State & Hand-Cranked Music / Haptic Engine
+const ZK_WHEEL_SOUND_KEY = 'rudy_zk_wheel_sound_v1';
+const ZK_WHEEL_AUDIO_PREF_KEY = 'rudy_zk_wheel_audio_pref_v2';
+const ZK_BUILTIN_MELODIES = [
+  {
+    id: 'canon-d',
+    name: 'Canon in D',
+    notes: [
+      // Theme A: iconic descending melody + exact Pachelbel D-A-Bm-F#m-G-D-G-A harmony
+      'F#5+A3+D3', 'E5+C#4+A2', 'D5+F#3+B2', 'C#5+A3+F#2',
+      'B4+D3+G2', 'A4+F#3+D2', 'B4+D3+G2', 'C#5+E3+A2',
+      // Theme B: singing continuation
+      'D5+F#4+D3', 'C#5+E4+A2', 'B4+D4+B2', 'A4+C#4+F#2',
+      'G4+B3+G2', 'F#4+A3+D2', 'G4+B3+G2', 'E4+C#4+A2',
+      // Variation 1: authentic Pachelbel quarter-note motif (2 notes per chord)
+      'D4+F#3+D3', 'F#4', 'A4+E3+A2', 'G4',
+      'F#4+D3+B2', 'D4', 'F#4+C#3+F#2', 'E4',
+      'D4+B2+G2', 'B3', 'D4+A2+D2', 'A4',
+      'G4+D3+G2', 'B4', 'A4+E3+A2', 'G4',
+      // Variation 2: sparkling upper canon arpeggio (2 notes per chord)
+      'F#5+A3+D3', 'D5', 'E5+C#4+A2', 'C#5',
+      'D5+F#3+B2', 'B4', 'C#5+A3+F#2', 'A4',
+      'B4+D3+G2', 'D5', 'A4+F#3+D2', 'D5',
+      'B4+D3+G2', 'G5', 'E5+C#4+A2', 'A5'
+    ].join(' '),
+    builtin: true
+  }
+];
+let zkPreviewTimers = [];
+let zkWheelSoundEnabled = (() => {
+  try { return localStorage.getItem(ZK_WHEEL_SOUND_KEY) !== '0'; } catch (_e) { return true; }
+})();
+let zkSoundMenuOpen = false;
+let zkSoundMenuDocBound = false;
+let zkMelodyAddOpen = false;
+let zkMelodyNoteIdx = 0;
+let zkMelodyDraft = { name: '', notes: '', status: '' };
+let zkSoundSaveState = '';
+let zkWheelPos = 0;
+let zkWheelTarget = 0;
+let zkWheelLastDetentIdx = -1;
+let zkWheelRafId = null;
+let zkWheelAudioCtx = null;
+let zkWheelLastTickAt = 0;
+let zkWheelDeltaAccum = 0;
+let zkWheelStepLockUntil = 0;
+let zkWheelTotalCount = 0;
+let zkWheelDragState = null;
 
 /* ========================================================================
    MANUAL LUHMANN BRANCHING ID HELPERS (e.g., 12/1 -> 12/1a -> 12/1a1)
@@ -234,6 +285,48 @@ function zkSortCardsWithLuhmann(notesList) {
   });
 }
 
+function wsNormalizeZettelType(raw) {
+  const v = String(raw || '').trim().toLowerCase();
+  if (v === 'hub' || v === 'literature' || v === 'permanent') return v;
+  return 'permanent';
+}
+
+function wsCanViewNote(note, canEdit = wsCanEditVault()) {
+  if (!note) return false;
+  return Boolean(canEdit || !note.isDraft);
+}
+
+function wsGetVisibleNotes(vault, canEdit = wsCanEditVault()) {
+  const list = vault && Array.isArray(vault.notes) ? vault.notes : [];
+  return canEdit ? list : list.filter(n => !n.isDraft);
+}
+
+function wsFormatSourceHtml(rawSource) {
+  const src = String(rawSource || '').trim();
+  if (!src) return '';
+  const isUrl = /^https?:\/\/\S+$/i.test(src);
+  const safeText = escapeHtmlSafely(src);
+  if (isUrl) {
+    return `<a href="${wsEscapeAttr(src)}" target="_blank" rel="noopener noreferrer" class="zk-reader-source-link">${safeText} ↗</a>`;
+  }
+  return `<span class="zk-reader-source-text">${safeText}</span>`;
+}
+
+function wsGetZettelTypeBadgeHtml(note, context = 'wheel') {
+  if (!note) return '';
+  const parts = [];
+  const zType = wsNormalizeZettelType(note.zettelType);
+  if (note.isDraft) {
+    parts.push(`<span class="zk-type-badge is-draft ${context === 'reader' ? 'is-reader' : ''}">Draft</span>`);
+  }
+  if (zType === 'hub') {
+    parts.push(`<span class="zk-type-badge is-hub ${context === 'reader' ? 'is-reader' : ''}">Hub</span>`);
+  } else if (zType === 'literature') {
+    parts.push(`<span class="zk-type-badge is-literature ${context === 'reader' ? 'is-reader' : ''}">Literature</span>`);
+  }
+  return parts.join('');
+}
+
 function wsUpdateNoteZettelId(noteId, rawVal) {
   if (!wsCanEditVault()) return;
   const vault = wsLoadVault();
@@ -242,6 +335,83 @@ function wsUpdateNoteZettelId(noteId, rawVal) {
   note.zettelId = zkNormalizeZettelId(rawVal);
   note.updatedAt = Date.now();
   wsSaveVault(false);
+}
+
+function wsToggleNoteDraft(noteId) {
+  if (!wsCanEditVault()) return;
+  const vault = wsLoadVault();
+  const note = vault.notes.find(n => String(n.id) === String(noteId));
+  if (!note) return;
+  note.isDraft = !note.isDraft;
+  note.updatedAt = Date.now();
+  wsSaveVault(true);
+  wsRenderWorkspace();
+}
+
+function wsUpdateNoteZettelType(noteId, rawType) {
+  if (!wsCanEditVault()) return;
+  const vault = wsLoadVault();
+  const note = vault.notes.find(n => String(n.id) === String(noteId));
+  if (!note) return;
+  note.zettelType = wsNormalizeZettelType(rawType);
+  note.updatedAt = Date.now();
+  wsSaveVault(true);
+  wsRenderWorkspace();
+}
+
+function wsUpdateNoteSource(noteId, rawVal) {
+  if (!wsCanEditVault()) return;
+  const vault = wsLoadVault();
+  const note = vault.notes.find(n => String(n.id) === String(noteId));
+  if (!note) return;
+  note.source = String(rawVal || '').trim().slice(0, 220);
+  note.updatedAt = Date.now();
+  wsSaveVault(false);
+}
+
+function wsCreateNoteFromMoment(momentPost) {
+  if (!wsCanEditVault() || !momentPost) return null;
+  const vault = wsLoadVault();
+  const decodeEnt = (str) => String(str || '')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&amp;/g, '&');
+  const rawText = decodeEnt(momentPost.text || '').trim();
+  const rawTag = decodeEnt(momentPost.tag || '').trim();
+  const firstLine = rawText.split('\n').map(l => l.trim()).find(Boolean) || '';
+  const baseTitle = firstLine
+    ? firstLine.replace(/[.!?。！？]+$/, '').slice(0, 44).trim()
+    : `Moment Note ${momentPost.date || ''}`.trim();
+  const newTitle = wsGetUniqueNoteTitle(baseTitle || 'Moment Note');
+  const bodyLines = [`# ${newTitle}`, ''];
+  if (rawText) bodyLines.push(rawText, '');
+  if (rawTag) {
+    const hashTag = rawTag.startsWith('#') ? rawTag : `#${rawTag.replace(/\s+/g, '_')}`;
+    bodyLines.push(hashTag);
+  }
+  const newNote = {
+    id: `ws-n-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    zettelId: '',
+    zettelType: 'permanent',
+    source: momentPost.date ? `Moment · ${momentPost.date}` : 'Moment',
+    isDraft: true,
+    title: newTitle,
+    folderId: null,
+    bookmarked: false,
+    updatedAt: Date.now(),
+    content: bodyLines.join('\n')
+  };
+  vault.notes.unshift(newNote);
+  if (!vault.openTabIds.includes(newNote.id)) {
+    vault.openTabIds.push(newNote.id);
+  }
+  vault.activeNoteId = newNote.id;
+  vault.mode = 'edit';
+  wsViewSurface = 'obsidian';
+  wsSaveVault(true);
+  return newNote;
 }
 
 function wsCreateBranchSubCard(parentNoteId) {
@@ -257,6 +427,9 @@ function wsCreateBranchSubCard(parentNoteId) {
   const newNote = {
     id: `ws-n-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     zettelId: nextId,
+    zettelType: 'permanent',
+    source: '',
+    isDraft: Boolean(parent.isDraft),
     title: newTitle,
     folderId: parent.folderId || null,
     bookmarked: false,
@@ -319,7 +492,7 @@ function wsOpenCardFromExternal(noteId) {
   }
   const vault = wsLoadVault();
   const target = vault.notes.find(n => String(n.id) === cleanId);
-  if (!target) return false;
+  if (!target || !wsCanViewNote(target)) return false;
   vault.activeNoteId = target.id;
   if (!vault.openTabIds.includes(target.id)) {
     vault.openTabIds.push(target.id);
@@ -354,6 +527,9 @@ function zkOpenDrawer(drawerId) {
   zkOpenDrawerId = drawerId || null;
   zkActiveCardId = null;
   zkPeekedCardId = null;
+  zkWheelPos = 0;
+  zkWheelTarget = 0;
+  zkWheelLastDetentIdx = 0;
   zkSearchQuery = '';
   zkDrawerMenuOpen = false;
   zkDrawerAnimateIn = true;
@@ -387,7 +563,7 @@ function zkToggleTagIndex() {
 function zkOpenCard(noteId, preferredDrawerId = null) {
   const vault = wsLoadVault();
   const note = vault.notes.find(n => String(n.id) === String(noteId));
-  if (!note) return;
+  if (!note || !wsCanViewNote(note)) return;
   zkActiveCardId = note.id;
   zkPeekedCardId = note.id;
   zkDrawerMenuOpen = false;
@@ -444,9 +620,13 @@ function zkScrollToHeading(headingId) {
 function zkHandleSearchInput(val) {
   zkSearchQuery = String(val || '');
   zkPeekedCardId = null;
+  zkWheelPos = 0;
+  zkWheelTarget = 0;
+  zkWheelLastDetentIdx = 0;
   const bodyEl = document.getElementById('zk-dynamic-body');
   if (bodyEl) {
     bodyEl.innerHTML = zkBuildDynamicBodyHtml(wsLoadVault(), wsCanEditVault());
+    zkMountWheelViewport();
   } else {
     wsRenderWorkspace();
   }
@@ -455,107 +635,845 @@ function zkHandleSearchInput(val) {
 function zkClearSearch() {
   zkSearchQuery = '';
   zkPeekedCardId = null;
+  zkWheelPos = 0;
+  zkWheelTarget = 0;
+  zkWheelLastDetentIdx = 0;
   wsRenderWorkspace();
 }
 
 /* ========================================================================
-   TOUCH / MOBILE & DESKTOP "RUMMAGING THROUGH A DRAWER" GESTURE
+   APPLE iOS GLASS FOCUS WHEEL — HAPTIC TICK, MUSIC BOX, SOFT FELT PIANO & MIDI
    ======================================================================== */
-function zkIsTouchInteractionMode() {
-  if (typeof window === 'undefined') return false;
-  if (window.innerWidth < 768) return true;
-  return Boolean(window.matchMedia && window.matchMedia('(hover: none) and (pointer: coarse)').matches);
-}
-
-function zkSetPeekedCard(noteId) {
-  const nextId = noteId ? String(noteId) : null;
-  if (zkPeekedCardId === nextId) return;
-  zkPeekedCardId = nextId;
-  const cards = document.querySelectorAll('.zk-rummage-card[data-card-id]');
-  if (!cards.length) return;
-  let peekIdx = -1;
-  cards.forEach((el, idx) => {
-    const id = el.getAttribute('data-card-id');
-    const isMatch = Boolean(nextId && id === nextId);
-    el.classList.toggle('is-peeked', isMatch);
-    if (isMatch) peekIdx = idx;
-  });
-  cards.forEach((el, idx) => {
-    el.classList.toggle('is-after-peeked', peekIdx >= 0 && idx > peekIdx);
-    el.classList.toggle('is-before-peeked', peekIdx >= 0 && idx < peekIdx);
-  });
-}
-
-function zkHandleRummageCardClick(noteId, drawerCtxId, event) {
-  if (event && event.target && event.target.closest && event.target.closest('[data-takeout-btn]')) {
-    event.stopPropagation();
-    zkOpenCard(noteId, drawerCtxId);
-    return;
+function zkGetSiteWheelSoundConfig() {
+  if (typeof siteConfig !== 'undefined' && siteConfig && siteConfig.wheelSoundConfig) {
+    const raw = siteConfig.wheelSoundConfig;
+    return {
+      defaultMode: ['tick', 'music', 'mute'].includes(raw.defaultMode) ? raw.defaultMode : 'tick',
+      instrument: ['musicbox', 'piano'].includes(raw.instrument) ? raw.instrument : 'musicbox',
+      activeMelodyId: String(raw.activeMelodyId || 'canon-d'),
+      customMelodies: Array.isArray(raw.customMelodies) ? raw.customMelodies : []
+    };
   }
-  if (zkIsTouchInteractionMode()) {
-    // Mobile: 1st tap pops the card up to confirm title & preview; 2nd tap takes it out
-    if (zkPeekedCardId !== String(noteId)) {
-      zkSetPeekedCard(noteId);
-      return;
+  return { defaultMode: 'tick', instrument: 'musicbox', activeMelodyId: 'canon-d', customMelodies: [] };
+}
+
+function zkGetAllMelodies() {
+  const cfg = zkGetSiteWheelSoundConfig();
+  const custom = (cfg.customMelodies || []).filter(m => m && m.id && m.name && m.notes).map(m => ({ ...m, builtin: false }));
+  return [...ZK_BUILTIN_MELODIES, ...custom];
+}
+
+function zkLoadVisitorAudioPref() {
+  try {
+    const raw = localStorage.getItem(ZK_WHEEL_AUDIO_PREF_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    return parsed;
+  } catch (_e) {
+    return null;
+  }
+}
+
+function zkSaveVisitorAudioPref(pref) {
+  try {
+    if (!pref) {
+      localStorage.removeItem(ZK_WHEEL_AUDIO_PREF_KEY);
+    } else {
+      localStorage.setItem(ZK_WHEEL_AUDIO_PREF_KEY, JSON.stringify(pref));
+    }
+  } catch (_e) {}
+}
+
+function zkGetEffectiveWheelAudio() {
+  const siteCfg = zkGetSiteWheelSoundConfig();
+  const all = zkGetAllMelodies();
+  const isAdmin = wsCanEditVault();
+  const local = isAdmin ? zkLoadVisitorAudioPref() : null;
+  let mode = (local && ['tick', 'music', 'mute'].includes(local.mode)) ? local.mode : siteCfg.defaultMode;
+  if (!isAdmin && !zkWheelSoundEnabled) {
+    mode = 'mute';
+  }
+  const instrument = (local && ['musicbox', 'piano'].includes(local.instrument)) ? local.instrument : siteCfg.instrument;
+  const reqMelodyId = (local && local.melodyId) ? local.melodyId : siteCfg.activeMelodyId;
+  const melody = all.find(m => m.id === reqMelodyId) || all[0];
+  return { mode, instrument, melodyId: melody.id, melody, siteCfg };
+}
+
+function zkToggleVisitorMute() {
+  zkWheelSoundEnabled = !zkWheelSoundEnabled;
+  try {
+    localStorage.setItem(ZK_WHEEL_SOUND_KEY, zkWheelSoundEnabled ? '1' : '0');
+  } catch (_e) {}
+  if (zkWheelSoundEnabled) {
+    zkTriggerWheelDetentFeedback(true);
+  }
+  wsRenderWorkspace();
+}
+
+function zkNoteNameToMidi(token) {
+  const s = String(token || '').trim();
+  if (!s || s === '-' || /^r$/i.test(s)) return null;
+  const m = s.match(/^([A-Ga-g])([#b♯♭]?)(-?\d)$/);
+  if (!m) return null;
+  const baseMap = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
+  let semitone = baseMap[m[1].toUpperCase()];
+  if (m[2] === '#' || m[2] === '♯') semitone += 1;
+  if (m[2] === 'b' || m[2] === '♭') semitone -= 1;
+  const octave = Number(m[3]);
+  const midi = (octave + 1) * 12 + semitone;
+  return (midi >= 21 && midi <= 108) ? midi : null;
+}
+
+function zkMidiToNoteName(midi) {
+  const names = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+  const n = Math.max(21, Math.min(108, Math.round(midi)));
+  const octave = Math.floor(n / 12) - 1;
+  return `${names[n % 12]}${octave}`;
+}
+
+function zkMidiToFreq(midi) {
+  return 440 * Math.pow(2, (midi - 69) / 12);
+}
+
+function zkParseMelodySteps(rawStr) {
+  const tokens = String(rawStr || '').split(/[\s,;|\n]+/).filter(Boolean);
+  const steps = [];
+  for (const t of tokens) {
+    const parts = t.split('+').map(p => zkNoteNameToMidi(p)).filter(m => m !== null);
+    if (parts.length > 0) {
+      parts.sort((a, b) => a - b); // Roll chords gently low -> high
+      steps.push(parts);
+      if (steps.length >= 256) break;
     }
   }
-  // Desktop (already pops up on hover): 1 click immediately takes it out
-  zkOpenCard(noteId, drawerCtxId);
+  return steps;
 }
 
-function zkHandleRummageHover(noteId) {
-  if (zkIsTouchInteractionMode()) return;
-  zkSetPeekedCard(noteId);
+function zkParseMelodyNotes(rawStr) {
+  return zkParseMelodySteps(rawStr).map(chord => chord[chord.length - 1]);
 }
 
-function zkBindRummageScrollOnce() {
-  if (zkScrollListenerBound) return;
-  zkScrollListenerBound = true;
-  window.addEventListener('scroll', () => {
-    if (!zkIsTouchInteractionMode()) return;
-    if (!wsIsWorkspaceVisible() || (!wsCanEditVault() ? false : wsViewSurface === 'obsidian')) return;
-    if (zkActiveCardId) return;
-    if (zkScrollRafPending) return;
-    zkScrollRafPending = true;
-    requestAnimationFrame(() => {
-      zkScrollRafPending = false;
-      const stack = document.querySelector('.zk-rummage-stack');
-      if (!stack) return;
-      const cards = Array.from(stack.querySelectorAll('.zk-rummage-card[data-card-id]'));
-      if (!cards.length) return;
-      const focusY = window.innerHeight * 0.4;
-      let bestId = null;
-      let bestDist = Infinity;
-      for (const card of cards) {
-        const rect = card.getBoundingClientRect();
-        if (rect.bottom < 80 || rect.top > window.innerHeight - 40) continue;
-        const tabCenterY = rect.top + 28;
-        const dist = Math.abs(tabCenterY - focusY);
-        if (dist < bestDist) {
-          bestDist = dist;
-          bestId = card.getAttribute('data-card-id');
+/* Zero-Dependency Standard MIDI File (SMF Type 0 / Type 1) Lead-Melody Extractor */
+function zkParseMidiFileToNotes(arrayBuffer) {
+  const view = new DataView(arrayBuffer);
+  const len = view.byteLength;
+  if (len < 14) throw new Error('Invalid MIDI file');
+  const readStr = (off, n) => {
+    let s = '';
+    for (let i = 0; i < n && off + i < len; i++) s += String.fromCharCode(view.getUint8(off + i));
+    return s;
+  };
+  if (readStr(0, 4) !== 'MThd') throw new Error('Not a standard MIDI (.mid) file');
+  const headerLen = view.getUint32(4, false);
+  const numTracks = view.getUint16(10, false);
+  let offset = 8 + headerLen;
+
+  const readVarLen = (posRef) => {
+    let val = 0;
+    while (posRef.p < len) {
+      const b = view.getUint8(posRef.p++);
+      val = (val << 7) | (b & 0x7f);
+      if ((b & 0x80) === 0) break;
+    }
+    return val;
+  };
+
+  let bestTrackNotes = [];
+  let bestScore = -1;
+
+  for (let t = 0; t < numTracks && offset + 8 <= len; t++) {
+    const chunkId = readStr(offset, 4);
+    const chunkLen = view.getUint32(offset + 4, false);
+    const trackStart = offset + 8;
+    const trackEnd = Math.min(len, trackStart + chunkLen);
+    offset = trackEnd;
+    if (chunkId !== 'MTrk') continue;
+
+    const posRef = { p: trackStart };
+    let tick = 0;
+    let runningStatus = 0;
+    const noteEvents = [];
+
+    while (posRef.p < trackEnd) {
+      const delta = readVarLen(posRef);
+      tick += delta;
+      if (posRef.p >= trackEnd) break;
+      let status = view.getUint8(posRef.p);
+      if (status < 0x80) {
+        if (!runningStatus) break;
+        status = runningStatus;
+      } else {
+        posRef.p += 1;
+        if (status < 0xf0) runningStatus = status;
+      }
+      if (status === 0xff) {
+        if (posRef.p >= trackEnd) break;
+        posRef.p += 1; // meta type
+        const mLen = readVarLen(posRef);
+        posRef.p = Math.min(trackEnd, posRef.p + mLen);
+      } else if (status === 0xf0 || status === 0xf7) {
+        const sLen = readVarLen(posRef);
+        posRef.p = Math.min(trackEnd, posRef.p + sLen);
+      } else {
+        const cmd = status & 0xf0;
+        const ch = status & 0x0f;
+        const dataLen = (cmd === 0xc0 || cmd === 0xd0) ? 1 : 2;
+        if (posRef.p + dataLen > trackEnd) break;
+        const d1 = view.getUint8(posRef.p++);
+        const d2 = dataLen === 2 ? view.getUint8(posRef.p++) : 0;
+        if (cmd === 0x90 && d2 > 0 && ch !== 9) {
+          noteEvents.push({ tick, midi: d1 });
         }
       }
-      if (bestId && bestId !== zkPeekedCardId) {
-        zkSetPeekedCard(bestId);
+    }
+
+    if (noteEvents.length > 0) {
+      const avgPitch = noteEvents.reduce((acc, e) => acc + e.midi, 0) / noteEvents.length;
+      const score = noteEvents.length * (avgPitch >= 55 ? 1.25 : 0.7);
+      if (score > bestScore) {
+        bestScore = score;
+        bestTrackNotes = noteEvents;
       }
+    }
+  }
+
+  if (bestTrackNotes.length === 0) throw new Error('No melodic notes found in MIDI file');
+  // Keep highest pitch on simultaneous chord ticks to extract a crisp lead line
+  const byTick = new Map();
+  for (const ev of bestTrackNotes) {
+    const prev = byTick.get(ev.tick);
+    if (prev === undefined || ev.midi > prev) byTick.set(ev.tick, ev.midi);
+  }
+  const sortedTicks = Array.from(byTick.keys()).sort((a, b) => a - b);
+  return sortedTicks.slice(0, 160).map(tk => zkMidiToNoteName(byTick.get(tk)));
+}
+
+function zkToggleSoundMenu(evt) {
+  if (evt && typeof evt.stopPropagation === 'function') evt.stopPropagation();
+  zkSoundMenuOpen = !zkSoundMenuOpen;
+  if (!zkSoundMenuOpen) zkMelodyAddOpen = false;
+  if (zkSoundMenuOpen) zkSoundSaveState = '';
+  if (!zkSoundMenuDocBound) {
+    zkSoundMenuDocBound = true;
+    document.addEventListener('pointerdown', (e) => {
+      if (!zkSoundMenuOpen) return;
+      if (e.target && e.target.closest && e.target.closest('.zk-sound-wrap')) return;
+      zkSoundMenuOpen = false;
+      zkMelodyAddOpen = false;
+      wsRenderWorkspace();
     });
-  }, { passive: true });
+  }
+  wsRenderWorkspace();
+}
+
+function zkSelectWheelAudioMode(mode, instrument = null) {
+  const cur = zkGetEffectiveWheelAudio();
+  const nextPref = {
+    mode,
+    instrument: instrument || cur.instrument,
+    melodyId: cur.melodyId
+  };
+  zkSaveVisitorAudioPref(nextPref);
+  zkWheelSoundEnabled = mode !== 'mute';
+  zkSoundSaveState = '';
+  if (mode === 'tick') {
+    zkTriggerWheelDetentFeedback(true);
+  } else if (mode === 'music') {
+    zkPreviewMelodyNotes(cur.melody, nextPref.instrument, 8);
+  }
+  wsRenderWorkspace();
+}
+
+function zkSelectWheelMelody(melodyId) {
+  const cur = zkGetEffectiveWheelAudio();
+  const all = zkGetAllMelodies();
+  const target = all.find(m => m.id === melodyId) || all[0];
+  zkSaveVisitorAudioPref({
+    mode: 'music',
+    instrument: cur.instrument,
+    melodyId: target.id
+  });
+  zkMelodyNoteIdx = 0;
+  zkSoundSaveState = '';
+  zkPreviewMelodyNotes(target, cur.instrument, 8);
+  wsRenderWorkspace();
+}
+
+function zkPreviewMelodyNotes(melodyObj, instrument, maxSteps = 8) {
+  zkPreviewTimers.forEach(id => clearTimeout(id));
+  zkPreviewTimers = [];
+  const steps = zkParseMelodySteps(melodyObj && melodyObj.notes).slice(0, maxSteps);
+  if (steps.length === 0) return;
+  const ctx = zkEnsureWheelAudioContext();
+  if (!ctx) return;
+  const stepMs = steps.length >= 6 ? 420 : 280;
+  steps.forEach((chord, i) => {
+    const tid = setTimeout(() => zkPlayMusicalStep(chord, instrument), i * stepMs);
+    zkPreviewTimers.push(tid);
+  });
+}
+
+async function zkSaveWheelAudioSiteDefault() {
+  if (!wsCanEditVault() || typeof saveWheelSoundConfigToCloud !== 'function') return;
+  const cur = zkGetEffectiveWheelAudio();
+  zkSoundSaveState = 'Saving...';
+  wsRenderWorkspace();
+  try {
+    const res = await saveWheelSoundConfigToCloud({
+      defaultMode: cur.mode,
+      instrument: cur.instrument,
+      activeMelodyId: cur.melodyId,
+      customMelodies: cur.siteCfg.customMelodies || []
+    });
+    if (!res || !res.ok) throw new Error((res && res.error) || 'Failed to save');
+    zkSoundSaveState = 'Saved ✓';
+  } catch (err) {
+    zkSoundSaveState = err.message || 'Save failed';
+  }
+  wsRenderWorkspace();
+}
+
+function zkToggleAddMelodyForm() {
+  zkMelodyAddOpen = !zkMelodyAddOpen;
+  if (zkMelodyAddOpen) zkMelodyDraft = { name: '', notes: '', status: '' };
+  wsRenderWorkspace();
+}
+
+function zkSyncMelodyDraftInputs() {
+  const nameEl = document.getElementById('zk-melody-name-input');
+  const notesEl = document.getElementById('zk-melody-notes-input');
+  if (nameEl) zkMelodyDraft.name = nameEl.value;
+  if (notesEl) zkMelodyDraft.notes = notesEl.value;
+}
+
+function zkHandleMidiFileImport(event) {
+  const file = event && event.target && event.target.files ? event.target.files[0] : null;
+  if (!file) return;
+  zkSyncMelodyDraftInputs();
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const notesArr = zkParseMidiFileToNotes(reader.result);
+      zkMelodyDraft.notes = notesArr.join(' ');
+      if (!zkMelodyDraft.name.trim()) {
+        zkMelodyDraft.name = file.name.replace(/\.(mid|midi)$/i, '').replace(/[_-]+/g, ' ').trim().slice(0, 44);
+      }
+      zkMelodyDraft.status = `Imported ${notesArr.length} notes from .mid`;
+      wsRenderWorkspace();
+    } catch (err) {
+      zkMelodyDraft.status = err.message || 'Failed to parse MIDI file';
+      wsRenderWorkspace();
+    }
+  };
+  reader.readAsArrayBuffer(file);
+}
+
+function zkPreviewDraftMelody() {
+  zkSyncMelodyDraftInputs();
+  const cur = zkGetEffectiveWheelAudio();
+  const midis = zkParseMelodyNotes(zkMelodyDraft.notes);
+  if (midis.length === 0) {
+    zkMelodyDraft.status = 'No valid notes found (e.g. F#5 E5 D5)';
+    wsRenderWorkspace();
+    return;
+  }
+  zkPreviewMelodyNotes({ notes: zkMelodyDraft.notes }, cur.instrument, 6);
+}
+
+async function zkSaveCustomMelody() {
+  if (!wsCanEditVault() || typeof saveWheelSoundConfigToCloud !== 'function') return;
+  zkSyncMelodyDraftInputs();
+  const name = String(zkMelodyDraft.name || '').trim().slice(0, 48);
+  const parsedMidis = zkParseMelodyNotes(zkMelodyDraft.notes);
+  if (!name) {
+    zkMelodyDraft.status = 'Please enter a song title';
+    wsRenderWorkspace();
+    return;
+  }
+  if (parsedMidis.length === 0) {
+    zkMelodyDraft.status = 'Please import a .mid file or paste valid notes';
+    wsRenderWorkspace();
+    return;
+  }
+  const cleanNotes = parsedMidis.map(zkMidiToNoteName).join(' ');
+  const cur = zkGetEffectiveWheelAudio();
+  const newId = `m-${Date.now().toString(36)}`;
+  const nextCustom = [...(cur.siteCfg.customMelodies || []).slice(0, 15), { id: newId, name, notes: cleanNotes }];
+  zkMelodyDraft.status = 'Saving to cloud...';
+  wsRenderWorkspace();
+  try {
+    const res = await saveWheelSoundConfigToCloud({
+      defaultMode: cur.mode === 'mute' ? 'music' : cur.mode,
+      instrument: cur.instrument,
+      activeMelodyId: newId,
+      customMelodies: nextCustom
+    });
+    if (!res || !res.ok) throw new Error((res && res.error) || 'Failed to save melody');
+    zkSaveVisitorAudioPref({ mode: 'music', instrument: cur.instrument, melodyId: newId });
+    zkMelodyNoteIdx = 0;
+    zkMelodyAddOpen = false;
+    zkSoundSaveState = 'Saved ✓';
+    zkPreviewMelodyNotes({ notes: cleanNotes }, cur.instrument, 4);
+  } catch (err) {
+    zkMelodyDraft.status = err.message || 'Save failed';
+  }
+  wsRenderWorkspace();
+}
+
+async function zkDeleteCustomMelody(melodyId, evt) {
+  if (evt && typeof evt.stopPropagation === 'function') evt.stopPropagation();
+  if (!wsCanEditVault() || typeof saveWheelSoundConfigToCloud !== 'function') return;
+  const cur = zkGetEffectiveWheelAudio();
+  const nextCustom = (cur.siteCfg.customMelodies || []).filter(m => m.id !== melodyId);
+  const nextActive = cur.siteCfg.activeMelodyId === melodyId ? 'canon-d' : cur.siteCfg.activeMelodyId;
+  try {
+    await saveWheelSoundConfigToCloud({
+      defaultMode: cur.siteCfg.defaultMode,
+      instrument: cur.siteCfg.instrument,
+      activeMelodyId: nextActive,
+      customMelodies: nextCustom
+    });
+    if (cur.melodyId === melodyId) {
+      zkSaveVisitorAudioPref({ mode: cur.mode, instrument: cur.instrument, melodyId: 'canon-d' });
+    }
+  } catch (_e) {}
+  wsRenderWorkspace();
+}
+
+function zkToggleWheelSound() {
+  const cur = zkGetEffectiveWheelAudio();
+  const nextMode = cur.mode === 'mute' ? 'tick' : 'mute';
+  zkSelectWheelAudioMode(nextMode);
+}
+
+function zkEnsureWheelAudioContext() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return null;
+    if (!zkWheelAudioCtx) {
+      zkWheelAudioCtx = new AudioCtx();
+    }
+    if (zkWheelAudioCtx.state === 'suspended') {
+      zkWheelAudioCtx.resume().catch(() => {});
+    }
+    return zkWheelAudioCtx;
+  } catch (_e) {
+    return null;
+  }
+}
+
+function zkPlaySingleVoice(ctx, midiNote, startTime, volumeScale, instrument) {
+  const freq = zkMidiToFreq(midiNote);
+  if (instrument === 'piano') {
+    // Soft Felt Piano: warm triangle + soft octave + gentle sweeping lowpass
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(1650, startTime);
+    filter.frequency.exponentialRampToValueAtTime(480, startTime + 1.35);
+    filter.connect(ctx.destination);
+
+    const master = ctx.createGain();
+    master.gain.setValueAtTime(0.0001, startTime);
+    master.gain.linearRampToValueAtTime(0.088 * volumeScale, startTime + 0.012);
+    master.gain.exponentialRampToValueAtTime(0.0005, startTime + 1.65);
+    master.connect(filter);
+
+    const osc1 = ctx.createOscillator();
+    osc1.type = 'triangle';
+    osc1.frequency.setValueAtTime(freq, startTime);
+    osc1.connect(master);
+
+    const osc2 = ctx.createOscillator();
+    osc2.type = 'sine';
+    osc2.frequency.setValueAtTime(freq * 2, startTime);
+    const g2 = ctx.createGain();
+    g2.gain.setValueAtTime(0.16, startTime);
+    osc2.connect(g2);
+    g2.connect(master);
+
+    osc1.start(startTime);
+    osc2.start(startTime);
+    osc1.stop(startTime + 1.75);
+    osc2.stop(startTime + 1.75);
+  } else {
+    // Crystalline Music Box: pure sine + delicate harmonic + subtle tine attack
+    const master = ctx.createGain();
+    master.gain.setValueAtTime(0.0001, startTime);
+    master.gain.linearRampToValueAtTime(0.082 * volumeScale, startTime + 0.0035);
+    master.gain.exponentialRampToValueAtTime(0.0004, startTime + 1.4);
+    master.connect(ctx.destination);
+
+    const osc1 = ctx.createOscillator();
+    osc1.type = 'sine';
+    osc1.frequency.setValueAtTime(freq, startTime);
+    osc1.connect(master);
+
+    const osc2 = ctx.createOscillator();
+    osc2.type = 'sine';
+    osc2.frequency.setValueAtTime(freq * 2, startTime);
+    const g2 = ctx.createGain();
+    g2.gain.setValueAtTime(0.22, startTime);
+    g2.gain.exponentialRampToValueAtTime(0.0008, startTime + 0.45);
+    osc2.connect(g2);
+    g2.connect(master);
+
+    const tine = ctx.createOscillator();
+    tine.type = 'sine';
+    tine.frequency.setValueAtTime(Math.min(12000, freq * 4.01), startTime);
+    const gt = ctx.createGain();
+    gt.gain.setValueAtTime(0.075, startTime);
+    gt.gain.exponentialRampToValueAtTime(0.0005, startTime + 0.04);
+    tine.connect(gt);
+    gt.connect(master);
+
+    osc1.start(startTime);
+    osc2.start(startTime);
+    tine.start(startTime);
+    osc1.stop(startTime + 1.45);
+    osc2.stop(startTime + 0.5);
+    tine.stop(startTime + 0.055);
+  }
+}
+
+function zkPlayMusicalStep(midiList, instrument = 'musicbox') {
+  if (typeof isVinylPlaying !== 'undefined' && isVinylPlaying) return;
+  const ctx = zkEnsureWheelAudioContext();
+  if (!ctx || ctx.state !== 'running') return;
+  const list = Array.isArray(midiList) ? midiList : [midiList];
+  if (list.length === 0) return;
+  try {
+    const baseTime = ctx.currentTime;
+    const count = list.length;
+    list.forEach((midi, idx) => {
+      if (typeof midi !== 'number' || !Number.isFinite(midi)) return;
+      const isLead = idx === count - 1;
+      const volumeScale = isLead ? 1.0 : 0.42;
+      const stagger = idx * 0.016; // Delicate upward rolled chord (16ms per voice)
+      zkPlaySingleVoice(ctx, midi, baseTime + stagger, volumeScale, instrument);
+    });
+  } catch (_e) {}
+}
+
+function zkPlayMusicalNote(midiNote, bassMidi = null, instrument = 'musicbox') {
+  const list = bassMidi !== null ? [bassMidi, midiNote] : [midiNote];
+  zkPlayMusicalStep(list, instrument);
+}
+
+function zkTriggerWheelDetentFeedback(forceAudio = false) {
+  const now = performance.now ? performance.now() : Date.now();
+  if (!forceAudio && now - zkWheelLastTickAt < 38) return;
+  zkWheelLastTickAt = now;
+
+  const audio = zkGetEffectiveWheelAudio();
+  if (audio.mode === 'mute') return;
+
+  // Android haptic micro-pulse (ignored cleanly on iOS Safari)
+  try {
+    if (navigator && typeof navigator.vibrate === 'function') {
+      navigator.vibrate(audio.mode === 'tick' ? 8 : 5);
+    }
+  } catch (_e) {}
+
+  if (audio.mode === 'music') {
+    const steps = zkParseMelodySteps(audio.melody && audio.melody.notes);
+    if (steps.length === 0) return;
+    const stepIdx = zkMelodyNoteIdx % steps.length;
+    zkMelodyNoteIdx = (stepIdx + 1) % steps.length;
+    zkPlayMusicalStep(steps[stepIdx], audio.instrument);
+    return;
+  }
+
+  // Default: Ultra-subtle iOS Picker mechanical "tock" sound (0 KB Web Audio synthesis)
+  const ctx = zkEnsureWheelAudioContext();
+  if (!ctx || ctx.state !== 'running') return;
+  try {
+    const t0 = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(1480, t0);
+    osc.frequency.exponentialRampToValueAtTime(520, t0 + 0.015);
+    gain.gain.setValueAtTime(0.055, t0);
+    gain.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.018);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(t0);
+    osc.stop(t0 + 0.02);
+  } catch (_e) {}
+}
+
+function zkApplyWheelTransforms(triggerDetent = true) {
+  const viewport = document.getElementById('zk-wheel-viewport');
+  if (!viewport) return;
+  const cards = viewport.querySelectorAll('.zk-wheel-card[data-wheel-idx]');
+  const total = cards.length;
+  zkWheelTotalCount = total;
+  if (!total) return;
+
+  const activeIdx = Math.max(0, Math.min(total - 1, Math.round(zkWheelPos)));
+  if (triggerDetent && zkWheelLastDetentIdx !== -1 && activeIdx !== zkWheelLastDetentIdx) {
+    zkTriggerWheelDetentFeedback(false);
+  }
+  zkWheelLastDetentIdx = activeIdx;
+
+  cards.forEach((el) => {
+    const idx = Number(el.getAttribute('data-wheel-idx'));
+    const d = idx - zkWheelPos;
+    const absD = Math.abs(d);
+    if (absD > 4.2) {
+      el.style.opacity = '0';
+      el.style.visibility = 'hidden';
+      el.style.pointerEvents = 'none';
+      el.classList.remove('is-wheel-center');
+      return;
+    }
+    const sign = d < 0 ? -1 : 1;
+    const y = absD <= 1 ? d * 94 : sign * (94 + (absD - 1) * 50);
+    const scale = Math.max(0.76, 1.0 - absD * 0.072);
+    const rotateX = absD < 0.08 ? 0 : Math.max(-34, Math.min(34, -d * 11));
+    const opacity = absD < 0.42 ? 1 : Math.max(0.06, 0.72 - absD * 0.2);
+    const zIndex = 60 - Math.round(absD * 10);
+    const isCenter = idx === activeIdx;
+
+    el.style.visibility = 'visible';
+    el.style.pointerEvents = 'auto';
+    el.style.zIndex = String(zIndex);
+    el.style.opacity = opacity.toFixed(3);
+    el.style.transform = `translate3d(-50%, calc(-50% + ${y.toFixed(1)}px), 0) perspective(1100px) rotateX(${rotateX.toFixed(1)}deg) scale(${scale.toFixed(3)})`;
+    el.classList.toggle('is-wheel-center', isCenter);
+    if (isCenter) {
+      zkPeekedCardId = el.getAttribute('data-card-id') || zkPeekedCardId;
+    }
+  });
+
+  // Update right-edge minimal tick ruler & counter
+  const ticks = document.querySelectorAll('.zk-wheel-tick[data-tick-idx]');
+  ticks.forEach((tk) => {
+    const tIdx = Number(tk.getAttribute('data-tick-idx'));
+    const dist = Math.abs(tIdx - activeIdx);
+    tk.classList.toggle('is-active', dist === 0);
+    tk.classList.toggle('is-near', dist === 1);
+  });
+  const counterEl = document.getElementById('zk-wheel-counter');
+  if (counterEl) {
+    counterEl.textContent = `${String(activeIdx + 1).padStart(2, '0')} / ${String(total).padStart(2, '0')}`;
+  }
+}
+
+function zkStartWheelSpring() {
+  if (zkWheelRafId) return;
+  const step = () => {
+    const diff = zkWheelTarget - zkWheelPos;
+    if (Math.abs(diff) < 0.004) {
+      zkWheelPos = zkWheelTarget;
+      zkApplyWheelTransforms(true);
+      zkWheelRafId = null;
+      return;
+    }
+    zkWheelPos += diff * 0.24;
+    zkApplyWheelTransforms(true);
+    zkWheelRafId = requestAnimationFrame(step);
+  };
+  zkWheelRafId = requestAnimationFrame(step);
+}
+
+function zkRollWheelTo(targetIdx) {
+  const viewport = document.getElementById('zk-wheel-viewport');
+  const total = viewport ? viewport.querySelectorAll('.zk-wheel-card[data-wheel-idx]').length : zkWheelTotalCount;
+  if (total <= 0) return;
+  const clamped = Math.max(0, Math.min(total - 1, Math.round(targetIdx)));
+  zkWheelTarget = clamped;
+  zkEnsureWheelAudioContext();
+  zkStartWheelSpring();
 }
 
 function zkMovePeekByDelta(delta) {
-  const cards = Array.from(document.querySelectorAll('.zk-rummage-card[data-card-id]'));
-  if (!cards.length) return false;
-  const currentIdx = cards.findIndex(el => el.getAttribute('data-card-id') === zkPeekedCardId);
-  let nextIdx = currentIdx < 0 ? 0 : currentIdx + delta;
-  nextIdx = Math.max(0, Math.min(cards.length - 1, nextIdx));
-  const nextEl = cards[nextIdx];
-  const nextId = nextEl.getAttribute('data-card-id');
-  zkSetPeekedCard(nextId);
-  try {
-    nextEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-  } catch (_e) {}
+  const viewport = document.getElementById('zk-wheel-viewport');
+  if (!viewport) return false;
+  const total = viewport.querySelectorAll('.zk-wheel-card[data-wheel-idx]').length;
+  if (!total) return false;
+  const next = Math.max(0, Math.min(total - 1, Math.round(zkWheelTarget) + delta));
+  zkRollWheelTo(next);
   return true;
+}
+
+function zkHandleWheelCardClick(idx, noteId, drawerCtxId) {
+  zkEnsureWheelAudioContext();
+  const activeIdx = Math.round(zkWheelPos);
+  if (activeIdx === idx) {
+    zkOpenCard(noteId, drawerCtxId);
+  } else {
+    zkRollWheelTo(idx);
+  }
+}
+
+function zkMountWheelViewport() {
+  const viewport = document.getElementById('zk-wheel-viewport');
+  if (!viewport) return;
+  const cards = Array.from(viewport.querySelectorAll('.zk-wheel-card[data-wheel-idx]'));
+  const total = cards.length;
+  zkWheelTotalCount = total;
+  if (!total) return;
+
+  // Restore position on previously viewed card when coming back from Card Reader
+  let startIdx = Math.max(0, Math.min(total - 1, Math.round(zkWheelTarget)));
+  if (zkPeekedCardId) {
+    const found = cards.findIndex(el => el.getAttribute('data-card-id') === String(zkPeekedCardId));
+    if (found >= 0) startIdx = found;
+  }
+  zkWheelPos = startIdx;
+  zkWheelTarget = startIdx;
+  zkWheelLastDetentIdx = startIdx;
+  zkApplyWheelTransforms(false);
+
+  if (viewport.dataset.wheelBound === '1') return;
+  viewport.dataset.wheelBound = '1';
+
+  // Desktop mouse wheel / trackpad notch stepping — fully locked (ZERO page scroll leak!) + rubber-band edge bounce
+  viewport.addEventListener('wheel', (e) => {
+    const count = viewport.querySelectorAll('.zk-wheel-card[data-wheel-idx]').length;
+    if (count <= 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (count <= 1) return;
+
+    const dy = e.deltaY || 0;
+    if (Math.abs(dy) < 1) return;
+
+    const now = performance.now ? performance.now() : Date.now();
+    if (now < zkWheelStepLockUntil) {
+      zkWheelDeltaAccum = 0;
+      return;
+    }
+
+    const atTop = Math.round(zkWheelTarget) <= 0 && dy < 0;
+    const atBottom = Math.round(zkWheelTarget) >= count - 1 && dy > 0;
+    if (atTop || atBottom) {
+      // Gentle Apple rubber-band bounce at wheel edges without scrolling outer page
+      zkWheelDeltaAccum = 0;
+      zkWheelStepLockUntil = now + 220;
+      zkWheelPos = atTop ? -0.22 : (count - 1 + 0.22);
+      zkStartWheelSpring();
+      return;
+    }
+
+    zkEnsureWheelAudioContext();
+    zkWheelDeltaAccum += dy;
+    const threshold = 42;
+    if (Math.abs(zkWheelDeltaAccum) >= threshold) {
+      const step = zkWheelDeltaAccum > 0 ? 1 : -1;
+      zkWheelDeltaAccum = 0;
+      zkWheelStepLockUntil = now + 135;
+      zkRollWheelTo(Math.round(zkWheelTarget) + step);
+    }
+  }, { passive: false });
+
+  // Mobile touch scrubbing — locked inside wheel with inertia snap, rubber-band bounce & detent tick/vibrate
+  viewport.addEventListener('touchstart', (e) => {
+    if (!e.touches || e.touches.length !== 1) return;
+    const count = viewport.querySelectorAll('.zk-wheel-card[data-wheel-idx]').length;
+    if (count <= 1) return;
+    zkEnsureWheelAudioContext();
+    if (zkWheelRafId) {
+      cancelAnimationFrame(zkWheelRafId);
+      zkWheelRafId = null;
+    }
+    const y = e.touches[0].clientY;
+    const x = e.touches[0].clientX;
+    zkWheelDragState = { startX: x, startY: y, lastY: y, lastT: Date.now(), startPos: zkWheelPos, velocity: 0, moved: false };
+  }, { passive: true });
+
+  viewport.addEventListener('touchmove', (e) => {
+    if (!zkWheelDragState || !e.touches || e.touches.length !== 1) return;
+    const count = viewport.querySelectorAll('.zk-wheel-card[data-wheel-idx]').length;
+    const y = e.touches[0].clientY;
+    const x = e.touches[0].clientX;
+    const totalDy = zkWheelDragState.startY - y;
+    const totalDx = zkWheelDragState.startX - x;
+    if (!zkWheelDragState.moved && (Math.abs(totalDy) > 3 || Math.abs(totalDx) > 3)) {
+      if (Math.abs(totalDy) >= Math.abs(totalDx)) {
+        zkWheelDragState.moved = true;
+      } else {
+        zkWheelDragState = null;
+        return;
+      }
+    }
+    if (!zkWheelDragState.moved) return;
+
+    e.preventDefault();
+    e.stopPropagation();
+
+    const rawPos = zkWheelDragState.startPos + totalDy / 64;
+    const clampedPos = rawPos < 0
+      ? Math.max(-0.28, rawPos * 0.35)
+      : (rawPos > count - 1 ? Math.min(count - 1 + 0.28, count - 1 + (rawPos - (count - 1)) * 0.35) : rawPos);
+    const now = Date.now();
+    const dt = Math.max(8, now - zkWheelDragState.lastT);
+    zkWheelDragState.velocity = (zkWheelDragState.lastY - y) / dt;
+    zkWheelDragState.lastY = y;
+    zkWheelDragState.lastT = now;
+
+    zkWheelPos = clampedPos;
+    zkWheelTarget = Math.max(0, Math.min(count - 1, Math.round(clampedPos)));
+    zkApplyWheelTransforms(true);
+  }, { passive: false });
+
+  const finishDrag = () => {
+    if (!zkWheelDragState) return;
+    const count = viewport.querySelectorAll('.zk-wheel-card[data-wheel-idx]').length;
+    const momentum = zkWheelDragState.velocity * 1.4;
+    const snapped = Math.max(0, Math.min(count - 1, Math.round(zkWheelPos + momentum)));
+    zkWheelDragState = null;
+    zkRollWheelTo(snapped);
+  };
+  viewport.addEventListener('touchend', finishDrag, { passive: true });
+  viewport.addEventListener('touchcancel', finishDrag, { passive: true });
+
+  // Bind continuous harp-scrubbing on the right-side tick ruler!
+  const ruler = document.querySelector('.zk-wheel-ruler');
+  const ticksBox = ruler ? ruler.querySelector('.zk-wheel-ticks') : null;
+  if (ruler && ticksBox && ruler.dataset.rulerBound !== '1') {
+    ruler.dataset.rulerBound = '1';
+    const scrubToClientY = (clientY) => {
+      const rect = ticksBox.getBoundingClientRect();
+      const count = viewport.querySelectorAll('.zk-wheel-card[data-wheel-idx]').length;
+      if (count <= 1 || rect.height <= 0) return;
+      const ratio = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
+      const idx = Math.round(ratio * (count - 1));
+      if (idx !== Math.round(zkWheelTarget)) {
+        zkRollWheelTo(idx);
+      }
+    };
+    ruler.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      zkEnsureWheelAudioContext();
+      ruler.classList.add('is-ruler-scrubbing');
+      scrubToClientY(e.clientY);
+      const onMove = (ev) => scrubToClientY(ev.clientY);
+      const onEnd = () => {
+        ruler.classList.remove('is-ruler-scrubbing');
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onEnd);
+        window.removeEventListener('pointercancel', onEnd);
+      };
+      window.addEventListener('pointermove', onMove, { passive: true });
+      window.addEventListener('pointerup', onEnd);
+      window.addEventListener('pointercancel', onEnd);
+    });
+  }
+}
+
+function zkBindRummageScrollOnce() {
+  // Legacy no-op kept for safety; wheel handles its own events on #zk-wheel-viewport
+}
+
+function zkSetPeekedCard(noteId) {
+  const viewport = document.getElementById('zk-wheel-viewport');
+  if (!viewport) return;
+  const cards = Array.from(viewport.querySelectorAll('.zk-wheel-card[data-card-id]'));
+  const idx = cards.findIndex(el => el.getAttribute('data-card-id') === String(noteId));
+  if (idx >= 0) zkRollWheelTo(idx);
 }
 
 /* ========================================================================
@@ -639,9 +1557,10 @@ function zkExtractNoteTags(mdText) {
   return tags;
 }
 
-function zkBuildKeywordIndex(vault) {
+function zkBuildKeywordIndex(vault, notesPool = null) {
+  const pool = Array.isArray(notesPool) ? notesPool : wsGetVisibleNotes(vault);
   const map = new Map();
-  for (const n of (vault.notes || [])) {
+  for (const n of pool) {
     const tags = zkExtractNoteTags(n.content);
     for (const tag of tags) {
       const key = tag.toLowerCase();
@@ -654,19 +1573,28 @@ function zkBuildKeywordIndex(vault) {
   return Array.from(map.values()).sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
 }
 
-function zkGetDrawersList(vault) {
+function zkCleanFolderDisplayName(rawName) {
+  const s = String(rawName || '').trim();
+  const stripped = s.replace(/^\d+[\s._\-]+/, '').trim();
+  return stripped || s || 'Inbox';
+}
+
+function zkGetDrawersList(vault, canEdit = wsCanEditVault()) {
+  const visibleNotes = wsGetVisibleNotes(vault, canEdit);
   const sortedFolders = wsSortFolders(vault.folders || []);
   const drawers = sortedFolders.map(f => ({
     id: f.id,
-    name: f.name || 'Untitled Folder',
+    rawName: f.name || 'Untitled Folder',
+    name: zkCleanFolderDisplayName(f.name || 'Untitled Folder'),
     kind: 'folder',
-    notes: zkSortCardsWithLuhmann((vault.notes || []).filter(n => n.folderId === f.id))
+    notes: zkSortCardsWithLuhmann(visibleNotes.filter(n => n.folderId === f.id))
   }));
-  const looseNotes = zkSortCardsWithLuhmann((vault.notes || []).filter(n => !n.folderId));
+  const looseNotes = zkSortCardsWithLuhmann(visibleNotes.filter(n => !n.folderId));
   if (looseNotes.length > 0 || drawers.length === 0) {
     drawers.push({
       id: '__inbox__',
-      name: 'Inbox · Loose Cards',
+      rawName: 'Inbox',
+      name: 'Inbox',
       kind: 'inbox',
       notes: looseNotes
     });
@@ -674,23 +1602,23 @@ function zkGetDrawersList(vault) {
   return drawers;
 }
 
-function zkResolveActiveDrawer(vault) {
-  const drawers = zkGetDrawersList(vault);
-  const allSorted = zkSortCardsWithLuhmann(vault.notes || []);
-  const starredNotes = zkSortCardsWithLuhmann((vault.notes || []).filter(n => n.bookmarked));
+function zkResolveActiveDrawer(vault, canEdit = wsCanEditVault()) {
+  const drawers = zkGetDrawersList(vault, canEdit);
+  const visibleNotes = wsGetVisibleNotes(vault, canEdit);
+  const allSorted = zkSortCardsWithLuhmann(visibleNotes);
+  const starredNotes = zkSortCardsWithLuhmann(visibleNotes.filter(n => n.bookmarked));
+  const hubNotes = zkSortCardsWithLuhmann(visibleNotes.filter(n => wsNormalizeZettelType(n.zettelType) === 'hub'));
 
-  if (!zkOpenDrawerId) {
-    const firstNonEmpty = drawers.find(d => d.notes.length > 0) || drawers[0];
-    if (firstNonEmpty) {
-      zkOpenDrawerId = firstNonEmpty.id;
-      return firstNonEmpty;
-    }
-  }
-  if (zkOpenDrawerId === '__all__') {
-    return { id: '__all__', name: 'All Cards', kind: 'all', notes: allSorted };
+  // Plan B: Pure Zettelkasten single living card flow defaults to ALL cards
+  if (!zkOpenDrawerId || zkOpenDrawerId === '__all__') {
+    zkOpenDrawerId = '__all__';
+    return { id: '__all__', name: 'All', kind: 'all', notes: allSorted };
   }
   if (zkOpenDrawerId === '__starred__') {
-    return { id: '__starred__', name: '★ Starred', kind: 'starred', notes: starredNotes };
+    return { id: '__starred__', name: 'Starred', kind: 'starred', notes: starredNotes };
+  }
+  if (zkOpenDrawerId === '__hubs__') {
+    return { id: '__hubs__', name: 'Hubs', kind: 'hubs', notes: hubNotes };
   }
   if (typeof zkOpenDrawerId === 'string' && zkOpenDrawerId.startsWith('tag:')) {
     const targetTag = zkOpenDrawerId.slice(4);
@@ -698,23 +1626,21 @@ function zkResolveActiveDrawer(vault) {
     const matched = allSorted.filter(n => zkExtractNoteTags(n.content).some(t => t.toLowerCase() === lowTarget));
     return { id: zkOpenDrawerId, name: targetTag, kind: 'tag', notes: matched };
   }
-  return drawers.find(d => d.id === zkOpenDrawerId) || drawers[0] || { id: '__inbox__', name: 'Inbox · Loose Cards', kind: 'inbox', notes: [] };
+  return drawers.find(d => d.id === zkOpenDrawerId) || { id: '__all__', name: 'All', kind: 'all', notes: allSorted };
 }
 
 /* ========================================================================
-   RENDERERS: RUMMAGING STACK & LIFTED CARD READER (SMOKED GLASS)
+   RENDERERS: iOS GLASS FOCUS WHEEL & CLEAN GLASS CARD READER
    ======================================================================== */
-function zkBuildRummageCardHtml(note, idx, totalCount, poolNotes, drawerCtxId, showFolderBadge = false) {
+function zkBuildWheelCardHtml(note, idx, poolNotes, drawerCtxId, showFolderBadge = false) {
   const zid = zkNormalizeZettelId(note.zettelId);
   const depth = zkGetBranchDepth(note, poolNotes);
-  const excerpt = zkExtractPlainExcerpt(note.content, 130);
+  const excerpt = zkExtractPlainExcerpt(note.content, 118);
   const tags = zkExtractNoteTags(note.content).slice(0, 3);
   const stats = wsComputeReadingStats(note.content);
-  const linkCount = wsExtractWikilinkTitles(note.content).length;
-  const folderName = note.folderId ? wsGetFolderName(note.folderId) : '';
+  const folderName = note.folderId ? zkCleanFolderDisplayName(wsGetFolderName(note.folderId)) : '';
   const momentRefs = zkGetMomentsReferencingNote(note.id);
-  const isPeeked = zkPeekedCardId === String(note.id);
-  const toneIdx = (depth > 0 ? depth : idx) % 4;
+  const typeBadgesHtml = wsGetZettelTypeBadgeHtml(note, 'wheel');
   const safeId = wsEscapeAttr(note.id);
   const safeDrawerArg = drawerCtxId ? `'${wsEscapeAttr(drawerCtxId)}'` : 'null';
 
@@ -722,45 +1648,33 @@ function zkBuildRummageCardHtml(note, idx, totalCount, poolNotes, drawerCtxId, s
     <div
       role="button"
       tabindex="0"
+      data-wheel-idx="${idx}"
       data-card-id="${safeId}"
-      data-tab-tone="${toneIdx}"
-      data-branch-depth="${depth}"
-      onmouseenter="zkHandleRummageHover('${safeId}')"
-      onfocus="zkSetPeekedCard('${safeId}')"
-      onclick="zkHandleRummageCardClick('${safeId}', ${safeDrawerArg}, event)"
+      onclick="zkHandleWheelCardClick(${idx}, '${safeId}', ${safeDrawerArg})"
       onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();zkOpenCard('${safeId}', ${safeDrawerArg});}"
-      class="zk-rummage-card ${isPeeked ? 'is-peeked' : ''} ${idx === totalCount - 1 ? 'is-last-card' : ''}"
-      style="--stack-idx: ${idx}; --branch-depth: ${depth};"
+      class="zk-wheel-card ${note.isDraft ? 'is-wheel-draft' : ''}"
     >
-      <div class="zk-card-tab-notch" aria-hidden="true"></div>
-      <div class="zk-rummage-top-margin">
+      <div class="zk-wheel-card-head">
         <div class="flex items-center gap-2 min-w-0">
-          ${depth > 0 ? `<span class="zk-branch-glyph" aria-hidden="true">↳</span>` : ''}
-          <span class="zk-rummage-id">${zid ? escapeHtmlSafely(zid) : String(idx + 1).padStart(2, '0')}</span>
-          <span class="zk-rummage-title truncate">${escapeHtmlSafely(note.title || 'Untitled Note')}</span>
+          ${depth > 0 ? `<span class="zk-wheel-branch" aria-hidden="true">↳</span>` : ''}
+          ${zid ? `<span class="zk-wheel-zid">${escapeHtmlSafely(zid)}</span>` : ''}
+          <span class="zk-wheel-card-title truncate">${escapeHtmlSafely(note.title || 'Untitled Note')}</span>
           ${note.bookmarked ? `<span class="zk-card-star shrink-0" title="Starred">★</span>` : ''}
+          ${typeBadgesHtml}
         </div>
-        <div class="flex items-center gap-2 shrink-0">
-          ${showFolderBadge && folderName ? `<span class="zk-rummage-folder hidden sm:inline-flex">${escapeHtmlSafely(folderName)}</span>` : ''}
-          <button
-            type="button"
-            data-takeout-btn="1"
-            class="zk-takeout-pill"
-          >Take Out ↗</button>
-        </div>
+        ${showFolderBadge && folderName ? `<span class="zk-wheel-folder hidden sm:inline-flex">${escapeHtmlSafely(folderName)}</span>` : ''}
       </div>
 
-      <div class="zk-rummage-peek-body">
-        <p class="zk-rummage-excerpt">${escapeHtmlSafely(excerpt)}</p>
-        <div class="zk-rummage-foot">
-          <div class="flex flex-wrap items-center gap-1.5">
-            ${tags.map(t => `<span class="zk-card-tag">${escapeHtmlSafely(t)}</span>`).join('')}
+      <div class="zk-wheel-card-body">
+        <p class="zk-wheel-excerpt">${escapeHtmlSafely(excerpt)}</p>
+        <div class="zk-wheel-card-foot">
+          <div class="flex flex-wrap items-center gap-1.5 min-w-0">
+            ${tags.map(t => `<button type="button" onclick="event.stopPropagation(); zkOpenDrawer('tag:${wsEscapeAttr(t)}')" class="zk-card-tag is-clickable">${escapeHtmlSafely(t)}</button>`).join('')}
             ${momentRefs.length > 0 ? `<span class="zk-moment-ref-badge">✦ ${momentRefs.length} Moment${momentRefs.length > 1 ? 's' : ''}</span>` : ''}
           </div>
-          <div class="zk-card-meta">
+          <div class="zk-card-meta shrink-0">
             ${stats.minutes > 0 ? `<span>~${stats.minutes}m</span>` : ''}
-            ${linkCount > 0 ? `<span>[[${linkCount}]]</span>` : ''}
-            <span class="zk-peek-hint-touch">Tap again to open</span>
+            <span class="zk-wheel-open-cue">Open →</span>
           </div>
         </div>
       </div>
@@ -770,11 +1684,12 @@ function zkBuildRummageCardHtml(note, idx, totalCount, poolNotes, drawerCtxId, s
 
 function zkBuildDynamicBodyHtml(vault, canEdit) {
   const query = String(zkSearchQuery || '').trim().toLowerCase();
-  const allNotes = vault.notes || [];
-  const drawers = zkGetDrawersList(vault);
+  const allNotes = wsGetVisibleNotes(vault, canEdit);
+  const drawers = zkGetDrawersList(vault, canEdit);
   const starredNotes = zkSortCardsWithLuhmann(allNotes.filter(n => n.bookmarked));
-  const keywordIndex = zkBuildKeywordIndex(vault);
-  const activeDrawer = zkResolveActiveDrawer(vault);
+  const hubNotes = zkSortCardsWithLuhmann(allNotes.filter(n => wsNormalizeZettelType(n.zettelType) === 'hub'));
+  const keywordIndex = zkBuildKeywordIndex(vault, allNotes);
+  const activeDrawer = zkResolveActiveDrawer(vault, canEdit);
 
   if (!wsHasFetchedCloudVault && allNotes.length === 0) {
     return `
@@ -787,7 +1702,9 @@ function zkBuildDynamicBodyHtml(vault, canEdit) {
   // Lifted Card Reader View
   if (zkActiveCardId) {
     const activeNote = allNotes.find(n => String(n.id) === String(zkActiveCardId));
-    if (activeNote) {
+    if (!activeNote) {
+      zkActiveCardId = null;
+    } else {
       const idxInDrawer = activeDrawer.notes.findIndex(n => String(n.id) === String(activeNote.id));
       const prevNote = idxInDrawer > 0 ? activeDrawer.notes[idxInDrawer - 1] : null;
       const nextNote = (idxInDrawer >= 0 && idxInDrawer < activeDrawer.notes.length - 1) ? activeDrawer.notes[idxInDrawer + 1] : null;
@@ -797,12 +1714,16 @@ function zkBuildDynamicBodyHtml(vault, canEdit) {
       const outgoingTitles = wsExtractWikilinkTitles(activeNote.content);
       const outgoingResolved = outgoingTitles
         .map(t => ({ title: t, note: wsFindNoteByTitle(t) }))
-        .filter(item => Boolean(item.note));
-      const backlinks = wsGetBacklinksForNote(activeNote);
+        .filter(item => Boolean(item.note) && wsCanViewNote(item.note, canEdit));
+      const backlinks = wsGetBacklinksForNote(activeNote).filter(bn => wsCanViewNote(bn, canEdit));
       const momentRefs = zkGetMomentsReferencingNote(activeNote.id);
       const stats = wsComputeReadingStats(activeNote.content);
       const headings = wsExtractHeadings(activeNote.content);
       const renderedMd = wsRenderMarkdown(activeNote.content);
+      const readerTypeBadgesHtml = wsGetZettelTypeBadgeHtml(activeNote, 'reader');
+      const sourceHtml = activeNote.source
+        ? `<div class="zk-reader-source"><span class="zk-reader-source-label">Source</span><span class="opacity-45">·</span>${wsFormatSourceHtml(activeNote.source)}</div>`
+        : '';
 
       const trailNotes = zkThoughtTrail
         .map(tid => allNotes.find(n => String(n.id) === String(tid)))
@@ -926,24 +1847,23 @@ function zkBuildDynamicBodyHtml(vault, canEdit) {
         `
         : '';
 
+      const activeTopicName = activeNote.folderId ? zkCleanFolderDisplayName(wsGetFolderName(activeNote.folderId)) : (activeDrawer ? activeDrawer.name : 'Note');
       return `
         <article class="zk-card-reader">
-          <div class="zk-card-tab-notch is-reader-notch" aria-hidden="true"></div>
           <div class="zk-card-reader-top">
             <div class="flex flex-wrap items-center gap-2 min-w-0">
-              ${zid ? `<span class="zk-reader-zid">Card ${escapeHtmlSafely(zid)}</span>` : ''}
-              <span class="zk-reader-meta">${escapeHtmlSafely(activeDrawer.name)}${idxInDrawer >= 0 ? ` · ${String(idxInDrawer + 1).padStart(2, '0')} / ${String(activeDrawer.notes.length).padStart(2, '0')}` : ''}</span>
-              ${activeNote.bookmarked ? `<span class="zk-card-star">★ Starred</span>` : ''}
+              <span class="zk-topic-dot" aria-hidden="true"></span>
+              ${zid ? `<span class="zk-reader-zid">${escapeHtmlSafely(zid)}</span>` : ''}
+              <span class="zk-reader-meta">${escapeHtmlSafely(activeTopicName)} · ${escapeHtmlSafely(stats.label)}</span>
+              ${activeNote.bookmarked ? `<span class="zk-card-star">★</span>` : ''}
+              ${readerTypeBadgesHtml}
             </div>
-            <div class="flex flex-wrap items-center gap-2">
-              <span class="zk-reader-meta hidden sm:inline">${escapeHtmlSafely(stats.label)}</span>
-              <button
-                type="button"
-                onclick="wsCopyNoteShareLink('${wsEscapeAttr(activeNote.id)}', this)"
-                class="zk-tool-btn"
-                title="Copy shareable link to this card"
-              ><span>↗</span><span class="hidden sm:inline">Share</span></button>
-            </div>
+            <button
+              type="button"
+              onclick="wsCopyNoteShareLink('${wsEscapeAttr(activeNote.id)}', this)"
+              class="zk-share-link"
+              title="Copy shareable link to this card"
+            >↗ Share</button>
           </div>
 
           ${trailHtml}
@@ -951,6 +1871,7 @@ function zkBuildDynamicBodyHtml(vault, canEdit) {
 
           <header class="zk-card-reader-header">
             <h1 class="zk-card-reader-title">${escapeHtmlSafely(activeNote.title || 'Untitled Note')}</h1>
+            ${sourceHtml}
           </header>
 
           ${outlineHtml}
@@ -985,107 +1906,105 @@ function zkBuildDynamicBodyHtml(vault, canEdit) {
     }
   }
 
-  // Search Mode: Rummage matching cards across every drawer
-  let displayNotes = activeDrawer.notes;
-  let displayLabel = activeDrawer.name;
-  let showFolderBadge = activeDrawer.kind === 'all' || activeDrawer.kind === 'starred' || activeDrawer.kind === 'tag';
+  const displayNotes = activeDrawer.notes;
+  const showFolderBadge = activeDrawer.kind === 'all' || activeDrawer.kind === 'starred' || activeDrawer.kind === 'hubs' || activeDrawer.kind === 'tag';
 
-  if (query) {
-    displayNotes = zkSortCardsWithLuhmann(allNotes.filter(n =>
-      String(n.title || '').toLowerCase().includes(query) ||
-      String(n.zettelId || '').toLowerCase().includes(query) ||
-      String(n.content || '').toLowerCase().includes(query)
-    ));
-    displayLabel = `Search: “${zkSearchQuery.trim()}”`;
-    showFolderBadge = true;
-  }
-
-  const drawerSelectorStrip = zkDrawerMenuOpen
+  const topicsPanelHtml = zkDrawerMenuOpen
     ? `
-      <div class="zk-drawer-menu" role="tablist" aria-label="Choose a drawer">
-        ${drawers.map(d => `
-          <button
-            type="button"
-            onclick="zkOpenDrawer('${wsEscapeAttr(d.id)}')"
-            class="zk-drawer-pill ${activeDrawer.id === d.id && !query ? 'is-active' : ''}"
-          >
-            <span>${escapeHtmlSafely(d.name)}</span>
-            <span class="zk-drawer-pill-count">${d.notes.length}</span>
-          </button>
-        `).join('')}
-        ${starredNotes.length > 0 ? `
-          <button
-            type="button"
-            onclick="zkOpenDrawer('__starred__')"
-            class="zk-drawer-pill ${activeDrawer.id === '__starred__' && !query ? 'is-active' : ''}"
-          ><span>★ Starred</span><span class="zk-drawer-pill-count">${starredNotes.length}</span></button>
-        ` : ''}
-        <button
-          type="button"
-          onclick="zkOpenDrawer('__all__')"
-          class="zk-drawer-pill ${activeDrawer.id === '__all__' && !query ? 'is-active' : ''}"
-        ><span>All Cards</span><span class="zk-drawer-pill-count">${allNotes.length}</span></button>
-      </div>
-    `
-    : '';
-
-  const tagIndexStrip = (zkTagIndexOpen && keywordIndex.length > 0)
-    ? `
-      <div class="zk-keyword-index" aria-label="Keyword Tag Index">
-        <span class="zk-index-heading">Keyword Index</span>
-        <div class="zk-index-tags">
-          ${keywordIndex.map(item => `
+      <div class="zk-topics-panel" aria-label="Filter by topic or keyword">
+        <div class="zk-topics-row">
+          <span class="zk-topics-label">Topics</span>
+          ${hubNotes.length > 0 ? `
             <button
               type="button"
-              onclick="zkOpenDrawer('tag:${wsEscapeAttr(item.label)}')"
-              class="zk-index-tag ${activeDrawer.id === `tag:${item.label}` ? 'is-active' : ''}"
+              onclick="zkOpenDrawer('__hubs__')"
+              class="zk-drawer-pill is-hub-pill ${activeDrawer.id === '__hubs__' ? 'is-active' : ''}"
             >
-              <span>${escapeHtmlSafely(item.label)}</span>
-              <span class="opacity-55">${item.count}</span>
+              <span>Hubs</span>
+              <span class="zk-drawer-pill-count">${hubNotes.length}</span>
+            </button>
+          ` : ''}
+          ${drawers.map(d => `
+            <button
+              type="button"
+              onclick="zkOpenDrawer('${wsEscapeAttr(d.id)}')"
+              class="zk-drawer-pill ${activeDrawer.id === d.id ? 'is-active' : ''}"
+            >
+              <span>${escapeHtmlSafely(d.name)}</span>
+              <span class="zk-drawer-pill-count">${d.notes.length}</span>
             </button>
           `).join('')}
         </div>
+        ${keywordIndex.length > 0 ? `
+          <div class="zk-topics-row">
+            <span class="zk-topics-label">Tags</span>
+            ${keywordIndex.map(item => `
+              <button
+                type="button"
+                onclick="zkOpenDrawer('tag:${wsEscapeAttr(item.label)}')"
+                class="zk-index-tag ${activeDrawer.id === `tag:${item.label}` ? 'is-active' : ''}"
+              >
+                <span>${escapeHtmlSafely(item.label)}</span>
+                <span class="opacity-55">${item.count}</span>
+              </button>
+            `).join('')}
+          </div>
+        ` : ''}
       </div>
     `
     : '';
 
   const animClass = zkDrawerAnimateIn ? 'is-pulling-out' : '';
   zkDrawerAnimateIn = false;
+  const rulerTicksHtml = displayNotes.length > 1
+    ? `
+      <div class="zk-wheel-ruler" aria-hidden="true">
+        <div class="zk-wheel-ticks">
+          ${displayNotes.map((n, i) => `
+            <button
+              type="button"
+              tabindex="-1"
+              data-tick-idx="${i}"
+              title="${wsEscapeAttr(n.title || 'Card')}"
+              onclick="zkRollWheelTo(${i})"
+              class="zk-wheel-tick"
+            ></button>
+          `).join('')}
+        </div>
+        <span id="zk-wheel-counter" class="zk-wheel-counter">01 / ${String(displayNotes.length).padStart(2, '0')}</span>
+      </div>
+    `
+    : '';
 
   return `
-    ${drawerSelectorStrip}
-    ${tagIndexStrip}
-    <div class="zk-rummage-area ${animClass}">
-      <div class="zk-rummage-guide">
-        <span class="zk-guide-desktop">Hover tabs to rummage · Click to take out · ↑↓ / Enter</span>
-        <span class="zk-guide-mobile">Scroll or tap to pop up a card · Tap again to take out</span>
-      </div>
+    ${topicsPanelHtml}
+    <div class="zk-wheel-area ${animClass}">
       ${displayNotes.length > 0
-        ? `<div class="zk-rummage-stack">
-             ${displayNotes.map((n, i) => zkBuildRummageCardHtml(n, i, displayNotes.length, displayNotes, activeDrawer.id, showFolderBadge)).join('')}
-           </div>`
-        : `<div class="zk-empty-state">No cards in this drawer yet.</div>`
+        ? `
+          <div class="zk-wheel-stage">
+            <div class="zk-wheel-spotlight" aria-hidden="true"></div>
+            <div id="zk-wheel-viewport" class="zk-wheel-viewport" role="listbox" aria-label="Note cards wheel">
+              ${displayNotes.map((n, i) => zkBuildWheelCardHtml(n, i, displayNotes, activeDrawer.id, showFolderBadge)).join('')}
+            </div>
+            ${rulerTicksHtml}
+          </div>
+        `
+        : `<div class="zk-empty-state">No cards here yet.</div>`
       }
     </div>
   `;
 }
 
 function wsBuildZettelkastenHtml(vault, canEdit) {
-  zkBindRummageScrollOnce();
   zkEnsureMomentsLoadedForBackrefs();
-  const allNotes = vault.notes || [];
-  const keywordIndex = zkBuildKeywordIndex(vault);
-  const activeDrawer = zkResolveActiveDrawer(vault);
+  const allNotes = wsGetVisibleNotes(vault, canEdit);
+  if (zkActiveCardId && !allNotes.some(n => String(n.id) === String(zkActiveCardId))) {
+    zkActiveCardId = null;
+  }
+  const starredCount = allNotes.filter(n => n.bookmarked).length;
+  const activeDrawer = zkResolveActiveDrawer(vault, canEdit);
   const activeCard = zkActiveCardId ? allNotes.find(n => String(n.id) === String(zkActiveCardId)) : null;
-  const query = String(zkSearchQuery || '').trim();
-  const displayLabel = query ? `Search: “${query}”` : (activeDrawer ? activeDrawer.name : 'Slip-Box');
-  const displayCount = query
-    ? allNotes.filter(n =>
-        String(n.title || '').toLowerCase().includes(query.toLowerCase()) ||
-        String(n.zettelId || '').toLowerCase().includes(query.toLowerCase()) ||
-        String(n.content || '').toLowerCase().includes(query.toLowerCase())
-      ).length
-    : (activeDrawer ? activeDrawer.notes.length : 0);
+  const isTopicFiltered = activeDrawer && (activeDrawer.kind === 'folder' || activeDrawer.kind === 'inbox' || activeDrawer.kind === 'hubs' || activeDrawer.kind === 'tag');
 
   return `
     <div class="zk-shell">
@@ -1097,44 +2016,50 @@ function wsBuildZettelkastenHtml(vault, canEdit) {
             class="ios-glass-pill zk-pill-btn is-drawer"
           >
             <span aria-hidden="true">←</span>
-            <span class="truncate max-w-[180px]">${escapeHtmlSafely(activeDrawer ? activeDrawer.name : 'Drawer')}</span>
+            <span>Back</span>
           </button>
         ` : `
+          <div class="zk-seg-toggle" role="tablist" aria-label="Notes filter">
+            <button
+              type="button"
+              role="tab"
+              aria-selected="${activeDrawer.kind === 'all' ? 'true' : 'false'}"
+              onclick="zkOpenDrawer('__all__')"
+              class="zk-seg-btn ${activeDrawer.kind === 'all' ? 'is-active' : ''}"
+            >All</button>
+            ${starredCount > 0 ? `
+              <button
+                type="button"
+                role="tab"
+                aria-selected="${activeDrawer.kind === 'starred' ? 'true' : 'false'}"
+                onclick="zkOpenDrawer('__starred__')"
+                class="zk-seg-btn ${activeDrawer.kind === 'starred' ? 'is-active' : ''}"
+              >★ ${starredCount}</button>
+            ` : ''}
+          </div>
+
+          ${isTopicFiltered ? `
+            <button
+              type="button"
+              onclick="zkOpenDrawer('__all__')"
+              title="Clear topic filter"
+              class="ios-glass-pill zk-pill-btn is-active"
+            >
+              <span class="truncate max-w-[140px]">${escapeHtmlSafely(activeDrawer.name)}</span>
+              <span>✕</span>
+            </button>
+          ` : ''}
+
           <button
             type="button"
             onclick="zkToggleDrawerMenu()"
-            class="ios-glass-pill zk-pill-btn is-drawer ${zkDrawerMenuOpen ? 'is-active' : ''}"
+            class="ios-glass-pill zk-pill-btn ${zkDrawerMenuOpen ? 'is-active' : ''}"
             aria-expanded="${zkDrawerMenuOpen ? 'true' : 'false'}"
           >
-            <span class="zk-drawer-glyph" aria-hidden="true">▤</span>
-            <span class="truncate max-w-[165px]">${escapeHtmlSafely(displayLabel)}</span>
-            <span class="opacity-55 text-[10px]">${displayCount}</span>
+            <span>Topics</span>
             <span class="opacity-60 text-[10px]" aria-hidden="true">${zkDrawerMenuOpen ? '▴' : '▾'}</span>
           </button>
         `}
-
-        ${!activeCard && query ? `
-          <button type="button" onclick="zkClearSearch()" class="ios-glass-pill zk-pill-btn">✕ Clear</button>
-        ` : ''}
-
-        ${!activeCard && keywordIndex.length > 0 ? `
-          <button
-            type="button"
-            onclick="zkToggleTagIndex()"
-            class="ios-glass-pill zk-pill-btn ${zkTagIndexOpen || (activeDrawer && activeDrawer.kind === 'tag') ? 'is-active' : ''}"
-          ><span>#</span><span class="hidden sm:inline">Index</span><span class="opacity-60">${keywordIndex.length}</span></button>
-        ` : ''}
-
-        ${!activeCard ? `
-          <input
-            type="text"
-            value="${wsEscapeAttr(zkSearchQuery)}"
-            oninput="zkHandleSearchInput(this.value)"
-            placeholder="Search…"
-            aria-label="Search Zettelkasten cards"
-            class="zk-search-pill"
-          />
-        ` : ''}
 
         <button
           type="button"
@@ -1142,6 +2067,124 @@ function wsBuildZettelkastenHtml(vault, canEdit) {
           title="Open Butterfly Knowledge Graph"
           class="ios-glass-pill zk-pill-btn"
         ><span>✦</span><span class="hidden sm:inline">Graph</span></button>
+
+        ${!activeCard ? (() => {
+          const eff = zkGetEffectiveWheelAudio();
+          const modeIcon = eff.mode === 'music'
+            ? `<span aria-hidden="true" class="text-[12px] leading-none">♪</span>`
+            : (eff.mode === 'tick'
+              ? `<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path></svg>`
+              : `<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><line x1="23" y1="9" x2="17" y2="15"></line><line x1="17" y1="9" x2="23" y2="15"></line></svg>`);
+          // Visitors: strictly a single clean Mute / Unmute button (follows Admin's site default!)
+          if (!canEdit) {
+            return `
+              <button
+                type="button"
+                onclick="zkToggleVisitorMute()"
+                title="${eff.mode === 'mute' ? 'Unmute wheel sound' : 'Mute wheel sound'}"
+                aria-label="${eff.mode === 'mute' ? 'Unmute wheel sound' : 'Mute wheel sound'}"
+                class="ios-glass-pill zk-pill-btn ${eff.mode === 'mute' ? 'opacity-60' : ''}"
+              >${modeIcon}</button>
+            `;
+          }
+          // Admin: full Music Box / Soft Felt Piano / Haptic Tick / Melody & Site Default controls
+          const allMelodies = zkGetAllMelodies();
+          const isMusicActive = eff.mode === 'music';
+          const shortLabel = isMusicActive ? (eff.instrument === 'piano' ? 'Piano' : 'Box') : '';
+          return `
+            <div class="zk-sound-wrap">
+              <button
+                type="button"
+                onclick="zkToggleSoundMenu(event)"
+                title="Admin: Wheel sound & site default"
+                aria-label="Wheel sound and site default"
+                aria-expanded="${zkSoundMenuOpen ? 'true' : 'false'}"
+                class="ios-glass-pill zk-pill-btn ${eff.mode === 'mute' ? 'opacity-65' : ''} ${zkSoundMenuOpen ? 'is-active' : ''}"
+              >
+                ${modeIcon}
+                ${shortLabel ? `<span class="hidden sm:inline">${shortLabel}</span>` : ''}
+                <span class="opacity-55 text-[9px]" aria-hidden="true">${zkSoundMenuOpen ? '▴' : '▾'}</span>
+              </button>
+              ${zkSoundMenuOpen ? `
+                <div class="zk-sound-popover" role="menu" aria-label="Wheel sound settings">
+                  <div class="zk-sound-section-label">Wheel Feedback</div>
+                  <div class="zk-sound-options">
+                    <button type="button" onclick="zkSelectWheelAudioMode('tick')" class="zk-sound-option ${eff.mode === 'tick' ? 'is-active' : ''}">
+                      <span>◉ Haptic Tick</span>
+                      ${eff.siteCfg.defaultMode === 'tick' ? `<span class="zk-sound-default-tag">Default</span>` : ''}
+                    </button>
+                    <button type="button" onclick="zkSelectWheelAudioMode('music', 'musicbox')" class="zk-sound-option ${isMusicActive && eff.instrument === 'musicbox' ? 'is-active' : ''}">
+                      <span>♪ Music Box</span>
+                      ${eff.siteCfg.defaultMode === 'music' && eff.siteCfg.instrument === 'musicbox' ? `<span class="zk-sound-default-tag">Default</span>` : ''}
+                    </button>
+                    <button type="button" onclick="zkSelectWheelAudioMode('music', 'piano')" class="zk-sound-option ${isMusicActive && eff.instrument === 'piano' ? 'is-active' : ''}">
+                      <span>♫ Soft Felt Piano</span>
+                      ${eff.siteCfg.defaultMode === 'music' && eff.siteCfg.instrument === 'piano' ? `<span class="zk-sound-default-tag">Default</span>` : ''}
+                    </button>
+                    <button type="button" onclick="zkSelectWheelAudioMode('mute')" class="zk-sound-option ${eff.mode === 'mute' ? 'is-active' : ''}">
+                      <span>✕ Mute</span>
+                      ${eff.siteCfg.defaultMode === 'mute' ? `<span class="zk-sound-default-tag">Default</span>` : ''}
+                    </button>
+                  </div>
+
+                  ${isMusicActive ? `
+                    <div class="zk-sound-divider"></div>
+                    <div class="zk-sound-section-label">Melody</div>
+                    <div class="zk-sound-melody-list">
+                      ${allMelodies.map(m => `
+                        <div class="zk-sound-melody-row ${eff.melodyId === m.id ? 'is-active' : ''}">
+                          <button type="button" onclick="zkSelectWheelMelody('${wsEscapeAttr(m.id)}')" class="zk-sound-melody-btn truncate">
+                            <span>${escapeHtmlSafely(m.name)}</span>
+                          </button>
+                          ${canEdit && !m.builtin ? `<button type="button" onclick="zkDeleteCustomMelody('${wsEscapeAttr(m.id)}', event)" title="Delete melody" class="zk-sound-melody-del">✕</button>` : ''}
+                        </div>
+                      `).join('')}
+                    </div>
+                  ` : ''}
+
+                  ${canEdit ? `
+                    <div class="zk-sound-divider"></div>
+                    <div class="zk-sound-admin-actions">
+                      <button type="button" onclick="zkSaveWheelAudioSiteDefault()" class="zk-sound-btn-primary">
+                        ${zkSoundSaveState || 'Save as Site Default'}
+                      </button>
+                      <button type="button" onclick="zkToggleAddMelodyForm()" class="zk-sound-btn-ghost">
+                        ${zkMelodyAddOpen ? 'Cancel' : '+ Add Melody'}
+                      </button>
+                    </div>
+                    ${zkMelodyAddOpen ? `
+                      <div class="zk-sound-admin-box">
+                        <input
+                          id="zk-melody-name-input"
+                          type="text"
+                          maxlength="48"
+                          value="${wsEscapeAttr(zkMelodyDraft.name)}"
+                          placeholder="Song title (e.g. Castle in the Sky)"
+                          class="zk-sound-form-input"
+                        />
+                        <label class="zk-sound-midi-label">
+                          <span>↑ Import .mid File</span>
+                          <input type="file" accept=".mid,.midi" onchange="zkHandleMidiFileImport(event)" class="hidden" />
+                        </label>
+                        <textarea
+                          id="zk-melody-notes-input"
+                          rows="3"
+                          placeholder="Or paste notes: F#5 E5 D5 C#5 B4 A4..."
+                          class="zk-sound-form-input"
+                        >${escapeHtmlSafely(zkMelodyDraft.notes)}</textarea>
+                        ${zkMelodyDraft.status ? `<div class="zk-sound-status">${escapeHtmlSafely(zkMelodyDraft.status)}</div>` : ''}
+                        <div class="flex items-center gap-1.5">
+                          <button type="button" onclick="zkPreviewDraftMelody()" class="zk-sound-btn-ghost flex-1">Preview</button>
+                          <button type="button" onclick="zkSaveCustomMelody()" class="zk-sound-btn-primary flex-1">Save Song</button>
+                        </div>
+                      </div>
+                    ` : ''}
+                  ` : ''}
+                </div>
+              ` : ''}
+            </div>
+          `;
+        })() : ''}
 
         ${canEdit ? `
           <button
@@ -1248,6 +2291,14 @@ function wsLoadVault() {
       const parsed = JSON.parse(raw);
       if (parsed && Array.isArray(parsed.notes) && Array.isArray(parsed.folders)) {
         wsVault = parsed;
+        wsVault.notes = wsVault.notes.map(n => ({
+          ...n,
+          zettelId: typeof n.zettelId === 'string' ? n.zettelId.trim() : '',
+          zettelType: wsNormalizeZettelType(n.zettelType),
+          source: typeof n.source === 'string' ? n.source.trim() : '',
+          isDraft: Boolean(n.isDraft),
+          bookmarked: Boolean(n.bookmarked)
+        }));
         if (!Array.isArray(wsVault.openTabIds)) wsVault.openTabIds = [];
         wsVault.mode = wsCanEditVault() ? (prefs.mode || wsVault.mode || 'edit') : 'preview';
         wsVault.sidebarTab = prefs.sidebarTab || wsVault.sidebarTab || 'files';
@@ -1341,7 +2392,7 @@ function wsUpdateCloudSyncBadge() {
 function wsApplyPendingDeepLinkIfAny() {
   if (!wsPendingDeepLinkNoteId || !wsVault) return false;
   const target = wsVault.notes.find(n => n.id === wsPendingDeepLinkNoteId);
-  if (!target) return false;
+  if (!target || !wsCanViewNote(target)) return false;
   wsVault.activeNoteId = target.id;
   if (!wsVault.openTabIds.includes(target.id)) {
     wsVault.openTabIds.push(target.id);
@@ -1372,6 +2423,9 @@ async function wsFetchVaultFromR2() {
         wsVault.notes = data.notes.map(n => ({
           id: n.id,
           zettelId: typeof n.zettelId === 'string' ? n.zettelId.trim() : '',
+          zettelType: wsNormalizeZettelType(n.zettelType),
+          source: typeof n.source === 'string' ? n.source.trim() : '',
+          isDraft: Boolean(n.isDraft),
           title: n.title || 'Untitled',
           folderId: n.folderId || null,
           bookmarked: Boolean(n.bookmarked),
@@ -1420,6 +2474,9 @@ async function wsPushVaultToR2(useKeepalive = false) {
       notes: wsVault.notes.map(n => ({
         id: n.id,
         zettelId: typeof n.zettelId === 'string' ? n.zettelId.trim() : '',
+        zettelType: wsNormalizeZettelType(n.zettelType),
+        source: typeof n.source === 'string' ? n.source.trim() : '',
+        isDraft: Boolean(n.isDraft),
         title: n.title,
         folderId: n.folderId || null,
         bookmarked: Boolean(n.bookmarked),
@@ -1695,6 +2752,9 @@ function wsRenderWorkspace(options = {}) {
   if (typeof syncButterflyToCloseButton === 'function') {
     requestAnimationFrame(() => syncButterflyToCloseButton(false));
   }
+  if (typeof syncFolioCloseButtonTooltip === 'function') {
+    syncFolioCloseButtonTooltip();
+  }
 
   // Force visitors strictly into Reading Mode & clear any admin-only drafts
   if (!canEdit) {
@@ -1711,6 +2771,9 @@ function wsRenderWorkspace(options = {}) {
   if (showCabinet) {
     root.classList.remove('is-fullscreen');
     root.innerHTML = wsBuildZettelkastenHtml(vault, canEdit);
+    if (!zkActiveCardId) {
+      zkMountWheelViewport();
+    }
     return;
   }
 
@@ -2172,8 +3235,10 @@ function wsBuildNoteTreeItemHtml(vault, note, canEdit, siblingIdx = 0, siblingCo
     : `<span class="flex-1 truncate text-[13px]">${escapeHtmlSafely(note.title)}</span>`;
 
   const starDot = note.bookmarked
-    ? `<span class="text-[10px] text-[#e4d4a7] shrink-0" title="Bookmarked">★</span>`
+    ? `<span class="text-[10px] text-[#e4d4a7] shrink-0" title="Starred">★</span>`
     : '';
+  const zType = wsNormalizeZettelType(note.zettelType);
+  const treeBadges = `${note.isDraft ? `<span class="ws-tree-badge is-draft">DRAFT</span>` : ''}${zType === 'hub' ? `<span class="ws-tree-badge is-hub">HUB</span>` : ''}`;
 
   const noteRightControls = canEdit
     ? (wsReorderMode
@@ -2181,7 +3246,7 @@ function wsBuildNoteTreeItemHtml(vault, note, canEdit, siblingIdx = 0, siblingCo
              <button type="button" onclick="wsMoveItemStep('note', '${note.id}', -1)" ${siblingIdx === 0 ? 'disabled' : ''} title="Move Note Up" aria-label="Move Note Up" class="ws-reorder-btn">↑</button>
              <button type="button" onclick="wsMoveItemStep('note', '${note.id}', 1)" ${siblingIdx >= siblingCount - 1 ? 'disabled' : ''} title="Move Note Down" aria-label="Move Note Down" class="ws-reorder-btn">↓</button>
            </span>`
-        : `${starDot}
+        : `${treeBadges}${starDot}
            <button
              type="button"
              onclick="event.stopPropagation(); wsShowContextMenu(event, 'note', '${note.id}')"
@@ -2435,6 +3500,34 @@ function wsBuildEditorPaneHtml(vault, activeNote, canEdit) {
           title="Create a nested Luhmann branch sub-card under this note"
           class="shrink-0 px-2.5 py-1 rounded-lg border border-[#0a84ff]/40 bg-[#0a84ff]/12 hover:bg-[#0a84ff]/22 font-mono-code text-[10px] text-[#5ac8fa] transition cursor-pointer"
         >+ Branch</button>
+      </div>
+      <div class="ws-zettel-meta-bar">
+        <button
+          type="button"
+          onclick="wsToggleNoteDraft('${activeNote.id}')"
+          title="Draft notes are hidden from visitors until published"
+          class="ws-zettel-vis-btn ${activeNote.isDraft ? 'is-draft' : 'is-public'}"
+        >${activeNote.isDraft ? 'Draft · Private' : 'Public'}</button>
+        <select
+          aria-label="Card Type"
+          title="Zettelkasten Card Type"
+          onchange="wsUpdateNoteZettelType('${activeNote.id}', this.value)"
+          class="ws-zettel-type-select"
+        >
+          <option value="permanent" ${wsNormalizeZettelType(activeNote.zettelType) === 'permanent' ? 'selected' : ''}>Permanent</option>
+          <option value="literature" ${wsNormalizeZettelType(activeNote.zettelType) === 'literature' ? 'selected' : ''}>Literature</option>
+          <option value="hub" ${wsNormalizeZettelType(activeNote.zettelType) === 'hub' ? 'selected' : ''}>Hub</option>
+        </select>
+        <input
+          id="ws-note-source-input"
+          type="text"
+          maxlength="220"
+          value="${wsEscapeAttr(activeNote.source || '')}"
+          placeholder="Source (book, article, URL)..."
+          title="Optional citation or reference URL"
+          oninput="wsUpdateNoteSource('${activeNote.id}', this.value)"
+          class="ws-zettel-source-input"
+        />
       </div>
     `
     : `
@@ -3076,6 +4169,10 @@ function wsFollowWikilink(targetTitle) {
   const vault = wsLoadVault();
   const newNote = {
     id: `ws-n-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    zettelId: '',
+    zettelType: 'permanent',
+    source: '',
+    isDraft: false,
     title: clean,
     folderId: null,
     bookmarked: false,
@@ -3828,6 +4925,10 @@ function wsCreateNote(folderId = null) {
   const title = wsGetUniqueNoteTitle('Untitled');
   const newNote = {
     id: `ws-n-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    zettelId: '',
+    zettelType: 'permanent',
+    source: '',
+    isDraft: false,
     title,
     folderId: folderId || null,
     bookmarked: false,
@@ -3893,7 +4994,7 @@ function wsCommitNewFolder(rawName) {
 function wsOpenNote(noteId) {
   const vault = wsLoadVault();
   const note = vault.notes.find(n => n.id === noteId);
-  if (!note) return;
+  if (!note || !wsCanViewNote(note)) return;
   const changed = vault.activeNoteId !== note.id;
   vault.activeNoteId = note.id;
   if (!vault.openTabIds.includes(note.id)) {
@@ -4483,18 +5584,105 @@ function wsCreateMiniButterflySvgMarkup(uid) {
   `;
 }
 
+function wsGetGraphTopicPalette(isLight) {
+  return isLight
+    ? [
+        [0, 122, 255],   // iOS Blue
+        [20, 148, 175],  // Teal Cyan
+        [182, 130, 32],  // Warm Gold
+        [94, 92, 230],   // Soft Indigo
+        [36, 158, 108],  // Sage Mint
+        [214, 72, 106]   // Soft Rose
+      ]
+    : [
+        [76, 166, 255],  // iOS Blue
+        [90, 200, 250],  // Sky Cyan
+        [228, 212, 167], // Champagne Gold
+        [152, 148, 255], // Soft Indigo
+        [82, 214, 164],  // Soft Mint
+        [255, 118, 148]  // Soft Rose
+      ];
+}
+
+function wsGraphFitToView(width, height) {
+  if (!wsGraphNodes || wsGraphNodes.length === 0 || width <= 0 || height <= 0) {
+    wsGraphCam = { x: 0, y: 0, scale: 1 };
+    return;
+  }
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  wsGraphNodes.forEach(n => {
+    if (n.x < minX) minX = n.x;
+    if (n.x > maxX) maxX = n.x;
+    if (n.y < minY) minY = n.y;
+    if (n.y > maxY) maxY = n.y;
+  });
+  const padX = Math.min(110, width * 0.12);
+  const padTop = 98;
+  const padBottom = 68;
+  const spanX = Math.max(220, (maxX - minX) + 120);
+  const spanY = Math.max(180, (maxY - minY) + 90);
+  const availW = Math.max(120, width - padX * 2);
+  const availH = Math.max(120, height - padTop - padBottom);
+  const scale = Math.max(0.55, Math.min(1.16, Math.min(availW / spanX, availH / spanY)));
+  const midX = (minX + maxX) * 0.5;
+  const midY = (minY + maxY) * 0.5;
+  wsGraphCam = {
+    scale,
+    x: width * 0.5 - midX * scale,
+    y: padTop + availH * 0.5 - midY * scale
+  };
+}
+
+function wsRenderGraphLegend() {
+  const el = document.getElementById('ws-graph-legend');
+  if (!el) return;
+  if (!wsGraphTopics || wsGraphTopics.length <= 1) {
+    el.innerHTML = '';
+    return;
+  }
+  const isLight = document.documentElement.classList.contains('theme-light');
+  const palette = wsGetGraphTopicPalette(isLight);
+  el.innerHTML = wsGraphTopics.map(t => {
+    const rgb = palette[t.paletteIdx % palette.length];
+    const isActive = wsGraphActiveTopic === t.key;
+    const isDimmed = wsGraphActiveTopic && !isActive;
+    return `
+      <button
+        type="button"
+        onclick="wsToggleGraphTopicFilter('${wsEscapeAttr(t.key)}')"
+        class="ws-graph-legend-btn ${isActive ? 'is-active' : ''} ${isDimmed ? 'is-dimmed' : ''}"
+        title="Highlight ${wsEscapeAttr(t.name)}"
+      >
+        <span class="ws-graph-legend-dot" style="background: rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]});"></span>
+        <span>${escapeHtmlSafely(t.name)}</span>
+        <span class="opacity-55">${t.count}</span>
+      </button>
+    `;
+  }).join('');
+}
+
+function wsToggleGraphTopicFilter(topicKey) {
+  wsGraphActiveTopic = (wsGraphActiveTopic === topicKey) ? null : topicKey;
+  wsRenderGraphLegend();
+}
+
 function wsBuildGraphDataFromVault(stageWidth, stageHeight) {
   const vault = wsLoadVault();
+  const visibleNotes = wsGetVisibleNotes(vault);
   const titleToId = new Map();
-  vault.notes.forEach(n => {
+  const zidToId = new Map();
+  visibleNotes.forEach(n => {
     titleToId.set(wsNormalizeTitleKey(n.title), n.id);
+    const zid = zkNormalizeZettelId(n.zettelId).toLowerCase();
+    if (zid && !zidToId.has(zid)) zidToId.set(zid, n.id);
   });
 
   const edgeSet = new Set();
   const edges = [];
   const degreeMap = new Map();
 
-  vault.notes.forEach(n => {
+  // 1. Solid edges: [[Wikilinks]]
+  visibleNotes.forEach(n => {
     const linkedTitles = wsExtractWikilinkTitles(n.content);
     linkedTitles.forEach(lt => {
       const targetId = titleToId.get(wsNormalizeTitleKey(lt));
@@ -4502,7 +5690,7 @@ function wsBuildGraphDataFromVault(stageWidth, stageHeight) {
         const pairKey = [n.id, targetId].sort().join('::');
         if (!edgeSet.has(pairKey)) {
           edgeSet.add(pairKey);
-          edges.push({ source: n.id, target: targetId });
+          edges.push({ source: n.id, target: targetId, kind: 'link' });
           degreeMap.set(n.id, (degreeMap.get(n.id) || 0) + 1);
           degreeMap.set(targetId, (degreeMap.get(targetId) || 0) + 1);
         }
@@ -4510,23 +5698,86 @@ function wsBuildGraphDataFromVault(stageWidth, stageHeight) {
     });
   });
 
+  // 2. Soft dashed edges: Luhmann parent -> child branches
+  visibleNotes.forEach(n => {
+    const parentZid = zkGetParentZettelId(n.zettelId).toLowerCase();
+    if (!parentZid) return;
+    const parentId = zidToId.get(parentZid);
+    if (parentId && parentId !== n.id) {
+      const pairKey = [n.id, parentId].sort().join('::');
+      if (!edgeSet.has(pairKey)) {
+        edgeSet.add(pairKey);
+        edges.push({ source: parentId, target: n.id, kind: 'branch' });
+        degreeMap.set(n.id, (degreeMap.get(n.id) || 0) + 1);
+        degreeMap.set(parentId, (degreeMap.get(parentId) || 0) + 1);
+      }
+    }
+  });
+
+  // 3. Topic grouping & gentle cluster anchors
+  const topicMap = new Map();
+  visibleNotes.forEach(n => {
+    const key = n.folderId || '__inbox__';
+    if (!topicMap.has(key)) {
+      const rawName = n.folderId ? wsGetFolderName(n.folderId) : 'Inbox';
+      topicMap.set(key, {
+        key,
+        name: zkCleanFolderDisplayName(rawName),
+        count: 0,
+        paletteIdx: topicMap.size
+      });
+    }
+    topicMap.get(key).count += 1;
+  });
+  const topics = Array.from(topicMap.values());
+
   const cx = stageWidth / 2;
   const cy = stageHeight / 2;
-  const count = Math.max(1, vault.notes.length);
-  const radius = Math.min(stageWidth, stageHeight) * (count <= 5 ? 0.24 : 0.3);
+  const clusterRingX = Math.min(stageWidth * 0.29, 280);
+  const clusterRingY = Math.min(stageHeight * 0.24, 175);
+  const topicAnchors = new Map();
+  topics.forEach((t, ti) => {
+    if (topics.length === 1) {
+      topicAnchors.set(t.key, { x: cx, y: cy });
+    } else {
+      const angle = (ti / topics.length) * Math.PI * 2 - Math.PI * 0.65;
+      topicAnchors.set(t.key, {
+        x: cx + Math.cos(angle) * clusterRingX,
+        y: cy + Math.sin(angle) * clusterRingY
+      });
+    }
+  });
 
-  const nodes = vault.notes.map((n, idx) => {
-    const angle = (idx / count) * Math.PI * 2 - Math.PI / 2;
+  const topicSeenCounts = new Map();
+  const nodes = visibleNotes.map(n => {
+    const topicKey = n.folderId || '__inbox__';
+    const topicInfo = topicMap.get(topicKey);
+    const anchor = topicAnchors.get(topicKey) || { x: cx, y: cy };
+    const localIdx = topicSeenCounts.get(topicKey) || 0;
+    topicSeenCounts.set(topicKey, localIdx + 1);
+    const localTotal = Math.max(1, topicInfo ? topicInfo.count : 1);
+    const localAngle = (localIdx / localTotal) * Math.PI * 2;
+    const localR = localTotal === 1 ? 0 : Math.min(125, 42 + Math.sqrt(localTotal) * 28);
     const deg = degreeMap.get(n.id) || 0;
+    const zType = wsNormalizeZettelType(n.zettelType);
+    const isHub = zType === 'hub';
     return {
       id: n.id,
-      title: n.title,
+      title: n.title || 'Untitled',
+      zettelId: zkNormalizeZettelId(n.zettelId),
+      zettelType: zType,
+      topicKey,
+      topicName: topicInfo ? topicInfo.name : 'Inbox',
+      topicIdx: topicInfo ? topicInfo.paletteIdx : 0,
+      clusterX: anchor.x,
+      clusterY: anchor.y,
       folderName: wsGetFolderName(n.folderId),
       bookmarked: Boolean(n.bookmarked),
+      isHub,
       degree: deg,
-      radius: Math.min(13, 6 + deg * 1.45),
-      x: cx + Math.cos(angle) * radius + (Math.random() - 0.5) * 30,
-      y: cy + Math.sin(angle) * radius + (Math.random() - 0.5) * 30,
+      radius: Math.min(15, (isHub ? 8.8 : (n.bookmarked ? 7.6 : 6.0)) + deg * 1.35),
+      x: anchor.x + Math.cos(localAngle) * localR,
+      y: anchor.y + Math.sin(localAngle) * localR,
       vx: 0,
       vy: 0,
       arrived: false,
@@ -4535,16 +5786,16 @@ function wsBuildGraphDataFromVault(stageWidth, stageHeight) {
   });
 
   const nodeById = new Map(nodes.map(n => [n.id, n]));
-  for (let iter = 0; iter < 90; iter++) {
+  for (let iter = 0; iter < 120; iter++) {
     for (let i = 0; i < nodes.length; i++) {
       for (let j = i + 1; j < nodes.length; j++) {
         const a = nodes[i];
         const b = nodes[j];
-        let dx = b.x - a.x;
-        let dy = b.y - a.y;
-        const distSq = dx * dx + dy * dy + 1;
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const distSq = dx * dx + dy * dy + 16;
         const dist = Math.sqrt(distSq);
-        const repulse = 4200 / distSq;
+        const repulse = 10500 / distSq;
         const fx = (dx / dist) * repulse;
         const fy = (dy / dist) * repulse;
         a.vx -= fx;
@@ -4560,8 +5811,8 @@ function wsBuildGraphDataFromVault(stageWidth, stageHeight) {
       const dx = b.x - a.x;
       const dy = b.y - a.y;
       const dist = Math.sqrt(dx * dx + dy * dy) || 1;
-      const ideal = 135;
-      const pull = (dist - ideal) * 0.025;
+      const ideal = e.kind === 'branch' ? 115 : 145;
+      const pull = (dist - ideal) * 0.022;
       const fx = (dx / dist) * pull;
       const fy = (dy / dist) * pull;
       a.vx += fx;
@@ -4570,17 +5821,19 @@ function wsBuildGraphDataFromVault(stageWidth, stageHeight) {
       b.vy -= fy;
     });
     nodes.forEach(n => {
-      n.vx += (cx - n.x) * 0.008;
-      n.vy += (cy - n.y) * 0.008;
+      n.vx += (n.clusterX - n.x) * 0.012;
+      n.vy += (n.clusterY - n.y) * 0.012;
+      n.vx += (cx - n.x) * 0.002;
+      n.vy += (cy - n.y) * 0.002;
       n.vx *= 0.82;
       n.vy *= 0.82;
-      n.x = Math.max(70, Math.min(stageWidth - 70, n.x + n.vx));
-      n.y = Math.max(70, Math.min(stageHeight - 70, n.y + n.vy));
+      n.x += n.vx;
+      n.y += n.vy;
     });
   }
   nodes.forEach(n => { n.vx = 0; n.vy = 0; });
 
-  return { nodes, edges };
+  return { nodes, edges, topics };
 }
 
 function wsCaptureNoteStartCoords(notes) {
@@ -4632,6 +5885,7 @@ function wsOpenGraphView() {
   wsGraphLinkSourceId = null;
   wsGraphHoverId = null;
   wsGraphSelectedId = null;
+  wsGraphActiveTopic = null;
   wsGraphCam = { x: 0, y: 0, scale: 1 };
   wsSyncGraphLinkModeUi();
   wsHideGraphNodeCard();
@@ -4643,13 +5897,16 @@ function wsOpenGraphView() {
 
   const stageRect = stage.getBoundingClientRect();
   const width = stageRect.width || window.innerWidth;
-  const height = stageRect.height || (window.innerHeight - 60);
+  const height = stageRect.height || window.innerHeight;
   wsResizeGraphCanvas();
 
   const built = wsBuildGraphDataFromVault(width, height);
   wsGraphNodes = built.nodes;
   wsGraphEdges = built.edges;
+  wsGraphTopics = built.topics || [];
+  wsGraphFitToView(width, height);
   wsUpdateGraphStatsText();
+  wsRenderGraphLegend();
 
   wsBindGraphCanvasEventsOnce();
   wsStartGraphRenderLoop();
@@ -4680,8 +5937,8 @@ function wsRunButterflyToGraphAnimation(startCoords, stageRect) {
 
   const flyers = wsGraphNodes.map((node, idx) => {
     const start = startCoords.get(node.id) || { x: 140, y: 240 };
-    const endX = offsetLeft + node.x;
-    const endY = offsetTop + node.y;
+    const endX = offsetLeft + node.x * wsGraphCam.scale + wsGraphCam.x;
+    const endY = offsetTop + node.y * wsGraphCam.scale + wsGraphCam.y;
     const dx = endX - start.x;
     const dy = endY - start.y;
 
@@ -4866,7 +6123,11 @@ function cleanupWorkStudyGraph() {
 function wsUpdateGraphStatsText() {
   const statsEl = document.getElementById('ws-graph-stats');
   if (statsEl) {
-    statsEl.textContent = `${wsGraphNodes.length} NOTES · ${wsGraphEdges.length} LINKS`;
+    const linkCount = wsGraphEdges.filter(e => e.kind !== 'branch').length;
+    const branchCount = wsGraphEdges.filter(e => e.kind === 'branch').length;
+    const parts = [`${wsGraphNodes.length} Notes`, `${linkCount} Link${linkCount === 1 ? '' : 's'}`];
+    if (branchCount > 0) parts.push(`${branchCount} Branch${branchCount === 1 ? '' : 'es'}`);
+    statsEl.textContent = parts.join(' · ');
   }
 }
 
@@ -4924,8 +6185,8 @@ function wsSyncGraphLinkModeUi() {
       btn.hidden = false;
       btn.classList.remove('hidden');
       btn.className = wsGraphLinkMode
-        ? 'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-[#e4d4a7] bg-[#e4d4a7] text-xs font-mono-code text-[#0c0d0f] font-medium transition cursor-pointer shadow-[0_0_16px_rgba(228,212,167,0.35)]'
-        : 'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-white/15 bg-white/[0.04] hover:border-[#e4d4a7]/50 text-xs font-mono-code text-white/75 hover:text-[#e4d4a7] transition cursor-pointer';
+        ? 'ws-graph-pill ws-graph-pill-btn is-active'
+        : 'ws-graph-pill ws-graph-pill-btn';
     }
   }
   if (banner) {
@@ -4958,11 +6219,11 @@ function wsLinkTwoNotesFromGraph(sourceId, targetId) {
   const pairKey = [sourceId, targetId].sort().join('::');
   const alreadyEdge = wsGraphEdges.some(e => [e.source, e.target].sort().join('::') === pairKey);
   if (!alreadyEdge) {
-    wsGraphEdges.push({ source: sourceId, target: targetId });
+    wsGraphEdges.push({ source: sourceId, target: targetId, kind: 'link' });
     const sNode = wsGraphNodes.find(n => n.id === sourceId);
     const tNode = wsGraphNodes.find(n => n.id === targetId);
-    if (sNode) { sNode.degree += 1; sNode.radius = Math.min(13, 6 + sNode.degree * 1.45); }
-    if (tNode) { tNode.degree += 1; tNode.radius = Math.min(13, 6 + tNode.degree * 1.45); }
+    if (sNode) { sNode.degree += 1; sNode.radius = Math.min(15, (sNode.isHub ? 8.8 : 6.0) + sNode.degree * 1.35); }
+    if (tNode) { tNode.degree += 1; tNode.radius = Math.min(15, (tNode.isHub ? 8.8 : 6.0) + tNode.degree * 1.35); }
     wsUpdateGraphStatsText();
   }
   wsRenderWorkspace();
@@ -4970,7 +6231,9 @@ function wsLinkTwoNotesFromGraph(sourceId, targetId) {
 
 function wsShowGraphNodeCard(nodeId) {
   const card = document.getElementById('ws-graph-node-card');
+  const dotEl = document.getElementById('ws-graph-card-dot');
   const folderEl = document.getElementById('ws-graph-card-folder');
+  const badgeEl = document.getElementById('ws-graph-card-badge');
   const titleEl = document.getElementById('ws-graph-card-title');
   const excerptEl = document.getElementById('ws-graph-card-excerpt');
   const linksEl = document.getElementById('ws-graph-card-links');
@@ -4980,31 +6243,49 @@ function wsShowGraphNodeCard(nodeId) {
 
   const vault = wsLoadVault();
   const note = vault.notes.find(n => n.id === nodeId);
-  if (!note) return;
+  if (!note || !wsCanViewNote(note)) return;
+
+  const graphNode = wsGraphNodes.find(n => n.id === nodeId);
+  const isLight = document.documentElement.classList.contains('theme-light');
+  const palette = wsGetGraphTopicPalette(isLight);
+  const rgb = palette[(graphNode ? graphNode.topicIdx : 0) % palette.length];
 
   wsGraphSelectedId = nodeId;
-  if (folderEl) folderEl.textContent = wsGetFolderName(note.folderId) || 'ROOT VAULT';
-  if (titleEl) titleEl.textContent = note.title;
-  const cleanText = (note.content || '').replace(/[#*`>@]/g, '').trim();
-  if (excerptEl) excerptEl.textContent = cleanText || 'Empty note';
+  if (dotEl) dotEl.style.background = `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`;
+  const zid = zkNormalizeZettelId(note.zettelId);
+  const cleanFolder = note.folderId ? zkCleanFolderDisplayName(wsGetFolderName(note.folderId)) : 'Inbox';
+  if (folderEl) folderEl.textContent = zid ? `${zid} · ${cleanFolder}` : cleanFolder;
+  if (badgeEl) {
+    const zType = wsNormalizeZettelType(note.zettelType);
+    if (zType === 'hub' || zType === 'literature') {
+      badgeEl.textContent = zType === 'hub' ? 'Hub' : 'Literature';
+      badgeEl.className = `zk-type-badge ${zType === 'hub' ? 'is-hub' : 'is-literature'}`;
+    } else {
+      badgeEl.className = 'hidden zk-type-badge';
+    }
+  }
+  if (titleEl) titleEl.textContent = note.title || 'Untitled';
+  const cleanText = zkExtractPlainExcerpt(note.content, 130);
+  if (excerptEl) excerptEl.textContent = cleanText || 'An atomic card waiting to be read...';
 
-  const neighborIds = wsGraphEdges
-    .filter(e => e.source === nodeId || e.target === nodeId)
-    .map(e => (e.source === nodeId ? e.target : e.source));
-  const neighbors = neighborIds
-    .map(nid => vault.notes.find(n => n.id === nid))
-    .filter(Boolean);
+  const connectedEdges = wsGraphEdges.filter(e => e.source === nodeId || e.target === nodeId);
+  const neighbors = connectedEdges
+    .map(e => ({
+      kind: e.kind || 'link',
+      note: vault.notes.find(n => n.id === (e.source === nodeId ? e.target : e.source))
+    }))
+    .filter(item => item.note && wsCanViewNote(item.note));
 
   if (linksEl) {
-    linksEl.innerHTML = neighbors.slice(0, 6).map(nb => `
+    linksEl.innerHTML = neighbors.slice(0, 6).map(({ note: nb, kind }) => `
       <button
         type="button"
-        onclick="wsShowGraphNodeCard('${nb.id}')"
-        class="px-2 py-0.5 rounded bg-[#e4d4a7]/12 border border-[#e4d4a7]/30 font-mono-code text-[10px] text-[#e4d4a7] hover:bg-[#e4d4a7]/22 cursor-pointer transition"
-      >[[${escapeHtmlSafely(nb.title)}]]</button>
+        onclick="wsShowGraphNodeCard('${wsEscapeAttr(nb.id)}')"
+        class="ws-graph-neighbor-pill ${kind === 'branch' ? 'is-branch' : ''}"
+      >${kind === 'branch' ? '↳ ' : ''}${escapeHtmlSafely(nb.title)}</button>
     `).join('');
   }
-  if (degEl) degEl.textContent = `${neighbors.length} CONNECTIONS`;
+  if (degEl) degEl.textContent = `${neighbors.length} connection${neighbors.length === 1 ? '' : 's'}`;
   if (openBtn) {
     openBtn.onclick = () => {
       wsCloseGraphView(false, true);
@@ -5035,7 +6316,9 @@ function wsGraphZoom(factor) {
 }
 
 function wsGraphResetView() {
-  wsGraphCam = { x: 0, y: 0, scale: 1 };
+  const stage = document.getElementById('ws-graph-stage');
+  const rect = stage ? stage.getBoundingClientRect() : null;
+  wsGraphFitToView(rect ? rect.width : window.innerWidth, rect ? rect.height : window.innerHeight);
 }
 
 function wsBindGraphCanvasEventsOnce() {
@@ -5161,8 +6444,14 @@ function wsBindGraphCanvasEventsOnce() {
     if (activePointers.size > 0) return;
 
     const clickedNode = (!wsGraphMovedDuringDrag && wsGraphDragNode) ? wsGraphDragNode : null;
+    const clickedEmpty = !wsGraphMovedDuringDrag && !wsGraphDragNode && wsGraphPanning;
     wsGraphDragNode = null;
     wsGraphPanning = false;
+
+    if (clickedEmpty && !wsGraphLinkMode) {
+      wsHideGraphNodeCard();
+      return;
+    }
 
     if (clickedNode) {
       if (wsCanEditVault() && wsGraphLinkMode) {
@@ -5233,6 +6522,8 @@ function wsStartGraphRenderLoop() {
     const height = canvas.height / dpr;
     const cx = width / 2;
     const cy = height / 2;
+    const isLight = document.documentElement.classList.contains('theme-light');
+    const palette = wsGetGraphTopicPalette(isLight);
 
     const nodeById = new Map(wsGraphNodes.map(n => [n.id, n]));
     for (let i = 0; i < wsGraphNodes.length; i++) {
@@ -5244,9 +6535,9 @@ function wsStartGraphRenderLoop() {
         if (!b.arrived) continue;
         const dx = b.x - a.x;
         const dy = b.y - a.y;
-        const distSq = dx * dx + dy * dy + 25;
+        const distSq = dx * dx + dy * dy + 28;
         const dist = Math.sqrt(distSq);
-        const rep = 1400 / distSq;
+        const rep = 3400 / distSq;
         const fx = (dx / dist) * rep;
         const fy = (dy / dist) * rep;
         if (wsGraphDragNode !== a) { a.vx -= fx; a.vy -= fy; }
@@ -5261,7 +6552,8 @@ function wsStartGraphRenderLoop() {
       const dx = b.x - a.x;
       const dy = b.y - a.y;
       const dist = Math.sqrt(dx * dx + dy * dy) || 1;
-      const pull = (dist - 140) * 0.0045;
+      const ideal = e.kind === 'branch' ? 120 : 150;
+      const pull = (dist - ideal) * 0.004;
       const fx = (dx / dist) * pull;
       const fy = (dy / dist) * pull;
       if (wsGraphDragNode !== a) { a.vx += fx; a.vy += fy; }
@@ -5270,10 +6562,10 @@ function wsStartGraphRenderLoop() {
 
     wsGraphNodes.forEach(n => {
       if (!n.arrived || wsGraphDragNode === n) return;
-      n.vx += (cx - n.x) * 0.0014;
-      n.vy += (cy - n.y) * 0.0014;
-      n.vx *= 0.86;
-      n.vy *= 0.86;
+      n.vx += ((n.clusterX != null ? n.clusterX : cx) - n.x) * 0.0022;
+      n.vy += ((n.clusterY != null ? n.clusterY : cy) - n.y) * 0.0022;
+      n.vx *= 0.84;
+      n.vy *= 0.84;
       n.x += n.vx;
       n.y += n.vy;
     });
@@ -5281,6 +6573,21 @@ function wsStartGraphRenderLoop() {
     ctx.save();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
+
+    // Subtle Apple-style micro-dot grid in world space
+    const gridStep = 36 * wsGraphCam.scale;
+    if (gridStep >= 18) {
+      const ox = ((wsGraphCam.x % gridStep) + gridStep) % gridStep;
+      const oy = ((wsGraphCam.y % gridStep) + gridStep) % gridStep;
+      ctx.fillStyle = isLight ? 'rgba(20, 28, 42, 0.09)' : 'rgba(255, 255, 255, 0.07)';
+      for (let gx = ox; gx < width; gx += gridStep) {
+        for (let gy = oy; gy < height; gy += gridStep) {
+          ctx.beginPath();
+          ctx.arc(gx, gy, 0.9, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
 
     ctx.translate(wsGraphCam.x, wsGraphCam.y);
     ctx.scale(wsGraphCam.scale, wsGraphCam.scale);
@@ -5295,75 +6602,180 @@ function wsStartGraphRenderLoop() {
       });
     }
 
+    // 1. Draw Edges (Solid = [[Wikilink]], Soft Dashed = Luhmann Branch)
     wsGraphEdges.forEach(e => {
       const a = nodeById.get(e.source);
       const b = nodeById.get(e.target);
       if (!a || !b || !a.arrived || !b.arrived) return;
       const edgeAlpha = Math.min(a.revealAlpha, b.revealAlpha);
       const isHot = focusId && (e.source === focusId || e.target === focusId);
+      const topicMatch = !wsGraphActiveTopic || a.topicKey === wsGraphActiveTopic || b.topicKey === wsGraphActiveTopic;
+      const isBranch = e.kind === 'branch';
 
       ctx.beginPath();
+      ctx.setLineDash(isBranch ? [4.5 / wsGraphCam.scale, 4.5 / wsGraphCam.scale] : []);
       ctx.moveTo(a.x, a.y);
       ctx.lineTo(b.x, b.y);
       if (isHot) {
-        ctx.strokeStyle = `rgba(228, 212, 167, ${(0.82 * edgeAlpha).toFixed(2)})`;
-        ctx.lineWidth = 1.9 / wsGraphCam.scale;
-      } else if (focusId) {
-        ctx.strokeStyle = `rgba(255, 255, 255, ${(0.07 * edgeAlpha).toFixed(2)})`;
+        ctx.strokeStyle = isLight
+          ? `rgba(0, 122, 255, ${(0.82 * edgeAlpha).toFixed(2)})`
+          : `rgba(90, 200, 250, ${(0.9 * edgeAlpha).toFixed(2)})`;
+        ctx.lineWidth = (isBranch ? 1.5 : 1.9) / wsGraphCam.scale;
+      } else if (focusId || !topicMatch) {
+        ctx.strokeStyle = isLight
+          ? `rgba(30, 41, 59, ${(0.07 * edgeAlpha).toFixed(2)})`
+          : `rgba(255, 255, 255, ${(0.08 * edgeAlpha).toFixed(2)})`;
         ctx.lineWidth = 1 / wsGraphCam.scale;
-      } else {
-        ctx.strokeStyle = `rgba(228, 212, 167, ${(0.28 * edgeAlpha).toFixed(2)})`;
+      } else if (isBranch) {
+        ctx.strokeStyle = isLight
+          ? `rgba(0, 122, 255, ${(0.38 * edgeAlpha).toFixed(2)})`
+          : `rgba(90, 200, 250, ${(0.42 * edgeAlpha).toFixed(2)})`;
         ctx.lineWidth = 1.15 / wsGraphCam.scale;
+      } else {
+        ctx.strokeStyle = isLight
+          ? `rgba(25, 35, 52, ${(0.24 * edgeAlpha).toFixed(2)})`
+          : `rgba(226, 234, 246, ${(0.32 * edgeAlpha).toFixed(2)})`;
+        ctx.lineWidth = 1.2 / wsGraphCam.scale;
       }
       ctx.stroke();
     });
+    ctx.setLineDash([]);
 
+    // 2. Draw Constellation Nodes (Topic Colored + Hub/Star Glow)
     wsGraphNodes.forEach(n => {
       if (!n.arrived) return;
       const isFocus = focusId === n.id;
       const isNeighbor = focusId && connectedToFocus.has(n.id);
-      const dimmed = focusId && !isNeighbor;
-      const alpha = (dimmed ? 0.22 : 1) * n.revealAlpha;
+      const topicMatch = !wsGraphActiveTopic || n.topicKey === wsGraphActiveTopic;
+      const dimmed = (focusId && !isNeighbor) || (!focusId && !topicMatch);
+      const alpha = (dimmed ? 0.2 : 1) * n.revealAlpha;
+      const rgb = palette[(n.topicIdx || 0) % palette.length];
 
-      const glowR = n.radius * (isFocus ? 3.2 : 2.1);
+      const glowR = n.radius * (isFocus ? 3.5 : (n.isHub || n.bookmarked ? 2.6 : 2.1));
       const grad = ctx.createRadialGradient(n.x, n.y, 0, n.x, n.y, glowR);
-      const haloColor = n.bookmarked || isFocus ? '228, 212, 167' : '124, 196, 250';
-      grad.addColorStop(0, `rgba(${haloColor}, ${(0.42 * alpha).toFixed(2)})`);
-      grad.addColorStop(1, `rgba(${haloColor}, 0)`);
+      grad.addColorStop(0, `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${((isLight ? 0.34 : 0.44) * alpha).toFixed(2)})`);
+      grad.addColorStop(1, `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, 0)`);
       ctx.fillStyle = grad;
       ctx.beginPath();
       ctx.arc(n.x, n.y, glowR, 0, Math.PI * 2);
       ctx.fill();
 
+      if ((n.isHub || n.bookmarked) && !dimmed) {
+        ctx.beginPath();
+        ctx.arc(n.x, n.y, n.radius + 4, 0, Math.PI * 2);
+        ctx.strokeStyle = `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${(0.42 * alpha).toFixed(2)})`;
+        ctx.lineWidth = 1.1 / wsGraphCam.scale;
+        ctx.stroke();
+      }
+
       ctx.beginPath();
       ctx.arc(n.x, n.y, n.radius, 0, Math.PI * 2);
       ctx.fillStyle = isFocus
-        ? `rgba(255, 248, 230, ${alpha.toFixed(2)})`
-        : (n.bookmarked
-          ? `rgba(228, 212, 167, ${alpha.toFixed(2)})`
-          : `rgba(124, 196, 250, ${(0.9 * alpha).toFixed(2)})`);
+        ? (isLight ? `rgba(0, 102, 224, ${alpha.toFixed(2)})` : `rgba(255, 250, 240, ${alpha.toFixed(2)})`)
+        : `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${(0.92 * alpha).toFixed(2)})`;
       ctx.fill();
 
-      ctx.lineWidth = (isFocus ? 2 : 1) / wsGraphCam.scale;
-      ctx.strokeStyle = `rgba(255, 253, 247, ${(0.65 * alpha).toFixed(2)})`;
+      ctx.lineWidth = (isFocus ? 2 : 1.1) / wsGraphCam.scale;
+      ctx.strokeStyle = isLight
+        ? `rgba(255, 255, 255, ${(0.92 * alpha).toFixed(2)})`
+        : `rgba(255, 255, 255, ${(0.68 * alpha).toFixed(2)})`;
       ctx.stroke();
 
       if (wsGraphLinkSourceId === n.id) {
         ctx.beginPath();
-        ctx.arc(n.x, n.y, n.radius + 6, 0, Math.PI * 2);
-        ctx.strokeStyle = 'rgba(228, 212, 167, 0.9)';
-        ctx.lineWidth = 1.6 / wsGraphCam.scale;
+        ctx.arc(n.x, n.y, n.radius + 6.5, 0, Math.PI * 2);
+        ctx.strokeStyle = isLight ? 'rgba(0, 122, 255, 0.92)' : 'rgba(228, 212, 167, 0.92)';
+        ctx.lineWidth = 1.7 / wsGraphCam.scale;
+        ctx.stroke();
+      }
+    });
+
+    // 3. Screen-Space Label Pass with 2D Collision Culling (Zero Text Overlap!)
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const labelPriority = wsGraphNodes
+      .filter(n => n.arrived)
+      .slice()
+      .sort((a, b) => {
+        const score = (n) => {
+          if (n.id === focusId) return 1000;
+          if (focusId && connectedToFocus.has(n.id)) return 500 + n.degree;
+          let s = n.degree * 10;
+          if (n.isHub) s += 120;
+          if (n.bookmarked) s += 80;
+          if (wsGraphActiveTopic && n.topicKey === wsGraphActiveTopic) s += 60;
+          return s;
+        };
+        return score(b) - score(a);
+      });
+
+    const placedBoxes = [];
+    const padBox = (rect) => ({
+      x: rect.x - 4,
+      y: rect.y - 2,
+      w: rect.w + 8,
+      h: rect.h + 4
+    });
+    const hitsPlaced = (rect) => placedBoxes.some(b =>
+      rect.x < b.x + b.w && rect.x + rect.w > b.x && rect.y < b.y + b.h && rect.y + rect.h > b.y
+    );
+
+    const drawRoundRect = (x, y, w, h, r) => {
+      ctx.beginPath();
+      ctx.moveTo(x + r, y);
+      ctx.arcTo(x + w, y, x + w, y + h, r);
+      ctx.arcTo(x + w, y + h, x, y + h, r);
+      ctx.arcTo(x, y + h, x, y, r);
+      ctx.arcTo(x, y, x + w, y, r);
+      ctx.closePath();
+    };
+
+    labelPriority.forEach(n => {
+      const isFocus = focusId === n.id;
+      const isNeighbor = focusId && connectedToFocus.has(n.id);
+      const topicMatch = !wsGraphActiveTopic || n.topicKey === wsGraphActiveTopic;
+      const dimmed = (focusId && !isNeighbor) || (!focusId && !topicMatch);
+      const alpha = (dimmed ? 0.22 : 1) * n.revealAlpha;
+
+      const sx = n.x * wsGraphCam.scale + wsGraphCam.x;
+      const sy = n.y * wsGraphCam.scale + wsGraphCam.y + n.radius * wsGraphCam.scale + 8;
+      if (sx < -60 || sx > width + 60 || sy < -30 || sy > height + 30) return;
+
+      const fullLabel = n.zettelId ? `${n.zettelId} · ${n.title}` : n.title;
+      const label = isFocus || isNeighbor
+        ? fullLabel
+        : (fullLabel.length > 22 ? `${fullLabel.slice(0, 21).trim()}…` : fullLabel);
+
+      const fontSize = isFocus ? 12 : 11;
+      ctx.font = `${isFocus ? '600' : '500'} ${fontSize}px Inter, -apple-system, sans-serif`;
+      const tw = ctx.measureText(label).width;
+      const pillW = tw + 14;
+      const pillH = fontSize + 8;
+      const rect = { x: sx - pillW / 2, y: sy - 2, w: pillW, h: pillH };
+
+      if (!isFocus && !isNeighbor && hitsPlaced(rect)) return;
+      placedBoxes.push(padBox(rect));
+
+      if (isFocus || isNeighbor) {
+        drawRoundRect(rect.x, rect.y, rect.w, rect.h, pillH / 2);
+        ctx.fillStyle = isLight
+          ? `rgba(255, 255, 255, ${(isFocus ? 0.92 : 0.78) * alpha})`
+          : `rgba(24, 28, 36, ${(isFocus ? 0.9 : 0.74) * alpha})`;
+        ctx.fill();
+        ctx.lineWidth = 1;
+        ctx.strokeStyle = isLight
+          ? `rgba(0, 122, 255, ${(isFocus ? 0.42 : 0.18) * alpha})`
+          : `rgba(90, 200, 250, ${(isFocus ? 0.45 : 0.2) * alpha})`;
         ctx.stroke();
       }
 
-      const fontSize = Math.max(10, 12 / Math.sqrt(wsGraphCam.scale));
-      ctx.font = `${isFocus ? '500' : '400'} ${fontSize}px Inter, -apple-system, sans-serif`;
       ctx.textAlign = 'center';
-      ctx.textBaseline = 'top';
+      ctx.textBaseline = 'middle';
       ctx.fillStyle = isFocus
-        ? `rgba(255, 248, 230, ${alpha.toFixed(2)})`
-        : `rgba(243, 241, 236, ${(0.78 * alpha).toFixed(2)})`;
-      ctx.fillText(n.title, n.x, n.y + n.radius + 6);
+        ? (isLight ? `rgba(17, 24, 39, ${alpha.toFixed(2)})` : `rgba(255, 255, 255, ${alpha.toFixed(2)})`)
+        : (isLight
+          ? `rgba(28, 34, 46, ${(0.82 * alpha).toFixed(2)})`
+          : `rgba(241, 245, 249, ${(0.82 * alpha).toFixed(2)})`);
+      ctx.fillText(label, sx, rect.y + pillH / 2 + 0.5);
     });
 
     ctx.restore();

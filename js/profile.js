@@ -90,48 +90,34 @@ function computeProfileConstellationNodes(tags) {
  */
 function buildProfileHtml() {
   const tags = Array.isArray(siteConfig.profileTags) ? siteConfig.profileTags : [];
-  const nodes = computeProfileConstellationNodes(tags);
 
-  const raysSvg = nodes.map(n => `
-    <line x1="220" y1="150" x2="${n.x}" y2="${n.y}" stroke="url(#graphEdgeGold)" stroke-width="1" />
-  `).join('');
-
-  const polygonSvg = nodes.length >= 3
-    ? `<polygon points="${nodes.map(n => `${n.x},${n.y}`).join(' ')}" stroke="rgba(228, 212, 167, 0.1)" stroke-width="1" stroke-dasharray="2 5" fill="none" />`
-    : (nodes.length === 2
-      ? `<line x1="${nodes[0].x}" y1="${nodes[0].y}" x2="${nodes[1].x}" y2="${nodes[1].y}" stroke="rgba(228, 212, 167, 0.1)" stroke-width="1" stroke-dasharray="2 5" />`
-      : '');
-
-  const nodesHtml = nodes.map((n, idx) => {
-    const safeLabel = escapeHtmlSafely(n.label);
-    const delay = (idx * 1.15).toFixed(2);
-    const dotColor = n.color || '#e4d4a7';
-    const adminClickAttr = isAuthorAuthenticated
-      ? `onclick="toggleProfileTagEditor(true)" title="Click to customize Focus Tags"`
-      : '';
-    return `
-      <div
-        class="profile-node-anchor"
-        style="left: ${n.xPct}%; top: ${n.yPct}%;"
-      >
-        <div
-          ${adminClickAttr}
-          class="profile-focus-node inline-flex items-center gap-2 px-3 py-1.5 rounded-full border border-[#e4d4a7]/35 bg-[#121417]/90 backdrop-blur-md ${isAuthorAuthenticated ? 'cursor-pointer hover:border-[#e4d4a7]/70' : ''}"
-          style="animation-delay: ${delay}s;"
-        >
-          <span class="profile-focus-dot w-1.5 h-1.5 rounded-full shrink-0" style="background-color: ${dotColor}; animation-delay: ${(idx * 0.85).toFixed(2)}s;"></span>
-          <span class="font-mono-code text-[10px] sm:text-[11px] tracking-wide text-[#f4ecd4] whitespace-nowrap">
-            ${safeLabel}
-          </span>
-        </div>
+  const tagPillsHtml = tags.length > 0
+    ? `
+      <div class="profile-tags-row">
+        ${tags.map((n, idx) => {
+          const safeLabel = escapeHtmlSafely(n.label);
+          const dotColor = n.color || '#0a84ff';
+          const adminClickAttr = isAuthorAuthenticated
+            ? `onclick="toggleProfileTagEditor(true)" title="Click to customize Focus Tags"`
+            : '';
+          return `
+            <span
+              ${adminClickAttr}
+              class="profile-tag-pill ${isAuthorAuthenticated ? 'is-editable' : ''}"
+            >
+              <span class="profile-tag-dot" style="background-color: ${dotColor};"></span>
+              <span class="profile-tag-label">${safeLabel}</span>
+            </span>
+          `;
+        }).join('')}
       </div>
-    `;
-  }).join('');
+    `
+    : '';
 
   const latestThumbs = (typeof getLatestMomentThumbnails === 'function' && getLatestMomentThumbnails(3).length > 0)
     ? getLatestMomentThumbnails(3)
     : (typeof profileRecentMomentThumbs !== 'undefined' && Array.isArray(profileRecentMomentThumbs) ? profileRecentMomentThumbs.slice(0, 3) : []);
-    const thumbsHtml = latestThumbs.length > 0
+  const thumbsHtml = latestThumbs.length > 0
     ? latestThumbs.map((src, idx) => {
         const label = String(idx + 1).padStart(2, '0');
         return `
@@ -174,64 +160,19 @@ function buildProfileHtml() {
     `
     : '';
 
-  const hasOrbitNodes = nodes.length > 0;
-  const hasBottomOrbitNodes = nodes.some(n => n.y > 205);
-  const identityTopClass = !hasOrbitNodes
-    ? 'profile-identity-compact'
-    : (hasBottomOrbitNodes ? 'profile-identity-tight' : 'profile-identity-lift');
-
   return `
-    <!-- Minimalist Apple Bento Profile Layout (Fits One Screen on Desktop) -->
-    <div class="profile-bento-shell mx-auto space-y-2.5">
+    <!-- Minimalist Apple Bento Profile Layout (Desktop Zero-Scroll One-Screen) -->
+    <div class="profile-bento-shell mx-auto">
 
-      <!-- 1. Compact Constellation Graph: Glowing Focus Nodes Orbiting Rudy's Portrait -->
-      <div class="profile-constellation-stage ${hasOrbitNodes ? '' : 'is-compact-hero'} select-none">
-        <!-- Fine Orbital Hairlines & Dynamic Graph Edges (Exact 440x300 Coordinate Space) -->
-        <svg
-          viewBox="0 0 440 300"
-          fill="none"
-          aria-hidden="true"
-          class="absolute inset-0 w-full h-full pointer-events-none overflow-visible"
-        >
-          <defs>
-            <radialGradient id="profileCoreHalo" cx="50%" cy="50%" r="48%">
-              <stop offset="0%" stop-color="#0a84ff" stop-opacity="0.16" />
-              <stop offset="55%" stop-color="#5ac8fa" stop-opacity="0.06" />
-              <stop offset="100%" stop-color="#0c0d0f" stop-opacity="0" />
-            </radialGradient>
-            <linearGradient id="graphEdgeGold" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stop-color="#0a84ff" stop-opacity="0.44" />
-              <stop offset="100%" stop-color="#5ac8fa" stop-opacity="0.18" />
-            </linearGradient>
-          </defs>
-
-          <!-- Soft Ambient Halo Behind Center Portrait -->
-          <circle cx="220" cy="150" r="122" fill="url(#profileCoreHalo)" />
-
-          <!-- Outer Dashed Celestial Orbit -->
-          <circle cx="220" cy="150" r="118" stroke="rgba(142, 142, 147, 0.22)" stroke-width="1" stroke-dasharray="3 5" />
-
-          <!-- Dynamic Connecting Polygon & Primary Constellation Rays -->
-          ${polygonSvg}
-          ${raysSvg}
-
-          <!-- Inner Subtle Glass Orbit Ring (Concentrically matched to Avatar Core r=64) -->
-          <circle cx="220" cy="150" r="64" stroke="rgba(142, 142, 147, 0.34)" stroke-width="1.25" />
-
-          <!-- Decorative Micro-Starlight Points Along Outer Orbit -->
-          <circle cx="332" cy="186" r="1.8" fill="#0a84ff" fill-opacity="0.45" />
-          <circle cx="278" cy="258" r="1.4" fill="#5ac8fa" fill-opacity="0.5" />
-          <circle cx="106" cy="130" r="1.5" fill="#8e8e93" fill-opacity="0.45" />
-        </svg>
-
-        <!-- Center Floating Circular Avatar (Click to ascend into Starry Friend List) -->
-        <div id="profile-rudy-avatar-core" class="profile-avatar-core z-10">
+      <!-- 1. Clean Pure-Circle Avatar + Identity + Glass Focus Tag Pills -->
+      <div class="profile-hero-clean">
+        <div id="profile-rudy-avatar-core" class="profile-avatar-clean select-none">
           <button
             type="button"
             onclick="openFriendsSkyFromProfileLazy(event)"
             title="Enter Rudy's Friend List"
             aria-label="Enter Rudy's Friend List"
-            class="profile-avatar-trigger group relative block w-full h-full rounded-full p-[2px] bg-gradient-to-tr from-[#0a84ff]/75 via-[#5ac8fa]/55 to-white/75 shadow-[0_8px_26px_rgba(10,132,255,0.2)] cursor-pointer focus:outline-none"
+            class="profile-avatar-clean-btn group"
           >
             <img
               id="profile-rudy-avatar-img"
@@ -265,23 +206,17 @@ function buildProfileHtml() {
           ` : ''}
         </div>
 
-        <!-- Dynamic Glowing Focus Graph Nodes -->
-        ${nodesHtml}
-      </div>
-
-      ${adminCustomizerHtml}
-
-      <!-- 2. Compact Editorial Identity & Bio -->
-      <div class="text-center space-y-1.5 px-2 ${identityTopClass}">
         <h2 id="profile-rudy-name" class="profile-rudy-title font-serif-editorial text-3xl sm:text-4xl text-[#f3f1ec] tracking-tight inline-block">
           Rudy
         </h2>
 
-        <div class="w-12 h-[1px] mx-auto my-2 bg-gradient-to-r from-transparent via-white/25 to-transparent"></div>
+        ${tagPillsHtml}
 
-        <p class="max-w-lg mx-auto font-serif-editorial text-[15.5px] sm:text-[16.5px] leading-relaxed text-[#f3f1ec]/85">
+        <p class="profile-bio-text max-w-lg mx-auto font-serif-editorial text-[15px] sm:text-[16px] leading-relaxed text-[#f3f1ec]/85">
           Speaking as a self-learner, if studying never really ends, what’s the real goal of it all? ❤️Honestly, it’s sharing, because that’s the only way we both keep improving.
         </p>
+
+        ${adminCustomizerHtml}
       </div>
 
       <!-- 3. Apple Bento 2-Column Row (Auto-expands Moments Bento Card when Send Message is OFF) -->

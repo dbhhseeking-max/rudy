@@ -1264,6 +1264,7 @@ function renderChapterContent(bookId) {
   }
 
   applyWorkWideLayout(bookId === 'work' && typeof wsViewSurface !== 'undefined' && wsViewSurface === 'obsidian');
+  document.body.classList.toggle('is-profile-view', bookId === 'profile');
 
   if (bookId === 'profile' && typeof fetchProfileHeatmapMomentsIndex === 'function' && typeof hasStartedHeatmapIndexFetch !== 'undefined' && !hasStartedHeatmapIndexFetch) {
     fetchProfileHeatmapMomentsIndex();
@@ -1331,6 +1332,7 @@ let dockHighlightTimer = null;
 let dockScrollOffsetY = 0;
 let dockScrollRafId = null;
 let dockScrollListenersBound = false;
+let lastDockJumpAt = 0;
 
 function getFolioDockItemsForChapter(bookId) {
   const maxItems = 60;
@@ -1421,6 +1423,7 @@ function scrollToArtVinylCard(trackId) {
 
 function jumpToFolioDockTarget(kind, id) {
   if (!id) return;
+  lastDockJumpAt = Date.now();
   if (kind === 'moment' && typeof focusMomentCardById === 'function') {
     focusMomentCardById(id);
   } else if (kind === 'art') {
@@ -1506,6 +1509,13 @@ function syncFolioDockScrollPosition(instant = false) {
     if (activeBtn) activeBtn.classList.add('is-dock-current');
   }
 
+  const peekBar = rail.querySelector('.folio-dock-peek-bar');
+  if (peekBar) {
+    const activeIdx = Math.max(0, dockButtons.indexOf(activeBtn));
+    const progress = dockButtons.length <= 1 ? 0 : activeIdx / (dockButtons.length - 1);
+    peekBar.style.setProperty('--peek-progress', progress.toFixed(4));
+  }
+
   const maxOffset = Math.max(0, track.scrollHeight - viewport.clientHeight);
   if (maxOffset <= 0) {
     applyFolioDockTrackOffset(0, instant);
@@ -1532,6 +1542,19 @@ function bindFolioDockWindowScroll() {
   if (dockScrollListenersBound) return;
   dockScrollListenersBound = true;
   const scheduleSync = () => {
+    const rail = document.getElementById('folio-dock-rail');
+    if (
+      rail &&
+      rail.classList.contains('is-dock-expanded') &&
+      !rail.classList.contains('is-scrubbing') &&
+      Date.now() - lastDockJumpAt > 700
+    ) {
+      let isHovered = false;
+      try { isHovered = rail.matches(':hover'); } catch (e) {}
+      if (!isHovered && typeof rail._collapseDockFromOutside === 'function') {
+        rail._collapseDockFromOutside();
+      }
+    }
     if (dockScrollRafId) return;
     dockScrollRafId = requestAnimationFrame(() => {
       dockScrollRafId = null;
@@ -1553,6 +1576,7 @@ function syncFolioDockRail() {
 
   if (!isTargetChapter || items.length === 0) {
     rail.classList.add('hidden');
+    rail.classList.remove('is-dock-expanded', 'is-scrubbing');
     rail.innerHTML = '';
     dockScrollOffsetY = 0;
     document.body.classList.remove('has-folio-dock');
@@ -1588,8 +1612,15 @@ function syncFolioDockRail() {
   }).join('');
 
   rail.innerHTML = `
-    <div class="folio-dock-viewport">
-      <div class="folio-dock-track">${itemsHtml}</div>
+    <button type="button" class="folio-dock-peek" aria-label="Show Quick Jump Dock">
+      <span class="folio-dock-peek-bar">
+        <span class="folio-dock-peek-dot"></span>
+      </span>
+    </button>
+    <div class="folio-dock-tray">
+      <div class="folio-dock-viewport">
+        <div class="folio-dock-track">${itemsHtml}</div>
+      </div>
     </div>
   `;
 
@@ -1605,6 +1636,8 @@ function bindFolioDockGestures(rail) {
   rail.dataset.dockBound = '1';
 
   let resetTimer = null;
+  let collapseTimer = null;
+  let touchIdleTimer = null;
   let suppressDockClickUntil = 0;
 
   const resetMagnification = () => {
@@ -1615,6 +1648,48 @@ function bindFolioDockGestures(rail) {
     });
     rail.classList.remove('is-scrubbing');
   };
+
+  const clearDockTimers = () => {
+    if (collapseTimer) {
+      clearTimeout(collapseTimer);
+      collapseTimer = null;
+    }
+    if (touchIdleTimer) {
+      clearTimeout(touchIdleTimer);
+      touchIdleTimer = null;
+    }
+  };
+
+  const expandDock = () => {
+    clearDockTimers();
+    rail.classList.add('is-dock-expanded');
+  };
+
+  const collapseDock = (delayMs = 0) => {
+    clearDockTimers();
+    if (delayMs > 0) {
+      collapseTimer = setTimeout(() => {
+        collapseTimer = null;
+        if (rail.classList.contains('is-scrubbing')) return;
+        resetMagnification();
+        rail.classList.remove('is-dock-expanded');
+      }, delayMs);
+    } else {
+      resetMagnification();
+      rail.classList.remove('is-dock-expanded');
+    }
+  };
+
+  const scheduleTouchIdleCollapse = () => {
+    if (touchIdleTimer) clearTimeout(touchIdleTimer);
+    touchIdleTimer = setTimeout(() => {
+      touchIdleTimer = null;
+      if (rail.classList.contains('is-scrubbing')) return;
+      collapseDock(0);
+    }, 4500);
+  };
+
+  rail._collapseDockFromOutside = () => collapseDock(0);
 
   const applyMagnificationAtY = (clientY) => {
     const viewport = rail.querySelector('.folio-dock-viewport');
@@ -1651,10 +1726,23 @@ function bindFolioDockGestures(rail) {
     return closestItem;
   };
 
+  rail.addEventListener('pointerenter', (e) => {
+    if (e.pointerType !== 'mouse') return;
+    expandDock();
+  });
+
+  rail.addEventListener('pointerleave', (e) => {
+    if (e.pointerType !== 'mouse') return;
+    if (rail.classList.contains('is-scrubbing')) return;
+    resetMagnification();
+    collapseDock(260);
+  });
+
   rail.addEventListener('wheel', (e) => {
     const viewport = rail.querySelector('.folio-dock-viewport');
     const track = rail.querySelector('.folio-dock-track');
     if (!viewport || !track) return;
+    expandDock();
     if (track.scrollHeight <= viewport.clientHeight) return;
     e.preventDefault();
     applyFolioDockTrackOffset(dockScrollOffsetY + e.deltaY * 0.7, true);
@@ -1667,12 +1755,11 @@ function bindFolioDockGestures(rail) {
       clearTimeout(resetTimer);
       resetTimer = null;
     }
-    applyMagnificationAtY(e.clientY);
-  });
-
-  rail.addEventListener('pointerleave', () => {
-    if (rail.classList.contains('is-scrubbing')) return;
-    resetMagnification();
+    expandDock();
+    const onTray = e.target && e.target.closest && e.target.closest('.folio-dock-tray');
+    if (onTray || rail.classList.contains('is-dock-expanded')) {
+      applyMagnificationAtY(e.clientY);
+    }
   });
 
   rail.addEventListener('pointerdown', (e) => {
@@ -1681,6 +1768,62 @@ function bindFolioDockGestures(rail) {
       clearTimeout(resetTimer);
       resetTimer = null;
     }
+    const isPeekHit = Boolean(e.target && e.target.closest && e.target.closest('.folio-dock-peek'));
+    const pointerType = e.pointerType;
+
+    if (isPeekHit) {
+      expandDock();
+      const startX = e.clientX;
+      const startY = e.clientY;
+      let didDragScrub = false;
+      let activeTarget = null;
+
+      const onMove = (ev) => {
+        if (!didDragScrub && (Math.abs(ev.clientY - startY) > 10 || (startX - ev.clientX) > 10)) {
+          didDragScrub = true;
+          rail.classList.add('is-scrubbing');
+        }
+        if (didDragScrub) {
+          activeTarget = applyMagnificationAtY(ev.clientY);
+        }
+      };
+
+      const finishPeek = (ev, shouldJump) => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onCancel);
+
+        if (didDragScrub) {
+          const finalTarget = (ev && typeof ev.clientY === 'number')
+            ? applyMagnificationAtY(ev.clientY)
+            : activeTarget;
+          if (shouldJump && finalTarget) {
+            const kind = finalTarget.getAttribute('data-dock-kind');
+            const id = finalTarget.getAttribute('data-dock-id');
+            suppressDockClickUntil = Date.now() + 260;
+            jumpToFolioDockTarget(kind, id);
+          }
+          resetTimer = setTimeout(() => {
+            resetMagnification();
+          }, 220);
+          collapseDock(360);
+        } else {
+          suppressDockClickUntil = Date.now() + 260;
+          expandDock();
+          scheduleTouchIdleCollapse();
+        }
+      };
+
+      const onUp = (ev) => finishPeek(ev, true);
+      const onCancel = () => finishPeek(null, false);
+
+      window.addEventListener('pointermove', onMove, { passive: true });
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onCancel);
+      return;
+    }
+
+    expandDock();
     rail.classList.add('is-scrubbing');
     let activeTarget = applyMagnificationAtY(e.clientY);
 
@@ -1707,6 +1850,10 @@ function bindFolioDockGestures(rail) {
       resetTimer = setTimeout(() => {
         resetMagnification();
       }, 220);
+
+      if (pointerType !== 'mouse') {
+        collapseDock(360);
+      }
     };
 
     const onUp = (ev) => finishScrub(ev, true);
@@ -1719,9 +1866,20 @@ function bindFolioDockGestures(rail) {
 
   rail.addEventListener('click', (e) => {
     if (Date.now() < suppressDockClickUntil) return;
+    if (e.target && e.target.closest && e.target.closest('.folio-dock-peek')) {
+      expandDock();
+      scheduleTouchIdleCollapse();
+      return;
+    }
     const item = e.target && e.target.closest ? e.target.closest('.folio-dock-item') : null;
     if (!item) return;
     jumpToFolioDockTarget(item.getAttribute('data-dock-kind'), item.getAttribute('data-dock-id'));
+  });
+
+  document.addEventListener('pointerdown', (e) => {
+    if (!rail.classList.contains('is-dock-expanded')) return;
+    if (rail.contains(e.target)) return;
+    collapseDock(0);
   });
 }
 
@@ -1884,6 +2042,47 @@ async function switchChapterDirectly(bookId) {
   });
 }
 
+function syncFolioCloseButtonTooltip() {
+  if (!closeBtnEl) return;
+  let label = 'Close';
+  if (currentView === 'chapter') {
+    if (activeBookId === 'work') {
+      if (typeof wsViewSurface !== 'undefined' && wsViewSurface === 'obsidian') {
+        label = 'Back to Notes';
+      } else if (typeof zkActiveCardId !== 'undefined' && zkActiveCardId) {
+        label = 'Back to Notes';
+      }
+    } else if (activeBookId === 'moment' && typeof activeMomentDetailId !== 'undefined' && activeMomentDetailId) {
+      label = 'Back to Moments';
+    }
+  }
+  closeBtnEl.setAttribute('title', label);
+  closeBtnEl.setAttribute('aria-label', label);
+}
+
+function handleFolioCloseAction() {
+  if (currentView === 'chapter') {
+    if (activeBookId === 'work') {
+      if (typeof wsViewSurface !== 'undefined' && wsViewSurface === 'obsidian' && typeof wsSwitchToCabinet === 'function') {
+        wsSwitchToCabinet();
+        syncFolioCloseButtonTooltip();
+        return;
+      }
+      if (typeof zkActiveCardId !== 'undefined' && zkActiveCardId && typeof zkCloseCard === 'function') {
+        zkCloseCard();
+        syncFolioCloseButtonTooltip();
+        return;
+      }
+    }
+    if (activeBookId === 'moment' && typeof activeMomentDetailId !== 'undefined' && activeMomentDetailId && typeof closeMomentDetail === 'function') {
+      closeMomentDetail();
+      syncFolioCloseButtonTooltip();
+      return;
+    }
+  }
+  returnToBookshelf();
+}
+
 /**
  * Closes the current reading page and returns smoothly to the 3D bookshelf.
  */
@@ -1911,6 +2110,7 @@ function returnToBookshelf() {
   detachButterflyToViewport();
   currentView = 'shelf';
   applyWorkWideLayout(false);
+  document.body.classList.remove('is-profile-view');
   syncFolioDockRail();
   syncBackToTopVisibility();
 
@@ -2564,18 +2764,29 @@ function handleGlobalSearchInput(rawQuery) {
   if (!cmdOnly) {
     if (typeof wsLoadVault === 'function') {
       const vault = wsLoadVault();
+      const canSeeDrafts = typeof isAuthorAuthenticated !== 'undefined' && Boolean(isAuthorAuthenticated);
       let nCount = 0;
       for (const n of (vault && Array.isArray(vault.notes) ? vault.notes : [])) {
+        if (n.isDraft && !canSeeDrafts) continue;
         const title = String(n.title || '');
+        const zid = String(n.zettelId || '').trim();
+        const src = String(n.source || '').trim();
         const content = String(n.content || '');
-        if (title.toLowerCase().includes(q) || content.toLowerCase().includes(q)) {
+        if (
+          title.toLowerCase().includes(q) ||
+          zid.toLowerCase().includes(q) ||
+          src.toLowerCase().includes(q) ||
+          content.toLowerCase().includes(q)
+        ) {
           hits.push({
             kind: 'work',
             group: 'Notes',
-            badge: 'Y · NOTE',
-            badgeClass: 'text-[#0a84ff] border-[#0a84ff]/35 bg-[#0a84ff]/12',
+            badge: n.isDraft ? 'Y · DRAFT' : (n.zettelType === 'hub' ? 'Y · HUB' : 'Y · NOTE'),
+            badgeClass: n.isDraft
+              ? 'text-amber-300 border-amber-400/35 bg-amber-500/12'
+              : 'text-[#0a84ff] border-[#0a84ff]/35 bg-[#0a84ff]/12',
             id: n.id,
-            title,
+            title: zid ? `${zid} · ${title}` : title,
             snippet: content.replace(/[#*`>\[\]@]/g, '').trim().slice(0, 90)
           });
           nCount += 1;

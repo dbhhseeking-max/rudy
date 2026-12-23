@@ -899,10 +899,22 @@ function getMomentVaultNoteById(noteId) {
   if (!vault || !Array.isArray(vault.notes)) return null;
   const note = vault.notes.find(n => String(n.id) === String(noteId));
   if (!note) return null;
+  const canSeeDrafts = typeof isAuthorAuthenticated !== 'undefined' && Boolean(isAuthorAuthenticated);
+  if (note.isDraft && !canSeeDrafts) return null;
   const folder = Array.isArray(vault.folders) && note.folderId
     ? vault.folders.find(f => String(f.id) === String(note.folderId))
     : null;
   return { note, folderName: folder ? folder.name : '' };
+}
+
+function isMomentNoteHiddenDraft(noteId) {
+  if (!noteId || typeof wsLoadVault !== 'function') return false;
+  const canSeeDrafts = typeof isAuthorAuthenticated !== 'undefined' && Boolean(isAuthorAuthenticated);
+  if (canSeeDrafts) return false;
+  const vault = wsLoadVault();
+  if (!vault || !Array.isArray(vault.notes)) return false;
+  const note = vault.notes.find(n => String(n.id) === String(noteId));
+  return Boolean(note && note.isDraft);
 }
 
 function getMomentNoteExcerptMarkdown(mdContent, isExpanded) {
@@ -920,6 +932,7 @@ function buildMomentLinkedNoteCardHtml(noteId, momentKey, context = 'feed') {
   const safeNoteId = escapeHtmlSafely(noteId);
 
   if (!match) {
+    if (isMomentNoteHiddenDraft(noteId)) return '';
     const stillLoading = typeof wsHasFetchedCloudVault !== 'undefined' && !wsHasFetchedCloudVault;
     return `
       <div
@@ -1042,7 +1055,7 @@ function getPostLinkedNoteIds(post) {
 }
 
 function buildMomentLinkedNotesBlockHtml(noteIds, momentKey, context = 'feed') {
-  const ids = parseLinkedNoteIds(noteIds);
+  const ids = parseLinkedNoteIds(noteIds).filter(nid => !isMomentNoteHiddenDraft(nid));
   if (ids.length === 0) return '';
   if (ids.length === 1) {
     const singleHtml = buildMomentLinkedNoteCardHtml(ids[0], momentKey, context);
@@ -2419,6 +2432,7 @@ function buildMomentDetailPageHtml(momentId, allPosts, canonicalTagMap) {
          >
            <button type="button" onclick="togglePinMoment('${escapeHtmlSafely(post.dbId)}', this)" class="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-white/[0.07] font-mono-code text-[11px] text-[#0a84ff] transition cursor-pointer">${post.isPinned ? '📌 Unpin' : '📌 Pin to Top'}</button>
            ${detailPinReorderHtml}
+           <button type="button" onclick="distillMomentToNote('${escapeHtmlSafely(post.dbId)}')" class="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-white/[0.07] font-mono-code text-[11px] text-[#5ac8fa] transition cursor-pointer">↗ Distill to Note</button>
            <button type="button" onclick="startEditMoment('${escapeHtmlSafely(post.dbId)}')" class="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-white/[0.07] font-mono-code text-[11px] text-white/85 transition cursor-pointer">✎ Edit Moment</button>
            <button type="button" data-confirm="false" onclick="deleteLiveMoment('${escapeHtmlSafely(post.dbId)}', this)" class="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-rose-500/15 font-mono-code text-[11px] text-rose-300 transition cursor-pointer">✕ Delete</button>
          </div>
@@ -3275,6 +3289,11 @@ function buildMomentsFeedHtml() {
                    class="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-white/[0.07] font-mono-code text-[11px] text-[#0a84ff] transition cursor-pointer"
                  >${post.isPinned ? '📌 Unpin' : '📌 Pin to Top'}</button>
                  ${feedPinReorderHtml}
+                 <button
+                   type="button"
+                   onclick="distillMomentToNote('${escapeHtmlSafely(post.dbId)}')"
+                   class="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-white/[0.07] font-mono-code text-[11px] text-[#5ac8fa] transition cursor-pointer"
+                 >↗ Distill to Note</button>
                  <button
                    type="button"
                    onclick="startEditMoment('${escapeHtmlSafely(post.dbId)}')"
@@ -4180,6 +4199,26 @@ async function togglePinMoment(dbId, btnEl) {
       btnEl.disabled = false;
       btnEl.textContent = targetPost.isPinned ? 'Unpin' : 'Pin';
     }
+  }
+}
+
+async function distillMomentToNote(dbId) {
+  if (!isAuthorAuthenticated || !dbId) return;
+  document.querySelectorAll('.js-moment-card-menu').forEach(el => el.classList.add('hidden'));
+  const post = getAllMomentsPosts().find(p => String(p.dbId) === String(dbId));
+  if (!post) return;
+  try {
+    if (typeof ensureBookModulesLoaded === 'function') {
+      await ensureBookModulesLoaded('work');
+    }
+    if (typeof wsCreateNoteFromMoment === 'function') {
+      const created = wsCreateNoteFromMoment(post);
+      if (created && typeof switchChapterDirectly === 'function') {
+        await switchChapterDirectly('work');
+      }
+    }
+  } catch (err) {
+    console.error('Distill moment to note failed:', err);
   }
 }
 

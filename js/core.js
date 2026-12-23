@@ -63,7 +63,7 @@ function ensureSupabaseClient() {
   return supabaseClient;
 }
 
-const SITE_ASSET_VERSION = '20261222-4';
+const SITE_ASSET_VERSION = '20261223-8';
 const FEATURE_SCRIPT_URLS = {
   friends: `./js/friends.js?v=${SITE_ASSET_VERSION}`,
   moment: `./js/moment.js?v=${SITE_ASSET_VERSION}`,
@@ -1216,8 +1216,40 @@ const DEFAULT_SITE_CONFIG = {
   backgroundUrl: '',
   backgroundKey: '',
   defaultBookId: 'profile',
-  winterSnowEnabled: false
+  winterSnowEnabled: false,
+  wheelSoundConfig: {
+    defaultMode: 'tick',
+    instrument: 'musicbox',
+    activeMelodyId: 'canon-d',
+    customMelodies: []
+  }
 };
+
+function sanitizeWheelSoundConfig(raw) {
+  const src = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
+  const allowedModes = new Set(['tick', 'music', 'mute']);
+  const allowedInst = new Set(['musicbox', 'piano']);
+  const defaultMode = allowedModes.has(String(src.defaultMode || '').trim()) ? String(src.defaultMode).trim() : 'tick';
+  const instrument = allowedInst.has(String(src.instrument || '').trim()) ? String(src.instrument).trim() : 'musicbox';
+  const activeMelodyId = String(src.activeMelodyId || 'canon-d').trim().slice(0, 48) || 'canon-d';
+  const customMelodies = [];
+  if (Array.isArray(src.customMelodies)) {
+    for (const m of src.customMelodies.slice(0, 16)) {
+      if (!m || typeof m !== 'object') continue;
+      const id = String(m.id || '').trim().slice(0, 40);
+      const name = String(m.name || '').trim().slice(0, 48);
+      const notes = String(m.notes || '').replace(/\s+/g, ' ').trim().slice(0, 1200);
+      if (!id || !name || !notes) continue;
+      customMelodies.push({ id, name, notes });
+    }
+  }
+  return { defaultMode, instrument, activeMelodyId, customMelodies };
+}
+
+async function saveWheelSoundConfigToCloud(nextCfg) {
+  const clean = sanitizeWheelSoundConfig(nextCfg);
+  return saveSiteConfigToR2({ wheelSoundConfig: clean });
+}
 
 function sanitizeGlassOpacity(val, fallback = DEFAULT_SITE_CONFIG.glassOpacity) {
   const n = Number(val);
@@ -1263,7 +1295,8 @@ let siteConfig = (() => {
           : '',
         backgroundKey: typeof parsed.backgroundKey === 'string' ? parsed.backgroundKey.trim().slice(0, 200) : '',
         defaultBookId: sanitizeDefaultBookId(parsed.defaultBookId, DEFAULT_SITE_CONFIG.defaultBookId),
-        winterSnowEnabled: Boolean(parsed.winterSnowEnabled)
+        winterSnowEnabled: Boolean(parsed.winterSnowEnabled),
+        wheelSoundConfig: sanitizeWheelSoundConfig(parsed.wheelSoundConfig)
       };
     }
   } catch (_e) {}
@@ -1281,7 +1314,8 @@ let siteConfig = (() => {
     backgroundUrl: '',
     backgroundKey: '',
     defaultBookId: DEFAULT_SITE_CONFIG.defaultBookId,
-    winterSnowEnabled: false
+    winterSnowEnabled: false,
+    wheelSoundConfig: sanitizeWheelSoundConfig(null)
   };
 })();
 
@@ -1356,6 +1390,10 @@ function syncWinterSnowCanvas(enabled) {
   }
 
   if (existing && winterSnowRafId) return;
+  if (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    if (existing) existing.remove();
+    return;
+  }
   const canvas = existing || document.createElement('canvas');
   canvas.id = 'winter-snow-canvas';
   canvas.setAttribute('aria-hidden', 'true');
@@ -1367,6 +1405,41 @@ function syncWinterSnowCanvas(enabled) {
 
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
+
+  // Pre-render 3 tiny offscreen snow sprites once per theme (zero per-frame radial gradients -> ultra-light CPU!)
+  const makeSprite = (size, innerStop, midStop, isLight) => {
+    const sc = document.createElement('canvas');
+    sc.width = size;
+    sc.height = size;
+    const sctx = sc.getContext('2d');
+    if (!sctx) return sc;
+    const r = size / 2;
+    const g = sctx.createRadialGradient(r, r, 0, r, r, r);
+    if (isLight) {
+      g.addColorStop(0, `rgba(255, 255, 255, ${innerStop})`);
+      g.addColorStop(0.45, `rgba(186, 224, 250, ${midStop})`);
+      g.addColorStop(1, 'rgba(186, 224, 250, 0)');
+    } else {
+      g.addColorStop(0, `rgba(255, 255, 255, ${innerStop})`);
+      g.addColorStop(0.5, `rgba(224, 240, 255, ${midStop})`);
+      g.addColorStop(1, 'rgba(224, 240, 255, 0)');
+    }
+    sctx.fillStyle = g;
+    sctx.fillRect(0, 0, size, size);
+    return sc;
+  };
+
+  let cachedIsLight = document.documentElement.classList.contains('theme-light');
+  let sprites = [];
+  const rebuildSprites = (isLight) => {
+    cachedIsLight = isLight;
+    sprites = [
+      makeSprite(8, isLight ? 0.92 : 0.9, isLight ? 0.36 : 0.32, isLight),   // far crisp
+      makeSprite(16, isLight ? 0.96 : 0.95, isLight ? 0.42 : 0.38, isLight), // mid soft
+      makeSprite(32, isLight ? 0.65 : 0.6, isLight ? 0.24 : 0.22, isLight),  // near bokeh
+    ];
+  };
+  rebuildSprites(cachedIsLight);
 
   let w = window.innerWidth;
   let h = window.innerHeight;
@@ -1381,21 +1454,41 @@ function syncWinterSnowCanvas(enabled) {
   };
   setupSize();
 
-  const flakeCount = w < 640 ? 28 : 54;
-  const flakes = Array.from({ length: flakeCount }, () => ({
-    x: Math.random() * w,
-    y: Math.random() * h,
-    r: 1.4 + Math.random() * 2.6,
-    vy: 0.45 + Math.random() * 0.95,
-    vx: (Math.random() - 0.5) * 0.35,
-    phase: Math.random() * Math.PI * 2,
-    alpha: 0.35 + Math.random() * 0.55,
-  }));
+  const flakeCount = w < 640 ? 44 : 76;
+  const flakes = Array.from({ length: flakeCount }, (_, idx) => {
+    const roll = idx / flakeCount;
+    // 3-layer cinema depth: 50% far micro, 36% mid natural, 14% near soft bokeh
+    const layer = roll < 0.5 ? 0 : (roll < 0.86 ? 1 : 2);
+    const size = layer === 0
+      ? 2.2 + Math.random() * 1.4
+      : (layer === 1 ? 4.0 + Math.random() * 2.2 : 8.5 + Math.random() * 4.5);
+    const vy = layer === 0
+      ? 18 + Math.random() * 12
+      : (layer === 1 ? 32 + Math.random() * 20 : 54 + Math.random() * 30);
+    const alpha = layer === 0
+      ? 0.24 + Math.random() * 0.28
+      : (layer === 1 ? 0.44 + Math.random() * 0.34 : 0.14 + Math.random() * 0.15);
+    const windFactor = layer === 0 ? 0.35 : (layer === 1 ? 0.8 : 1.35);
+    return {
+      x: Math.random() * w,
+      y: Math.random() * h,
+      layer,
+      size,
+      vy,
+      drift: (Math.random() - 0.5) * (layer === 2 ? 14 : 7),
+      phase: Math.random() * Math.PI * 2,
+      swayAmp: layer === 0 ? 4 : (layer === 1 ? 9 : 15),
+      swayFreq: 0.7 + Math.random() * 0.7,
+      alpha,
+      windFactor,
+    };
+  });
 
   winterSnowResizeHandler = setupSize;
   window.addEventListener('resize', winterSnowResizeHandler);
 
   let lastTs = performance.now();
+  let elapsed = 0;
   const drawFrame = (now) => {
     if (!document.documentElement.classList.contains('has-winter-snow')) {
       syncWinterSnowCanvas(false);
@@ -1407,35 +1500,33 @@ function syncWinterSnowCanvas(enabled) {
     }
     const dt = Math.min(0.05, Math.max(0.008, (now - lastTs) / 1000));
     lastTs = now;
-    ctx.clearRect(0, 0, w, h);
+    elapsed += dt;
+
     const isLight = document.documentElement.classList.contains('theme-light');
+    if (isLight !== cachedIsLight) rebuildSprites(isLight);
+
+    // Organic winter breeze gusts (slow swell + gentle secondary ripple)
+    const wind = Math.sin(elapsed * 0.22) * 18 + Math.sin(elapsed * 0.59 + 1.2) * 8;
+
+    ctx.clearRect(0, 0, w, h);
     for (let i = 0; i < flakes.length; i++) {
       const f = flakes[i];
-      f.phase += dt * 1.4;
-      f.y += f.vy * dt * 54;
-      f.x += (f.vx + Math.sin(f.phase) * 0.38) * dt * 42;
-      if (f.y > h + 8) {
-        f.y = -8;
+      f.phase += dt * f.swayFreq;
+      f.y += f.vy * dt;
+      f.x += (f.drift + wind * f.windFactor + Math.sin(f.phase) * f.swayAmp) * dt;
+      const pad = f.size + 6;
+      if (f.y > h + pad) {
+        f.y = -pad;
         f.x = Math.random() * w;
       }
-      if (f.x > w + 8) f.x = -8;
-      if (f.x < -8) f.x = w + 8;
+      if (f.x > w + pad) f.x = -pad;
+      if (f.x < -pad) f.x = w + pad;
 
-      const grad = ctx.createRadialGradient(f.x, f.y, 0, f.x, f.y, f.r * 1.8);
-      if (isLight) {
-        grad.addColorStop(0, `rgba(255, 255, 255, ${Math.min(0.95, f.alpha + 0.15)})`);
-        grad.addColorStop(0.55, `rgba(186, 230, 253, ${f.alpha * 0.65})`);
-        grad.addColorStop(1, 'rgba(186, 230, 253, 0)');
-      } else {
-        grad.addColorStop(0, `rgba(255, 255, 255, ${f.alpha})`);
-        grad.addColorStop(0.6, `rgba(219, 234, 254, ${f.alpha * 0.45})`);
-        grad.addColorStop(1, 'rgba(219, 234, 254, 0)');
-      }
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.arc(f.x, f.y, f.r * 1.8, 0, Math.PI * 2);
-      ctx.fill();
+      ctx.globalAlpha = f.alpha;
+      const half = f.size * 0.5;
+      ctx.drawImage(sprites[f.layer], f.x - half, f.y - half, f.size, f.size);
     }
+    ctx.globalAlpha = 1;
     winterSnowRafId = requestAnimationFrame(drawFrame);
   };
 
@@ -1552,6 +1643,10 @@ async function fetchSiteConfig() {
         changed = true;
       }
     }
+    if (data.wheelSoundConfig && typeof data.wheelSoundConfig === 'object') {
+      siteConfig.wheelSoundConfig = sanitizeWheelSoundConfig(data.wheelSoundConfig);
+      changed = true;
+    }
     if (changed) {
       persistSiteConfigLocal();
       applySiteAppearanceFromConfig();
@@ -1620,6 +1715,9 @@ async function saveSiteConfigToR2(partialUpdates = {}) {
   }
   if (typeof partialUpdates.winterSnowEnabled === 'boolean') {
     siteConfig.winterSnowEnabled = partialUpdates.winterSnowEnabled;
+  }
+  if (partialUpdates.wheelSoundConfig && typeof partialUpdates.wheelSoundConfig === 'object') {
+    siteConfig.wheelSoundConfig = sanitizeWheelSoundConfig(partialUpdates.wheelSoundConfig);
   }
 
 
@@ -2123,23 +2221,61 @@ function toggleSiteTheme() {
    PRIVACY-FIRST VISITOR RADAR (LIGHTWEIGHT TRACKER & ADMIN-ONLY LOGS MODAL)
    ======================================================================== */
 const VISITOR_SESSION_STORAGE_KEY = 'rudy_visitor_session_v1';
+const VISITOR_DEVICE_STORAGE_KEY = 'rudy_visitor_device_id_v1';
 let lastTrackedVisitPage = '';
 let lastTrackedVisitAt = 0;
 let initialVisitTimerId = null;
 
-function getVisitorSessionId() {
+function generateShortAnonToken(len = 12) {
+  const alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  let out = '';
   try {
-    let existing = sessionStorage.getItem(VISITOR_SESSION_STORAGE_KEY) || '';
-    if (/^[a-zA-Z0-9_-]{8,64}$/.test(existing)) return existing;
-    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-      existing = crypto.randomUUID();
-    } else {
-      existing = `v_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 12)}`;
+    if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+      const bytes = new Uint8Array(len);
+      crypto.getRandomValues(bytes);
+      for (let i = 0; i < len; i++) {
+        out += alphabet[bytes[i] % alphabet.length];
+      }
+      return out;
     }
-    sessionStorage.setItem(VISITOR_SESSION_STORAGE_KEY, existing);
+  } catch (_e) {}
+  for (let i = 0; i < len; i++) {
+    out += alphabet[Math.floor(Math.random() * alphabet.length)];
+  }
+  return out;
+}
+
+function getVisitorDeviceId() {
+  try {
+    let existing = localStorage.getItem(VISITOR_DEVICE_STORAGE_KEY) || '';
+    if (/^[a-zA-Z0-9]{8,24}$/.test(existing)) return existing;
+    existing = generateShortAnonToken(12);
+    localStorage.setItem(VISITOR_DEVICE_STORAGE_KEY, existing);
     return existing;
   } catch (_e) {
-    return `v_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+    return generateShortAnonToken(12);
+  }
+}
+
+function extractVisitorDeviceId(sessionId) {
+  const s = String(sessionId || '').trim();
+  const match = s.match(/^d_([a-zA-Z0-9]{8,24})__s_[a-zA-Z0-9]{6,32}$/);
+  return match ? match[1] : '';
+}
+
+function getVisitorSessionId() {
+  const deviceId = getVisitorDeviceId();
+  try {
+    let existing = sessionStorage.getItem(VISITOR_SESSION_STORAGE_KEY) || '';
+    if (/^d_[a-zA-Z0-9]{8,24}__s_[a-zA-Z0-9]{6,32}$/.test(existing)) {
+      return existing;
+    }
+    const sessionToken = generateShortAnonToken(12);
+    const composite = `d_${deviceId}__s_${sessionToken}`;
+    sessionStorage.setItem(VISITOR_SESSION_STORAGE_KEY, composite);
+    return composite;
+  } catch (_e) {
+    return `d_${deviceId}__s_${generateShortAnonToken(12)}`;
   }
 }
 
@@ -2177,6 +2313,7 @@ function trackSiteVisit(pageLabel) {
   try {
     const payload = {
       sessionId: getVisitorSessionId(),
+      deviceId: getVisitorDeviceId(),
       pageLabel: label,
       referrer: typeof document !== 'undefined' ? String(document.referrer || '').slice(0, 240) : '',
     };
@@ -2211,9 +2348,327 @@ const visitorLogsState = {
   todayUniqueIps: 0,
   yourIp: '',
   ignoredIps: [],
+  visitorNotes: { byDevice: {}, byIp: {} },
+  ignoreExpanded: false,
+  mapExpanded: true,
+  selectedMapRegionKey: '',
+  editingNoteTarget: null,
   filterQuery: '',
   busyKey: '',
 };
+
+/* Minimalist Solid-Continent World Map Geometry (Natural Simplified [lon, lat] Polygons) */
+const VISIT_WORLD_LAND_POLYGONS = [
+  // North America
+  [[-168,66],[-162,70],[-140,70],[-126,71],[-110,69],[-94,69],[-80,63],[-64,60],[-56,52],[-60,46],[-66,44],[-71,42],[-75,38],[-81,25],[-83,29],[-90,29],[-97,26],[-96,19],[-88,21],[-84,14],[-79,9],[-82,8],[-88,13],[-94,16],[-104,19],[-109,24],[-114,31],[-117,33],[-122,38],[-125,48],[-130,54],[-141,60],[-152,58],[-162,55],[-166,60]],
+  // Greenland
+  [[-52,60],[-42,60],[-26,68],[-18,74],[-22,81],[-38,83],[-54,82],[-64,76],[-54,68]],
+  // South America
+  [[-78,10],[-70,12],[-60,8],[-50,1],[-40,-4],[-35,-8],[-38,-15],[-42,-23],[-48,-28],[-54,-34],[-62,-40],[-67,-50],[-70,-55],[-75,-50],[-73,-38],[-71,-24],[-76,-14],[-81,-5],[-79,3]],
+  // Europe + Eurasia + India + SE Asia
+  [[-10,36],[-9,43],[-2,43],[2,50],[6,53],[10,55],[15,55],[20,56],[26,60],[20,64],[14,67],[22,70],[34,69],[48,68],[66,70],[86,73],[108,75],[128,72],[148,70],[172,66],[168,61],[158,53],[144,54],[140,46],[132,42],[128,36],[124,39],[121,31],[119,24],[110,20],[108,16],[109,11],[104,10],[100,13],[103,2],[99,8],[96,17],[90,22],[85,19],[80,8],[76,12],[72,21],[66,25],[58,25],[52,26],[46,30],[49,29],[56,22],[52,15],[44,12],[36,24],[34,30],[36,36],[28,36],[24,39],[20,40],[14,45],[16,40],[12,41],[7,43],[3,42],[-5,36]],
+  // UK & Ireland
+  [[-6,50],[-1,51],[1,53],[-2,58],[-5,57],[-5,53]],
+  [[-10,52],[-6,52],[-6,55],[-9,54]],
+  // Scandinavia
+  [[5,59],[10,59],[15,56],[20,60],[24,65],[20,68],[14,66],[8,63],[5,60]],
+  // Iceland
+  [[-24,64],[-18,64],[-14,65],[-16,66],[-23,66]],
+  // Africa
+  [[-17,15],[-15,24],[-10,31],[-5,35],[4,36],[11,36],[13,33],[22,32],[32,31],[36,24],[42,14],[50,11],[46,4],[41,-5],[40,-15],[35,-24],[30,-31],[22,-34],[16,-31],[12,-18],[12,-6],[8,4],[0,5],[-8,5],[-14,10]],
+  // Madagascar
+  [[44,-25],[48,-24],[50,-16],[49,-12],[45,-16],[43,-21]],
+  // Japan
+  [[130,32],[133,34],[137,35],[141,38],[144,44],[141,45],[139,39],[136,36],[131,34]],
+  // Taiwan
+  [[120.2,22],[121.2,22.5],[121.8,25],[121,25.2],[120.3,23.5]],
+  // Philippines
+  [[120,14],[123,13],[125,9],[126,7],[124,7],[122,12],[120,18],[122,18]],
+  // Sumatra & Java / Borneo / Sulawesi (simplified)
+  [[96,5],[101,0],[106,-6],[104,-6],[99,-1],[95,4]],
+  [[106,-6],[115,-8],[114,-9],[106,-7]],
+  [[109,1],[115,4],[118,1],[116,-3],[111,-3],[109,0]],
+  // Papua
+  [[132,-2],[141,-3],[148,-7],[150,-10],[143,-8],[135,-4]],
+  // Australia
+  [[114,-22],[122,-17],[132,-12],[137,-15],[142,-11],[146,-17],[151,-24],[153,-29],[149,-37],[140,-38],[134,-33],[124,-34],[115,-34],[114,-27]],
+  // Tasmania
+  [[145,-41],[148,-41],[147,-43],[145,-43]],
+  // New Zealand
+  [[172,-35],[176,-37],[177,-40],[174,-41],[173,-37]],
+  [[167,-45],[171,-43],[174,-41],[172,-45],[168,-46]],
+  // Sri Lanka
+  [[80,6],[82,7],[81,9],[79.8,8]],
+  // Cuba
+  [[-85,22],[-79,22],[-75,20],[-77,19.8],[-82,21.5]],
+];
+
+const VISIT_COUNTRY_COORDS = {
+  CN: [35.0, 104.2], US: [39.0, -98.0], HK: [22.3, 114.2], TW: [23.7, 121.0], MO: [22.2, 113.5],
+  JP: [36.2, 138.3], KR: [36.5, 127.8], SG: [1.35, 103.8], MY: [4.2, 102.0], TH: [15.8, 100.9],
+  VN: [16.0, 107.8], ID: [-2.5, 118.0], PH: [12.8, 121.8], IN: [22.5, 79.0], PK: [30.4, 69.3],
+  BD: [23.7, 90.4], LK: [7.8, 80.7], NP: [28.4, 84.1], MM: [21.9, 96.0], KH: [12.5, 104.9],
+  LA: [19.8, 102.5], KZ: [48.0, 67.0], UZ: [41.3, 64.6], AU: [-25.3, 133.8], NZ: [-41.2, 174.0],
+  GB: [54.2, -2.2], IE: [53.4, -8.2], DE: [51.1, 10.4], FR: [46.6, 2.2], NL: [52.2, 5.3],
+  BE: [50.8, 4.4], CH: [46.8, 8.2], AT: [47.5, 14.5], ES: [40.4, -3.7], PT: [39.4, -8.2],
+  IT: [42.5, 12.6], SE: [62.0, 15.0], NO: [62.5, 9.0], FI: [64.0, 26.0], DK: [56.2, 9.5],
+  PL: [52.0, 19.1], CZ: [49.8, 15.5], HU: [47.1, 19.5], RO: [45.9, 24.9], GR: [39.0, 22.0],
+  UA: [49.0, 31.4], RU: [60.0, 90.0], TR: [39.0, 35.2], IL: [31.5, 34.8], AE: [24.0, 54.0],
+  SA: [24.0, 45.0], EG: [26.8, 30.8], ZA: [-29.0, 24.0], NG: [9.1, 8.7], KE: [-0.2, 37.9],
+  CA: [56.1, -106.3], MX: [23.6, -102.5], BR: [-14.2, -51.9], AR: [-34.6, -64.0], CL: [-35.6, -71.5],
+  CO: [4.6, -74.3], PE: [-9.2, -75.0],
+};
+
+const VISIT_CITY_COORDS = {
+  // China & Greater China
+  guiyang: [26.65, 106.63], zunyi: [27.73, 106.93], beijing: [39.90, 116.41], shanghai: [31.23, 121.47],
+  guangzhou: [23.13, 113.26], shenzhen: [22.54, 114.06], hangzhou: [30.27, 120.15], chengdu: [30.57, 104.07],
+  chongqing: [29.43, 106.91], wuhan: [30.59, 114.31], nanjing: [32.06, 118.80], "xi'an": [34.34, 108.94],
+  xian: [34.34, 108.94], suzhou: [31.30, 120.58], tianjin: [39.34, 117.36], changsha: [28.23, 112.94],
+  zhengzhou: [34.75, 113.62], qingdao: [36.07, 120.38], xiamen: [24.48, 118.09], fuzhou: [26.07, 119.30],
+  kunming: [25.04, 102.71], nanning: [22.82, 108.37], hefei: [31.82, 117.23], harbin: [45.80, 126.53],
+  shenyang: [41.80, 123.43], dalian: [38.91, 121.61], jinan: [36.65, 117.12], ningbo: [29.87, 121.55],
+  wuxi: [31.49, 120.31], nanchang: [28.68, 115.86], haikou: [20.04, 110.20], sanya: [18.25, 109.51],
+  lanzhou: [36.06, 103.83], urumqi: [43.83, 87.62], dongguan: [23.02, 113.75], foshan: [23.02, 113.12],
+  'hong kong': [22.32, 114.17], hongkong: [22.32, 114.17], taipei: [25.03, 121.56], kaohsiung: [22.63, 120.30],
+  macau: [22.20, 113.55], macao: [22.20, 113.55],
+  // Asia-Pacific
+  tokyo: [35.68, 139.69], osaka: [34.69, 135.50], kyoto: [35.01, 135.77], seoul: [37.57, 126.98],
+  busan: [35.18, 129.08], singapore: [1.35, 103.82], 'kuala lumpur': [3.14, 101.69], bangkok: [13.76, 100.50],
+  'ho chi minh': [10.82, 106.63], hanoi: [21.03, 105.85], jakarta: [-6.21, 106.85], manila: [14.60, 120.98],
+  sydney: [-33.87, 151.21], melbourne: [-37.81, 144.96], brisbane: [-27.47, 153.03], perth: [-31.95, 115.86],
+  auckland: [-36.85, 174.76], mumbai: [19.08, 72.88], delhi: [28.61, 77.21], bangalore: [12.97, 77.59],
+  dubai: [25.20, 55.27],
+  // Europe
+  london: [51.51, -0.13], manchester: [53.48, -2.24], paris: [48.86, 2.35], berlin: [52.52, 13.40],
+  frankfurt: [50.11, 8.68], munich: [48.14, 11.58], amsterdam: [52.37, 4.90], zurich: [47.37, 8.54],
+  dublin: [53.35, -6.26], madrid: [40.42, -3.70], barcelona: [41.39, 2.17], rome: [41.90, 12.50],
+  milan: [45.46, 9.19], stockholm: [59.33, 18.07], oslo: [59.91, 10.75], helsinki: [60.17, 24.94],
+  copenhagen: [55.68, 12.57], brussels: [50.85, 4.35], vienna: [48.21, 16.37], lisbon: [38.72, -9.14],
+  warsaw: [52.23, 21.01], moscow: [55.76, 37.62], istanbul: [41.01, 28.98],
+  // Americas
+  toronto: [43.65, -79.38], vancouver: [49.28, -123.12], montreal: [45.50, -73.57],
+  'new york': [40.71, -74.01], nyc: [40.71, -74.01], 'los angeles': [34.05, -118.24],
+  'san francisco': [37.77, -122.42], 'san jose': [37.34, -121.89], seattle: [47.61, -122.33],
+  chicago: [41.88, -87.63], boston: [42.36, -71.06], dallas: [32.78, -96.80], houston: [29.76, -95.37],
+  miami: [25.76, -80.19], ashburn: [39.04, -77.49], atlanta: [33.75, -84.39], 'san diego': [32.72, -117.16],
+  austin: [30.27, -97.74], denver: [39.74, -104.99], phoenix: [33.45, -112.07], washington: [38.91, -77.04],
+  'sao paulo': [-23.55, -46.63], 'mexico city': [19.43, -99.13], 'buenos aires': [-34.60, -58.38],
+};
+
+const VISIT_REGION_COORDS = {
+  guizhou: [26.8, 106.9], guangdong: [23.3, 113.3], zhejiang: [29.2, 120.2], jiangsu: [32.9, 119.5],
+  sichuan: [30.6, 102.7], hubei: [31.0, 112.2], hunan: [27.6, 111.7], fujian: [26.0, 118.0],
+  shandong: [36.4, 118.1], henan: [33.9, 113.6], hebei: [38.0, 115.5], shaanxi: [35.2, 108.9],
+  liaoning: [41.3, 122.6], yunnan: [25.0, 101.5], anhui: [31.9, 117.2], shanxi: [37.6, 112.3],
+  guangxi: [23.8, 108.8], jiangxi: [27.6, 115.9], heilongjiang: [46.5, 128.0], jilin: [43.7, 126.2],
+  hainan: [19.2, 109.7], gansu: [36.1, 103.8], xinjiang: [41.1, 85.2], 'inner mongolia': [43.0, 112.0],
+  california: [36.8, -119.4], texas: [31.0, -99.9], 'new york': [42.9, -75.5], washington: [47.4, -120.7],
+  florida: [27.7, -81.5], illinois: [40.6, -89.4], virginia: [37.4, -78.7], oregon: [43.8, -120.6],
+  massachusetts: [42.4, -71.4], georgia: [32.2, -82.9], colorado: [39.1, -105.8],
+};
+
+function projectVisitGeoToSvg(lat, lon) {
+  const minLon = -170, maxLon = 180;
+  const minLat = -56, maxLat = 78;
+  const x = 12 + ((Math.max(minLon, Math.min(maxLon, lon)) - minLon) / (maxLon - minLon)) * 976;
+  const y = 438 - ((Math.max(minLat, Math.min(maxLat, lat)) - minLat) / (maxLat - minLat)) * 416;
+  return [Math.round(x * 10) / 10, Math.round(y * 10) / 10];
+}
+
+function buildVisitWorldLandPathsSvg() {
+  return VISIT_WORLD_LAND_POLYGONS.map(poly => {
+    const pts = poly.map(([lon, lat]) => projectVisitGeoToSvg(lat, lon));
+    const d = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p[0]},${p[1]}`).join(' ') + ' Z';
+    return `<path d="${d}" class="visit-map-land" />`;
+  }).join('');
+}
+
+function resolveVisitGeoCoords(row) {
+  const city = String((row && row.city) || '').trim().toLowerCase();
+  const region = String((row && row.region) || '').trim().toLowerCase();
+  const country = String((row && row.country) || '').trim().toUpperCase();
+  if (city && VISIT_CITY_COORDS[city]) {
+    return { lat: VISIT_CITY_COORDS[city][0], lon: VISIT_CITY_COORDS[city][1], level: 'city' };
+  }
+  if (region && VISIT_REGION_COORDS[region]) {
+    return { lat: VISIT_REGION_COORDS[region][0], lon: VISIT_REGION_COORDS[region][1], level: 'region' };
+  }
+  if (country && VISIT_COUNTRY_COORDS[country]) {
+    return { lat: VISIT_COUNTRY_COORDS[country][0], lon: VISIT_COUNTRY_COORDS[country][1], level: 'country' };
+  }
+  return null;
+}
+
+function getVisitRowDeviceId(row) {
+  const direct = String((row && row.device_id) || '').trim();
+  if (direct) return direct;
+  return extractVisitorDeviceId(row && row.session_id);
+}
+
+function getVisitRowNoteInfo(row) {
+  const notes = visitorLogsState.visitorNotes || { byDevice: {}, byIp: {} };
+  const deviceId = getVisitRowDeviceId(row);
+  const ip = String((row && row.ip) || '').trim();
+  if (deviceId && notes.byDevice && notes.byDevice[deviceId]) {
+    return { text: String(notes.byDevice[deviceId]), scope: 'device', key: deviceId };
+  }
+  if (ip && notes.byIp && notes.byIp[ip]) {
+    return { text: String(notes.byIp[ip]), scope: 'ip', key: ip };
+  }
+  return null;
+}
+
+function getVisitRegionKey(row) {
+  const city = String((row && row.city) || '').trim();
+  const region = String((row && row.region) || '').trim();
+  const country = String((row && row.country) || '').trim().toUpperCase();
+  return [city, region, country].filter(Boolean).join(' · ') || 'Unknown';
+}
+
+function buildVisitorMapClusters(logs) {
+  const map = new Map();
+  const countries = new Set();
+  for (const row of (Array.isArray(logs) ? logs : [])) {
+    const coords = resolveVisitGeoCoords(row);
+    if (!coords) continue;
+    const country = String((row && row.country) || '').trim().toUpperCase();
+    if (country) countries.add(country);
+    const regionKey = getVisitRegionKey(row);
+    const aliasInfo = getVisitRowNoteInfo(row);
+    const ts = Date.parse((row && row.last_seen_at) || '') || 0;
+    let c = map.get(regionKey);
+    if (!c) {
+      c = {
+        regionKey,
+        label: regionKey,
+        country,
+        lat: coords.lat,
+        lon: coords.lon,
+        count: 0,
+        latestTs: 0,
+        aliases: [],
+      };
+      map.set(regionKey, c);
+    }
+    c.count += 1;
+    if (ts > c.latestTs) c.latestTs = ts;
+    if (aliasInfo && aliasInfo.text && !c.aliases.includes(aliasInfo.text) && c.aliases.length < 3) {
+      c.aliases.push(aliasInfo.text);
+    }
+  }
+  const clusters = Array.from(map.values()).sort((a, b) => b.latestTs - a.latestTs);
+  if (clusters.length > 0) clusters[0].isMostRecent = true;
+  return { clusters, countryCount: countries.size };
+}
+
+function showVisitMapTooltip(evt, regionKey, count, aliasesStr) {
+  const tip = document.getElementById('visit-map-tooltip');
+  const stage = document.getElementById('visit-map-stage');
+  if (!tip || !stage) return;
+  const stageRect = stage.getBoundingClientRect();
+  const x = (evt && typeof evt.clientX === 'number' ? evt.clientX : stageRect.left + stageRect.width / 2) - stageRect.left;
+  const y = (evt && typeof evt.clientY === 'number' ? evt.clientY : stageRect.top + stageRect.height / 2) - stageRect.top;
+  const safeRegion = escapeHtmlSafely(regionKey);
+  const safeAliases = aliasesStr ? `<span class="visit-map-tip-aliases">${escapeHtmlSafely(aliasesStr)}</span>` : '';
+  tip.innerHTML = `<strong>${safeRegion}</strong><span>${count} session${count === 1 ? '' : 's'}</span>${safeAliases}`;
+  tip.style.left = `${Math.max(12, Math.min(stageRect.width - 170, x + 12))}px`;
+  tip.style.top = `${Math.max(8, Math.min(stageRect.height - 54, y - 42))}px`;
+  tip.classList.remove('hidden');
+}
+
+function hideVisitMapTooltip() {
+  const tip = document.getElementById('visit-map-tooltip');
+  if (tip) tip.classList.add('hidden');
+}
+
+function toggleVisitorWorldMap() {
+  visitorLogsState.mapExpanded = !visitorLogsState.mapExpanded;
+  renderVisitorLogsModalContent();
+}
+
+function toggleVisitorIgnoreList() {
+  visitorLogsState.ignoreExpanded = !visitorLogsState.ignoreExpanded;
+  renderVisitorLogsModalContent();
+}
+
+function selectVisitorMapRegion(regionKey) {
+  visitorLogsState.selectedMapRegionKey = (visitorLogsState.selectedMapRegionKey === regionKey) ? '' : String(regionKey || '');
+  renderVisitorLogsModalContent();
+}
+
+function buildVisitorWorldMapHtml() {
+  const { clusters, countryCount } = buildVisitorMapClusters(visitorLogsState.logs);
+  const expanded = Boolean(visitorLogsState.mapExpanded);
+  const activeKey = visitorLogsState.selectedMapRegionKey || '';
+  const summaryText = clusters.length > 0
+    ? `${clusters.length} Region${clusters.length === 1 ? '' : 's'} · ${countryCount} Countr${countryCount === 1 ? 'y' : 'ies'}`
+    : 'Awaiting locations';
+
+  if (!expanded) {
+    return `
+      <section class="visit-map-card is-collapsed">
+        <button type="button" onclick="toggleVisitorWorldMap()" class="visit-map-header-btn">
+          <div class="flex items-center gap-2 min-w-0">
+            <span class="visit-map-live-dot" aria-hidden="true"></span>
+            <span class="visit-section-title">Global Presence</span>
+            <span class="visit-section-sub">${escapeHtmlSafely(summaryText)}</span>
+          </div>
+          <span class="visit-disclosure-cue">Show Map ▾</span>
+        </button>
+      </section>
+    `;
+  }
+
+  const landPaths = buildVisitWorldLandPathsSvg();
+  const pinsSvg = clusters.map(c => {
+    const [cx, cy] = projectVisitGeoToSvg(c.lat, c.lon);
+    const r = Math.min(11, 4.6 + Math.sqrt(c.count) * 1.9);
+    const isActive = activeKey === c.regionKey;
+    const aliasesStr = c.aliases.join(', ');
+    const safeKeyAttr = escapeHtmlSafely(c.regionKey).replace(/'/g, '&#39;');
+    const safeAliasesAttr = escapeHtmlSafely(aliasesStr).replace(/'/g, '&#39;');
+    return `
+      <g
+        class="visit-map-pin-group ${isActive ? 'is-active' : ''}"
+        onclick="selectVisitorMapRegion('${safeKeyAttr}')"
+        onmouseenter="showVisitMapTooltip(event, '${safeKeyAttr}', ${c.count}, '${safeAliasesAttr}')"
+        onmousemove="showVisitMapTooltip(event, '${safeKeyAttr}', ${c.count}, '${safeAliasesAttr}')"
+        onmouseleave="hideVisitMapTooltip()"
+      >
+        ${c.isMostRecent ? `<circle cx="${cx}" cy="${cy}" r="${(r + 6).toFixed(1)}" class="visit-map-pulse" />` : ''}
+        <circle cx="${cx}" cy="${cy}" r="${(r + 3.5).toFixed(1)}" class="visit-map-pin-halo" />
+        <circle cx="${cx}" cy="${cy}" r="${r.toFixed(1)}" class="visit-map-pin" />
+      </g>
+    `;
+  }).join('');
+
+  return `
+    <section class="visit-map-card">
+      <button type="button" onclick="toggleVisitorWorldMap()" class="visit-map-header-btn">
+        <div class="flex items-center gap-2 min-w-0">
+          <span class="visit-map-live-dot" aria-hidden="true"></span>
+          <span class="visit-section-title">Global Presence</span>
+          <span class="visit-section-sub">${escapeHtmlSafely(summaryText)}</span>
+        </div>
+        <span class="visit-disclosure-cue">Hide Map ▴</span>
+      </button>
+      <div id="visit-map-stage" class="visit-map-stage">
+        <svg viewBox="0 0 1000 460" class="visit-map-svg" role="img" aria-label="Visitor locations world map">
+          <line x1="12" y1="150" x2="988" y2="150" class="visit-map-graticule" />
+          <line x1="12" y1="264" x2="988" y2="264" class="visit-map-graticule" />
+          <line x1="12" y1="358" x2="988" y2="358" class="visit-map-graticule" />
+          <line x1="256" y1="22" x2="256" y2="438" class="visit-map-graticule" />
+          <line x1="500" y1="22" x2="500" y2="438" class="visit-map-graticule" />
+          <line x1="744" y1="22" x2="744" y2="438" class="visit-map-graticule" />
+          ${landPaths}
+          ${pinsSvg}
+        </svg>
+        <div id="visit-map-tooltip" class="visit-map-tooltip hidden" aria-hidden="true"></div>
+      </div>
+    </section>
+  `;
+}
 
 function formatVisitBeijingTime(isoStr) {
   const ms = Date.parse(isoStr || '');
@@ -2278,6 +2733,12 @@ async function fetchVisitorLogs() {
     visitorLogsState.todayUniqueIps = Number(data.todayUniqueIps || 0);
     visitorLogsState.yourIp = String(data.yourIp || '');
     visitorLogsState.ignoredIps = Array.isArray(data.ignoredIps) ? data.ignoredIps : [];
+    visitorLogsState.visitorNotes = (data.visitorNotes && typeof data.visitorNotes === 'object')
+      ? {
+          byDevice: (data.visitorNotes.byDevice && typeof data.visitorNotes.byDevice === 'object') ? data.visitorNotes.byDevice : {},
+          byIp: (data.visitorNotes.byIp && typeof data.visitorNotes.byIp === 'object') ? data.visitorNotes.byIp : {},
+        }
+      : { byDevice: {}, byIp: {} };
   } catch (err) {
     visitorLogsState.error = err.message || 'Unable to load visitor logs.';
   } finally {
@@ -2378,8 +2839,82 @@ async function handleDeleteVisitLogByIndex(logIndex) {
   }
 }
 
+function startEditVisitorNote(logIndex) {
+  const row = visitorLogsState.logs[Number(logIndex)];
+  if (!row) return;
+  const deviceId = getVisitRowDeviceId(row);
+  const ip = String(row.ip || '').trim();
+  const scope = deviceId ? 'device' : 'ip';
+  const key = deviceId || ip;
+  if (!key) return;
+  const existing = getVisitRowNoteInfo(row);
+  visitorLogsState.editingNoteTarget = {
+    logIdx: Number(logIndex),
+    scope,
+    key,
+    draft: existing ? existing.text : '',
+  };
+  renderVisitorLogsModalContent();
+  setTimeout(() => {
+    const inp = document.getElementById('visitor-note-inline-input');
+    if (inp) {
+      inp.focus();
+      inp.select();
+    }
+  }, 20);
+}
+
+function cancelEditVisitorNote() {
+  visitorLogsState.editingNoteTarget = null;
+  renderVisitorLogsModalContent();
+}
+
+async function saveVisitorNoteInline() {
+  const target = visitorLogsState.editingNoteTarget;
+  if (!target) return;
+  const inp = document.getElementById('visitor-note-inline-input');
+  const noteText = inp ? String(inp.value || '').trim().slice(0, 48) : '';
+  visitorLogsState.busyKey = `note:${target.scope}:${target.key}`;
+  visitorLogsState.error = '';
+  renderVisitorLogsModalContent();
+  try {
+    const token = await getAuthorAccessTokenOrThrow();
+    const res = await fetch(`${R2_UPLOAD_ENDPOINT}/visit-logs/note-visitor`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({
+        scope: target.scope,
+        key: target.key,
+        note: noteText,
+      }),
+    });
+    if (res.status === 404) {
+      throw new Error('Please deploy the updated worker.js to Cloudflare to save cloud-synced visitor notes.');
+    }
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || `Failed to save note (${res.status})`);
+    }
+    if (data.visitorNotes && typeof data.visitorNotes === 'object') {
+      visitorLogsState.visitorNotes = {
+        byDevice: data.visitorNotes.byDevice || {},
+        byIp: data.visitorNotes.byIp || {},
+      };
+    }
+    visitorLogsState.editingNoteTarget = null;
+  } catch (err) {
+    visitorLogsState.error = err.message || 'Unable to save visitor note.';
+  } finally {
+    visitorLogsState.busyKey = '';
+    renderVisitorLogsModalContent();
+  }
+}
+
 async function handleClearAllVisitLogs() {
-  if (typeof confirm === 'function' && !confirm('确定清空所有历史访客记录吗？(不会删掉已忽略的 IP 名单)')) {
+  if (typeof confirm === 'function' && !confirm('Clear all visitor history? (Ignored IPs and visitor notes will be kept.)')) {
     return;
   }
   visitorLogsState.busyKey = 'clear-all';
@@ -2417,9 +2952,27 @@ function renderVisitorLogsModalContent() {
 
   const isBusy = Boolean(visitorLogsState.busyKey) || visitorLogsState.isLoading;
   const q = visitorLogsState.filterQuery.trim().toLowerCase();
+  const activeRegionFilter = visitorLogsState.selectedMapRegionKey || '';
+
+  // Map each anonymous device_id -> unique IPs seen so multi-IP acquaintances stand out
+  const deviceIpSetMap = new Map();
+  visitorLogsState.logs.forEach(row => {
+    const did = getVisitRowDeviceId(row);
+    const ip = String((row && row.ip) || '').trim();
+    if (!did || !ip) return;
+    if (!deviceIpSetMap.has(did)) deviceIpSetMap.set(did, new Set());
+    deviceIpSetMap.get(did).add(ip);
+  });
+
   const filteredEntries = [];
   visitorLogsState.logs.forEach((row, idx) => {
+    const regionKey = getVisitRegionKey(row);
+    if (activeRegionFilter && regionKey !== activeRegionFilter) return;
+    const noteInfo = getVisitRowNoteInfo(row);
+    const deviceId = getVisitRowDeviceId(row);
     const haystack = [
+      noteInfo && noteInfo.text,
+      deviceId,
       row && row.ip,
       row && row.country,
       row && row.city,
@@ -2435,8 +2988,9 @@ function renderVisitorLogsModalContent() {
 
   const yourIp = visitorLogsState.yourIp || '';
   const isSelfIgnored = Boolean(yourIp && visitorLogsState.ignoredIps.includes(yourIp));
+  const ignoredCount = visitorLogsState.ignoredIps.length;
 
-  const ignoreChipsHtml = visitorLogsState.ignoredIps.length > 0
+  const ignoreChipsHtml = ignoredCount > 0
     ? visitorLogsState.ignoredIps.map((ip, idx) => `
       <span class="visit-chip inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-mono-code text-[10px]">
         <span>${escapeHtmlSafely(ip)}</span>
@@ -2449,20 +3003,34 @@ function renderVisitorLogsModalContent() {
         >✕</button>
       </span>
     `).join('')
-    : `<span class="font-mono-code text-[10px] text-white/40">暂无忽略的 IP</span>`;
+    : `<span class="font-mono-code text-[10px] text-white/40">No ignored IPs</span>`;
 
   const errorBanner = visitorLogsState.error
     ? `<div class="visit-error-banner font-mono-code text-[11px]">${escapeHtmlSafely(visitorLogsState.error)}</div>`
+    : '';
+
+  const regionFilterChipHtml = activeRegionFilter
+    ? `<button type="button" onclick="selectVisitorMapRegion('${escapeHtmlSafely(activeRegionFilter).replace(/'/g, '&#39;')}')" class="visit-region-filter-chip">
+         <span>Region: ${escapeHtmlSafely(activeRegionFilter)}</span>
+         <span aria-hidden="true">✕</span>
+       </button>`
     : '';
 
   let listHtml = '';
   if (visitorLogsState.isLoading && visitorLogsState.logs.length === 0) {
     listHtml = `<div class="py-10 text-center font-mono-code text-xs text-white/45">Loading recent visitor radar...</div>`;
   } else if (filteredEntries.length === 0) {
-    listHtml = `<div class="py-10 text-center font-mono-code text-xs text-white/45">${q ? 'No matching visitor records.' : 'No visitor sessions recorded yet.'}</div>`;
+    listHtml = `<div class="py-10 text-center font-mono-code text-xs text-white/45">${q || activeRegionFilter ? 'No matching visitor records.' : 'No visitor sessions recorded yet.'}</div>`;
   } else {
     listHtml = filteredEntries.map(({ row, idx }) => {
       const ipText = String((row && row.ip) || 'Unknown');
+      const deviceId = getVisitRowDeviceId(row);
+      const ipSet = deviceId ? deviceIpSetMap.get(deviceId) : null;
+      const multiIpCount = ipSet ? ipSet.size : 0;
+      const noteInfo = getVisitRowNoteInfo(row);
+      const isEditingThis = Boolean(
+        visitorLogsState.editingNoteTarget && visitorLogsState.editingNoteTarget.logIdx === idx
+      );
       const isIgnored = Boolean(row && row.ip && visitorLogsState.ignoredIps.includes(row.ip));
       const geoText = buildVisitGeoLabel(row);
       const deviceText = String((row && row.device) || 'Unknown');
@@ -2470,37 +3038,67 @@ function renderVisitorLogsModalContent() {
       const trailText = String((row && row.path_trail) || 'Site');
       const hitCount = Math.max(1, Number((row && row.hit_count) || 1));
       const seenTime = formatVisitBeijingTime(row && row.last_seen_at);
+      const noteEditorHtml = isEditingThis
+        ? `
+          <div class="visit-note-editor">
+            <span class="visit-note-scope">${visitorLogsState.editingNoteTarget.scope === 'device' ? 'Device ID' : 'IP'}</span>
+            <input
+              id="visitor-note-inline-input"
+              type="text"
+              maxlength="48"
+              value="${escapeHtmlSafely(visitorLogsState.editingNoteTarget.draft)}"
+              placeholder="e.g. Alex · MacBook (blank to remove)"
+              onkeydown="if(event.key==='Enter'){event.preventDefault();saveVisitorNoteInline();}else if(event.key==='Escape'){event.preventDefault();cancelEditVisitorNote();}"
+              class="visit-note-input"
+            />
+            <button type="button" onclick="saveVisitorNoteInline()" ${isBusy ? 'disabled' : ''} class="visit-note-save-btn">Save</button>
+            <button type="button" onclick="cancelEditVisitorNote()" class="visit-note-cancel-btn">Cancel</button>
+          </div>
+        `
+        : '';
+
       return `
-        <article class="visit-log-row rounded-xl p-3.5 space-y-2 transition">
+        <article class="visit-log-row rounded-2xl p-3.5 space-y-2 transition">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex flex-wrap items-center gap-2 min-w-0">
-              <span class="visit-ip-badge px-2.5 py-0.5 rounded-md font-mono-code text-xs font-medium">${escapeHtmlSafely(ipText)}</span>
+              ${noteInfo ? `<span class="visit-alias-badge" title="${noteInfo.scope === 'device' ? 'Bound to anonymous browser device ID' : 'Bound to IP address'}">${escapeHtmlSafely(noteInfo.text)}</span>` : ''}
+              <span class="visit-ip-badge px-2.5 py-0.5 rounded-full font-mono-code text-[11px] font-medium">${escapeHtmlSafely(ipText)}</span>
+              ${multiIpCount > 1 ? `<span class="visit-multi-ip-badge" title="Same browser seen across ${multiIpCount} IPs">${multiIpCount} IPs</span>` : ''}
               <span class="font-mono-code text-[11px] text-white/75">${escapeHtmlSafely(geoText)}</span>
             </div>
-            <div class="flex items-center gap-2 shrink-0">
-              <span class="font-mono-code text-[10px] text-white/45">${escapeHtmlSafely(seenTime)} UTC+8</span>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <span class="font-mono-code text-[10px] text-white/45 mr-0.5">${escapeHtmlSafely(seenTime)}</span>
+              <button
+                type="button"
+                onclick="startEditVisitorNote(${idx})"
+                ${isBusy ? 'disabled' : ''}
+                title="${deviceId ? 'Add private note linked to this browser device' : 'Add private note linked to this IP'}"
+                class="visit-note-btn"
+              >${noteInfo ? 'Edit' : 'Note'}</button>
               ${isIgnored
-                ? `<span class="font-mono-code text-[10px] px-2 py-0.5 rounded border border-white/10 text-white/45">Ignored</span>`
+                ? `<span class="font-mono-code text-[10px] px-2 py-0.5 rounded-full border border-white/10 text-white/45">Ignored</span>`
                 : `<button
                     type="button"
                     onclick="handleIgnoreVisitIpByIndex(${idx})"
                     ${isBusy ? 'disabled' : ''}
-                    title="忽略并清除该 IP 的记录"
-                    class="px-2 py-0.5 rounded border border-white/15 hover:border-[#0a84ff]/60 font-mono-code text-[10px] text-white/65 hover:text-[#0a84ff] transition cursor-pointer"
-                  >Ignore IP</button>`
+                    title="Ignore and remove records for this IP"
+                    class="visit-note-btn"
+                  >Ignore</button>`
               }
               <button
                 type="button"
                 onclick="handleDeleteVisitLogByIndex(${idx})"
                 ${isBusy ? 'disabled' : ''}
                 title="Delete this entry"
-                class="visit-clear-btn px-1.5 py-0.5 rounded border border-white/10 font-mono-code text-[10px] text-white/45 transition cursor-pointer"
+                class="visit-clear-btn px-1.5 py-0.5 rounded-full border border-white/10 font-mono-code text-[10px] text-white/45 transition cursor-pointer"
               >✕</button>
             </div>
           </div>
+          ${noteEditorHtml}
           <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
             <div class="visit-trail-text font-mono-code text-[11px] text-[#e4d4a7]">${escapeHtmlSafely(trailText)}</div>
             <div class="flex flex-wrap items-center gap-2 font-mono-code text-[10px] text-white/50 shrink-0">
+              ${deviceId ? `<span class="opacity-65" title="Anonymous device ID">#${escapeHtmlSafely(deviceId.slice(0, 6))}</span><span>·</span>` : ''}
               <span>${escapeHtmlSafely(deviceText)}</span>
               <span>·</span>
               <span>From: ${escapeHtmlSafely(refText)}</span>
@@ -2516,19 +3114,19 @@ function renderVisitorLogsModalContent() {
   bodyEl.innerHTML = `
     ${errorBanner}
 
-    <!-- Summary Strip -->
+    <!-- Compact Summary Strip -->
     <div class="visit-summary-grid">
-      <div class="visit-stat-card rounded-xl p-3">
-        <p class="font-mono-code text-[10px] uppercase tracking-[0.16em] text-white/45">TODAY (BEIJING)</p>
-        <p class="mt-1 font-serif-editorial text-2xl text-[#f3f1ec]">${visitorLogsState.todayVisits} <span class="font-mono-code text-xs text-white/50">/ ${visitorLogsState.todayUniqueIps} IPs</span></p>
+      <div class="visit-stat-card rounded-2xl px-3.5 py-2.5">
+        <p class="font-mono-code text-[9.5px] uppercase tracking-[0.14em] text-white/45">TODAY (UTC+8)</p>
+        <p class="mt-0.5 font-serif-editorial text-2xl text-[#f3f1ec] leading-tight">${visitorLogsState.todayVisits} <span class="font-mono-code text-[11px] text-white/50">/ ${visitorLogsState.todayUniqueIps} IPs</span></p>
       </div>
-      <div class="visit-stat-card rounded-xl p-3">
-        <p class="font-mono-code text-[10px] uppercase tracking-[0.16em] text-white/45">LOADED SESSIONS</p>
-        <p class="mt-1 font-serif-editorial text-2xl text-[#f3f1ec]">${visitorLogsState.logs.length} <span class="font-mono-code text-xs text-white/45">max 500 kept</span></p>
+      <div class="visit-stat-card rounded-2xl px-3.5 py-2.5">
+        <p class="font-mono-code text-[9.5px] uppercase tracking-[0.14em] text-white/45">LOADED SESSIONS</p>
+        <p class="mt-0.5 font-serif-editorial text-2xl text-[#f3f1ec] leading-tight">${visitorLogsState.logs.length} <span class="font-mono-code text-[11px] text-white/45">max 500</span></p>
       </div>
-      <div class="visit-stat-card rounded-xl p-3 flex flex-col justify-between gap-2">
+      <div class="visit-stat-card rounded-2xl px-3.5 py-2.5 flex flex-col justify-between gap-1.5">
         <div class="flex items-center justify-between gap-2">
-          <span class="font-mono-code text-[10px] uppercase tracking-[0.16em] text-white/45">YOUR CURRENT IP</span>
+          <span class="font-mono-code text-[9.5px] uppercase tracking-[0.14em] text-white/45">YOUR IP</span>
           ${isSelfIgnored ? `<span class="font-mono-code text-[10px] text-emerald-400">✓ Ignored</span>` : ''}
         </div>
         <div class="flex items-center justify-between gap-2">
@@ -2538,41 +3136,49 @@ function renderVisitorLogsModalContent() {
                 type="button"
                 onclick="handleIgnoreVisitIp('__SELF__', true)"
                 ${isBusy ? 'disabled' : ''}
-                class="ios-accent-pill-btn px-2.5 py-1 rounded-lg font-mono-code text-[10px] shrink-0 cursor-pointer"
-              >忽略我当前 IP</button>`
+                class="ios-accent-pill-btn px-2.5 py-0.5 rounded-full font-mono-code text-[10px] shrink-0 cursor-pointer"
+              >Ignore My IP</button>`
             : ''
           }
         </div>
       </div>
     </div>
 
-    <!-- Ignored IPs Bar -->
-    <div class="visit-stat-card rounded-xl px-3.5 py-2.5 flex flex-wrap items-center gap-2">
-      <span class="font-mono-code text-[10px] uppercase tracking-[0.14em] text-white/50 shrink-0">IGNORED IPs:</span>
-      <div class="flex flex-wrap items-center gap-1.5">${ignoreChipsHtml}</div>
+    <!-- Apple Minimalist Solid-Continent World Map (Default Expanded) -->
+    ${buildVisitorWorldMapHtml()}
+
+    <!-- Default-Collapsed Ignored IPs Disclosure -->
+    <div class="visit-ignore-card rounded-2xl">
+      <button type="button" onclick="toggleVisitorIgnoreList()" class="visit-ignore-toggle" aria-expanded="${visitorLogsState.ignoreExpanded ? 'true' : 'false'}">
+        <span class="visit-section-title">Ignored IPs</span>
+        <span class="visit-section-sub">${ignoredCount}</span>
+        <span class="visit-disclosure-cue ml-auto">${visitorLogsState.ignoreExpanded ? 'Hide ▴' : 'Manage ▾'}</span>
+      </button>
+      ${visitorLogsState.ignoreExpanded ? `<div class="visit-ignore-body">${ignoreChipsHtml}</div>` : ''}
     </div>
 
     <!-- Filter & Actions -->
     <div class="flex flex-wrap items-center gap-2">
+      ${regionFilterChipHtml}
       <input
         id="visitor-logs-filter-input"
         type="text"
         value="${escapeHtmlSafely(visitorLogsState.filterQuery)}"
         oninput="setVisitorLogsFilter(this.value)"
-        placeholder="Filter by IP, city, device, or page trail..."
-        class="flex-1 rounded-xl bg-black/35 border border-white/15 px-3.5 py-2 text-xs text-[#f3f1ec] placeholder-white/35 focus:outline-none focus:border-[#0a84ff]"
+        placeholder="Search notes, IP, city, device, or trail..."
+        class="flex-1 rounded-full bg-black/35 border border-white/15 px-4 py-2 text-xs text-[#f3f1ec] placeholder-white/35 focus:outline-none focus:border-[#0a84ff]"
       />
       <button
         type="button"
         onclick="fetchVisitorLogs()"
         ${isBusy ? 'disabled' : ''}
-        class="px-3 py-2 rounded-xl border border-white/15 hover:border-[#0a84ff]/60 font-mono-code text-[11px] text-white/80 hover:text-[#0a84ff] transition cursor-pointer"
+        class="px-3.5 py-2 rounded-full border border-white/15 hover:border-[#0a84ff]/60 font-mono-code text-[11px] text-white/80 hover:text-[#0a84ff] transition cursor-pointer"
       >${visitorLogsState.isLoading ? 'Refreshing...' : '↻ Refresh'}</button>
       <button
         type="button"
         onclick="handleClearAllVisitLogs()"
         ${isBusy || visitorLogsState.logs.length === 0 ? 'disabled' : ''}
-        class="visit-clear-btn px-3 py-2 rounded-xl border border-white/15 font-mono-code text-[11px] text-white/55 transition cursor-pointer"
+        class="visit-clear-btn px-3.5 py-2 rounded-full border border-white/15 font-mono-code text-[11px] text-white/55 transition cursor-pointer"
       >Clear All</button>
     </div>
 
