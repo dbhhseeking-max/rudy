@@ -295,6 +295,32 @@ function applyWorkWideLayout(isWork) {
   }
 }
 
+function syncMobileWheelScreenLock() {
+  let shouldLock = false;
+  if (currentView === 'chapter') {
+    if (activeBookId === 'art') {
+      shouldLock =
+        !(typeof artUploadDrawerOpen !== 'undefined' && artUploadDrawerOpen) &&
+        !(typeof artGenresExpanded !== 'undefined' && artGenresExpanded) &&
+        !(typeof editingVinylReviewId !== 'undefined' && editingVinylReviewId);
+    } else if (activeBookId === 'work') {
+      const canEdit = typeof wsCanEditVault === 'function' && wsCanEditVault();
+      const inCabinet = !canEdit || (typeof wsViewSurface === 'undefined' || wsViewSurface === 'cabinet');
+      shouldLock =
+        inCabinet &&
+        !(typeof zkActiveCardId !== 'undefined' && zkActiveCardId) &&
+        !(typeof zkDrawerMenuOpen !== 'undefined' && zkDrawerMenuOpen) &&
+        !(typeof zkTagIndexOpen !== 'undefined' && zkTagIndexOpen);
+    }
+  }
+  const wasLocked = document.body.classList.contains('is-wheel-screen-lock');
+  document.documentElement.classList.toggle('is-wheel-screen-lock', shouldLock);
+  document.body.classList.toggle('is-wheel-screen-lock', shouldLock);
+  if (shouldLock && !wasLocked && window.innerWidth < 768) {
+    window.scrollTo(0, 0);
+  }
+}
+
 let breezeScatterFrame = null;
 let activeBubbleEditorMode = 'main'; // 'main' | 'chapter' | 'backtop'
 let isButterflyAnchoredInTopbar = false;
@@ -1262,6 +1288,9 @@ function renderChapterContent(bookId) {
   if (bookId !== 'work' && typeof cleanupWorkStudyGraph === 'function') {
     cleanupWorkStudyGraph();
   }
+  if (bookId !== 'art' && typeof artReviewModalTrackId !== 'undefined' && artReviewModalTrackId && typeof closeArtReviewModal === 'function') {
+    closeArtReviewModal();
+  }
 
   applyWorkWideLayout(bookId === 'work' && typeof wsViewSurface !== 'undefined' && wsViewSurface === 'obsidian');
   document.body.classList.toggle('is-profile-view', bookId === 'profile');
@@ -1327,6 +1356,7 @@ function renderChapterContent(bookId) {
   }
   syncFolioDockRail();
   syncBackToTopVisibility();
+  syncMobileWheelScreenLock();
 }
 
 /* ========================================================================
@@ -2115,6 +2145,11 @@ function returnToBookshelf() {
   currentView = 'shelf';
   applyWorkWideLayout(false);
   document.body.classList.remove('is-profile-view');
+  document.body.classList.remove('is-art-stage-view');
+  if (typeof artReviewModalTrackId !== 'undefined' && artReviewModalTrackId && typeof closeArtReviewModal === 'function') {
+    closeArtReviewModal();
+  }
+  syncMobileWheelScreenLock();
   syncFolioDockRail();
   syncBackToTopVisibility();
 
@@ -2238,43 +2273,67 @@ function bindBookShelfEvents() {
     } else if (e.key === 'Escape') {
       const gsModal = document.getElementById('global-search-modal');
       if (gsModal && !gsModal.classList.contains('hidden')) {
+        e.stopImmediatePropagation();
         closeGlobalSearchModal();
         return;
       }
       if (lightboxModal && !lightboxModal.classList.contains('hidden')) {
+        e.stopImmediatePropagation();
         closeImageLightbox();
         return;
       }
 
       if (typeof activeFriendModalId !== 'undefined' && activeFriendModalId && typeof closeFriendDetailModal === 'function') {
+        e.stopImmediatePropagation();
         closeFriendDetailModal();
         return;
       }
       if (typeof artReviewModalTrackId !== 'undefined' && artReviewModalTrackId && typeof closeArtReviewModal === 'function') {
+        e.stopImmediatePropagation();
         closeArtReviewModal();
         return;
       }
       if (typeof isFriendsSkyOpen !== 'undefined' && isFriendsSkyOpen && typeof closeFriendsSky === 'function') {
+        e.stopImmediatePropagation();
         closeFriendsSky();
         return;
       }
       if (typeof visitorLogsState !== 'undefined' && visitorLogsState.isOpen && typeof closeVisitorLogsModal === 'function') {
+        e.stopImmediatePropagation();
         closeVisitorLogsModal();
         return;
       }
       if (typeof isAdminSettingsModalOpen !== 'undefined' && isAdminSettingsModalOpen && typeof closeAdminSettingsModal === 'function') {
+        e.stopImmediatePropagation();
         closeAdminSettingsModal();
         return;
       }
       if (typeof psOverlayOpen !== 'undefined' && psOverlayOpen && typeof closePrivateSpacePortal === 'function') {
+        e.stopImmediatePropagation();
         closePrivateSpacePortal();
         return;
       }
-      closeButterflyBubbleEditor();
-      closeAuthorLoginModal();
-      if (typeof toggleTurntableSheet === 'function') toggleTurntableSheet(false);
+      const bubbleModal = document.getElementById('butterfly-bubble-modal');
+      if (bubbleModal && !bubbleModal.classList.contains('hidden')) {
+        e.stopImmediatePropagation();
+        closeButterflyBubbleEditor();
+        return;
+      }
+      const authorLoginModal = document.getElementById('author-login-modal');
+      if (authorLoginModal && !authorLoginModal.classList.contains('hidden')) {
+        e.stopImmediatePropagation();
+        closeAuthorLoginModal();
+        return;
+      }
+      if (typeof isTurntableSheetOpen !== 'undefined' && isTurntableSheetOpen && typeof toggleTurntableSheet === 'function') {
+        e.stopImmediatePropagation();
+        toggleTurntableSheet(false);
+        return;
+      }
       if (isDirectMessageModalOpen) {
+        e.stopImmediatePropagation();
         minimizeDirectMessageModal();
+        return;
       }
       return;
     }

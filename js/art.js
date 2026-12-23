@@ -52,6 +52,8 @@ let artRulerDecayRafId = null;
 let artRulerAccentRgb = '10, 132, 255';
 let artDocClickBound = false;
 let artReviewModalTrackId = null;
+let artReviewModalHideTimer = null;
+let artWheelSuppressClickUntil = 0;
 
 function getVisibleArtTracks() {
   if (!Array.isArray(artVinylTracks) || artVinylTracks.length === 0) return [];
@@ -853,6 +855,10 @@ function openArtReviewModal(trackId) {
 
   const prevOpen = Boolean(artReviewModalTrackId);
   artReviewModalTrackId = track.id;
+  if (artReviewModalHideTimer) {
+    clearTimeout(artReviewModalHideTimer);
+    artReviewModalHideTimer = null;
+  }
   const modal = ensureArtReviewModalElement();
   const isLight = document.documentElement.classList.contains('theme-light');
   extractDominantRgbFromCover(track.coverUrl, track.accent, (rawRgb) => {
@@ -886,7 +892,12 @@ function closeArtReviewModal(fromPopstate = false) {
   if (!modal) return;
   modal.classList.remove('is-open');
   modal.classList.add('opacity-0');
-  setTimeout(() => {
+  if (artReviewModalHideTimer) {
+    clearTimeout(artReviewModalHideTimer);
+    artReviewModalHideTimer = null;
+  }
+  artReviewModalHideTimer = setTimeout(() => {
+    artReviewModalHideTimer = null;
     if (!artReviewModalTrackId) modal.classList.add('hidden');
   }, 240);
 }
@@ -1380,7 +1391,10 @@ function artApplyWheelTransforms() {
       return;
     }
     const sign = d < 0 ? -1 : 1;
-    const y = absD <= 1 ? d * 124 : sign * (124 + (absD - 1) * 56);
+    const isCompact = window.innerWidth < 640;
+    const firstStep = isCompact ? 156 : 124;
+    const outerStep = isCompact ? 50 : 56;
+    const y = absD <= 1 ? d * firstStep : sign * (firstStep + (absD - 1) * outerStep);
     const scale = Math.max(0.78, 1.0 - absD * 0.068);
     const rotateX = absD < 0.08 ? 0 : Math.max(-28, Math.min(28, -d * 9));
     const opacity = absD < 0.42 ? 1 : Math.max(0.10, 0.72 - absD * 0.21);
@@ -1463,6 +1477,7 @@ function artMoveWheelByDelta(delta) {
 }
 
 function artHandleWheelCardClick(idx, trackId, evt) {
+  if (Date.now() < artWheelSuppressClickUntil) return;
   if (evt && evt.target && evt.target.closest && evt.target.closest('.art-more-wrap, .art-inline-editor, .art-play-pill, .art-review-pill, .art-wheel-review-preview, .art-wheel-sleeve-btn')) {
     return;
   }
@@ -1566,6 +1581,7 @@ function artPlayFocusedTrack() {
 
 function initArtStageInteractions() {
   ensureArtDocClickListener();
+  if (typeof syncMobileWheelScreenLock === 'function') syncMobileWheelScreenLock();
   const mode = getEffectiveArtLayoutMode();
 
   const accentTrack = getArtTrackForRulerAccent();
@@ -1599,28 +1615,78 @@ function initArtStageInteractions() {
           }
         }, { passive: false });
 
-        let touchStartY = 0;
-        let touchStartPos = 0;
-        let touchDragging = false;
+        viewport.addEventListener('click', (e) => {
+          if (Date.now() < artWheelSuppressClickUntil) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
+        }, true);
+
+        let touchDragState = null;
         viewport.addEventListener('touchstart', (e) => {
-          if (editingVinylReviewId || !e.touches || !e.touches[0]) return;
-          touchStartY = e.touches[0].clientY;
-          touchStartPos = artWheelPos;
-          touchDragging = true;
+          if (editingVinylReviewId || !e.touches || e.touches.length !== 1) return;
+          const total = viewport.querySelectorAll('.art-wheel-card[data-art-wheel-idx]').length;
+          if (total <= 1) return;
+          if (artWheelRafId) {
+            cancelAnimationFrame(artWheelRafId);
+            artWheelRafId = null;
+          }
+          const t = e.touches[0];
+          touchDragState = {
+            startX: t.clientX,
+            startY: t.clientY,
+            lastY: t.clientY,
+            lastT: Date.now(),
+            startPos: artWheelPos,
+            velocity: 0,
+            moved: false
+          };
         }, { passive: true });
         viewport.addEventListener('touchmove', (e) => {
-          if (!touchDragging || !e.touches || !e.touches[0]) return;
-          const dy = touchStartY - e.touches[0].clientY;
-          if (Math.abs(dy) > 6) e.preventDefault();
+          if (!touchDragState || !e.touches || e.touches.length !== 1) return;
+          const t = e.touches[0];
+          const totalDy = touchDragState.startY - t.clientY;
+          const totalDx = touchDragState.startX - t.clientX;
+          if (!touchDragState.moved && (Math.abs(totalDy) > 4 || Math.abs(totalDx) > 4)) {
+            if (Math.abs(totalDy) >= Math.abs(totalDx) * 0.65) {
+              touchDragState.moved = true;
+            } else {
+              touchDragState = null;
+              return;
+            }
+          }
+          if (!touchDragState.moved) return;
+
+          e.preventDefault();
+          e.stopPropagation();
           const total = viewport.querySelectorAll('.art-wheel-card[data-art-wheel-idx]').length;
-          artWheelPos = Math.max(0, Math.min(total - 1, touchStartPos + dy / 118));
-          artWheelTarget = artWheelPos;
+          const rawPos = touchDragState.startPos + totalDy / 96;
+          const clampedPos = rawPos < 0
+            ? Math.max(-0.28, rawPos * 0.35)
+            : (rawPos > total - 1 ? Math.min(total - 1 + 0.28, total - 1 + (rawPos - (total - 1)) * 0.35) : rawPos);
+          const now = Date.now();
+          const dt = Math.max(8, now - touchDragState.lastT);
+          touchDragState.velocity = (touchDragState.lastY - t.clientY) / dt;
+          touchDragState.lastY = t.clientY;
+          touchDragState.lastT = now;
+
+          artWheelPos = clampedPos;
+          artWheelTarget = Math.max(0, Math.min(total - 1, Math.round(clampedPos)));
           artApplyWheelTransforms();
         }, { passive: false });
         const endTouch = () => {
-          if (!touchDragging) return;
-          touchDragging = false;
-          artRollWheelTo(Math.round(artWheelPos));
+          if (!touchDragState) return;
+          const drag = touchDragState;
+          touchDragState = null;
+          if (drag.moved) {
+            artWheelSuppressClickUntil = Date.now() + 280;
+            const total = viewport.querySelectorAll('.art-wheel-card[data-art-wheel-idx]').length;
+            const momentum = Math.max(-2.2, Math.min(2.2, drag.velocity * 1.2));
+            const snapped = Math.max(0, Math.min(total - 1, Math.round(artWheelPos + momentum)));
+            artRollWheelTo(snapped);
+          } else {
+            artRollWheelTo(Math.round(artWheelPos));
+          }
         };
         viewport.addEventListener('touchend', endTouch, { passive: true });
         viewport.addEventListener('touchcancel', endTouch, { passive: true });
@@ -1679,13 +1745,26 @@ function initArtStageInteractions() {
         }, { passive: false });
 
         let touchStartX = 0;
+        let touchStartY = 0;
         viewport.addEventListener('touchstart', (e) => {
-          if (e.touches && e.touches[0]) touchStartX = e.touches[0].clientX;
+          if (e.touches && e.touches[0]) {
+            touchStartX = e.touches[0].clientX;
+            touchStartY = e.touches[0].clientY;
+          }
         }, { passive: true });
+        viewport.addEventListener('touchmove', (e) => {
+          if (!e.touches || !e.touches[0]) return;
+          const dx = touchStartX - e.touches[0].clientX;
+          const dy = touchStartY - e.touches[0].clientY;
+          if (Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > 8) {
+            e.preventDefault();
+          }
+        }, { passive: false });
         viewport.addEventListener('touchend', (e) => {
           if (!e.changedTouches || !e.changedTouches[0]) return;
           const dx = touchStartX - e.changedTouches[0].clientX;
-          if (Math.abs(dx) > 36) {
+          const dy = touchStartY - e.changedTouches[0].clientY;
+          if (Math.abs(dx) > 36 && Math.abs(dx) > Math.abs(dy) * 1.15) {
             artMoveCoverFlowByDelta(dx > 0 ? 1 : -1);
           }
         }, { passive: true });

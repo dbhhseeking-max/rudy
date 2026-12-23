@@ -147,6 +147,7 @@ let zkWheelDeltaAccum = 0;
 let zkWheelStepLockUntil = 0;
 let zkWheelTotalCount = 0;
 let zkWheelDragState = null;
+let zkWheelSuppressClickUntil = 0;
 
 /* ========================================================================
    MANUAL LUHMANN BRANCHING ID HELPERS (e.g., 12/1 -> 12/1a -> 12/1a1)
@@ -1331,6 +1332,7 @@ function zkMovePeekByDelta(delta) {
 }
 
 function zkHandleWheelCardClick(idx, noteId, drawerCtxId) {
+  if (Date.now() < zkWheelSuppressClickUntil) return;
   zkEnsureWheelAudioContext();
   const activeIdx = Math.round(zkWheelPos);
   if (activeIdx === idx) {
@@ -1424,7 +1426,7 @@ function zkMountWheelViewport() {
     const totalDy = zkWheelDragState.startY - y;
     const totalDx = zkWheelDragState.startX - x;
     if (!zkWheelDragState.moved && (Math.abs(totalDy) > 3 || Math.abs(totalDx) > 3)) {
-      if (Math.abs(totalDy) >= Math.abs(totalDx)) {
+      if (Math.abs(totalDy) >= Math.abs(totalDx) * 0.65) {
         zkWheelDragState.moved = true;
       } else {
         zkWheelDragState = null;
@@ -1453,10 +1455,14 @@ function zkMountWheelViewport() {
 
   const finishDrag = () => {
     if (!zkWheelDragState) return;
+    const wasMoved = zkWheelDragState.moved;
     const count = viewport.querySelectorAll('.zk-wheel-card[data-wheel-idx]').length;
     const momentum = zkWheelDragState.velocity * 1.4;
     const snapped = Math.max(0, Math.min(count - 1, Math.round(zkWheelPos + momentum)));
     zkWheelDragState = null;
+    if (wasMoved) {
+      zkWheelSuppressClickUntil = Date.now() + 280;
+    }
     zkRollWheelTo(snapped);
   };
   viewport.addEventListener('touchend', finishDrag, { passive: true });
@@ -2723,6 +2729,27 @@ function wsBindGlobalEventsOnce() {
 
   window.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
+      if (e.defaultPrevented) return;
+      const globalBlockingIds = [
+        'global-search-modal',
+        'image-lightbox-modal',
+        'art-review-modal',
+        'admin-settings-modal',
+        'visitor-logs-modal',
+        'author-login-modal',
+        'butterfly-bubble-modal',
+        'friend-detail-modal',
+        'direct-message-modal',
+        'vinyl-sheet-backdrop'
+      ];
+      const hasGlobalModalOpen =
+        globalBlockingIds.some((id) => {
+          const el = document.getElementById(id);
+          return Boolean(el && !el.classList.contains('hidden'));
+        }) ||
+        (typeof isFriendsSkyOpen !== 'undefined' && isFriendsSkyOpen) ||
+        (typeof psOverlayOpen !== 'undefined' && psOverlayOpen);
+      if (hasGlobalModalOpen) return;
       wsHideContextMenu();
       wsCloseMobileMoreMenu();
       wsCloseMoveModal();
@@ -2785,6 +2812,9 @@ function wsRenderWorkspace(options = {}) {
   root.classList.toggle('is-zk-mode', showCabinet);
   if (typeof applyWorkWideLayout === 'function') {
     applyWorkWideLayout(!showCabinet);
+  }
+  if (typeof syncMobileWheelScreenLock === 'function') {
+    syncMobileWheelScreenLock();
   }
   if (typeof syncButterflyToCloseButton === 'function') {
     requestAnimationFrame(() => syncButterflyToCloseButton(false));
