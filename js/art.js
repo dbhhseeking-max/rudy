@@ -51,6 +51,7 @@ const artRulerSmoothed = new Float32Array(ART_RULER_TICK_COUNT);
 let artRulerDecayRafId = null;
 let artRulerAccentRgb = '10, 132, 255';
 let artDocClickBound = false;
+let artReviewModalTrackId = null;
 
 function getVisibleArtTracks() {
   if (!Array.isArray(artVinylTracks) || artVinylTracks.length === 0) return [];
@@ -741,6 +742,162 @@ function buildArtInlineEditorHtml(track) {
   `;
 }
 
+function formatArtSingleLinePreview(rawReview) {
+  return String(rawReview || '').replace(/\s+/g, ' ').trim();
+}
+
+function buildArtReviewButtonHtml(track) {
+  const rawReview = String((track && track.review) || '').trim();
+  if (!rawReview) return '';
+  return `
+    <button
+      type="button"
+      onclick="event.stopPropagation(); openArtReviewModal('${track.id}')"
+      class="art-review-pill"
+      aria-label="Read review for ${escapeHtmlSafely(track.title || 'this track')}"
+    >
+      <svg class="w-3.5 h-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+        <polyline points="14 2 14 8 20 8"></polyline>
+        <line x1="8" y1="13" x2="16" y2="13"></line>
+        <line x1="8" y1="17" x2="13" y2="17"></line>
+      </svg>
+      <span>Review</span>
+    </button>
+  `;
+}
+
+function ensureArtReviewModalElement() {
+  let modal = document.getElementById('art-review-modal');
+  if (modal) return modal;
+  modal = document.createElement('div');
+  modal.id = 'art-review-modal';
+  modal.className = 'art-review-modal-backdrop hidden opacity-0';
+  modal.setAttribute('role', 'dialog');
+  modal.setAttribute('aria-modal', 'true');
+  modal.setAttribute('aria-labelledby', 'art-review-modal-title');
+  modal.innerHTML = `<div id="art-review-modal-card" class="art-review-modal-card"></div>`;
+  modal.addEventListener('click', (e) => {
+    if (e.target === modal) closeArtReviewModal();
+  });
+  document.body.appendChild(modal);
+  return modal;
+}
+
+function syncArtReviewModalPlayState() {
+  if (!artReviewModalTrackId) return;
+  const btn = document.querySelector(`[data-review-modal-playbtn="${artReviewModalTrackId}"]`);
+  if (!btn) return;
+  const isSpinning = extractedVinylId === artReviewModalTrackId && isVinylPlaying;
+  btn.classList.toggle('is-playing', isSpinning);
+  btn.innerHTML = `${getVinylPlaySvg(isSpinning)}<span>${isSpinning ? 'Pause' : 'Play'}</span>`;
+}
+
+function renderArtReviewModalContent(track) {
+  const card = document.getElementById('art-review-modal-card');
+  if (!card || !track) return;
+  const safeTitle = escapeHtmlSafely(track.title || 'Untitled');
+  const safeArtist = escapeHtmlSafely(track.artist || 'Curated by Rudy');
+  const safeMood = escapeHtmlSafely(String(track.mood || '').trim());
+  const safeReview = escapeHtmlSafely(String(track.review || '').trim());
+  const safeCoverUrl = sanitizeSafeMediaUrl(track.coverUrl);
+  const fallbackGrad = `linear-gradient(145deg, ${sanitizeHexColor(track.accent, '#304966')}, #1a212e)`;
+  const coverMarkup = safeCoverUrl
+    ? `<img src="${escapeHtmlSafely(safeCoverUrl)}" alt="${safeTitle}" onerror="this.style.display='none';" class="w-full h-full object-cover" />`
+    : `<span class="w-full h-full block" style="background:${fallbackGrad};"></span>`;
+  const seal = buildTrackButterflySealSvg(track, 22);
+  const isSpinning = extractedVinylId === track.id && isVinylPlaying;
+
+  card.innerHTML = `
+    <div class="art-review-modal-header">
+      <div class="art-review-modal-cover" style="background:${fallbackGrad};">${coverMarkup}</div>
+      <div class="min-w-0 flex-1">
+        <h3 id="art-review-modal-title" class="art-review-modal-title">${safeTitle}</h3>
+        <div class="art-review-modal-subline">
+          <span class="art-review-modal-artist">${safeArtist}</span>
+          ${safeMood ? `<span class="art-genre-badge">${safeMood}</span>` : ''}
+        </div>
+      </div>
+      <button type="button" onclick="closeArtReviewModal()" aria-label="Close review" class="art-more-btn art-review-modal-close">✕</button>
+    </div>
+    <div class="art-review-modal-meta">
+      <span class="art-review-seal-pill" title="Unique Track Butterfly Stamp">
+        ${seal.svg}
+        <span>${escapeHtmlSafely(seal.code)}</span>
+      </span>
+      <button
+        type="button"
+        data-review-modal-playbtn="${track.id}"
+        onclick="selectVinylTrack('${track.id}', true)"
+        class="art-play-pill art-review-modal-playbtn ${isSpinning ? 'is-playing' : ''}"
+      >
+        ${getVinylPlaySvg(isSpinning)}
+        <span>${isSpinning ? 'Pause' : 'Play'}</span>
+      </button>
+    </div>
+    <div class="art-review-modal-body">${safeReview}</div>
+    ${isAuthorAuthenticated ? `
+      <div class="art-review-modal-footer">
+        <button type="button" onclick="editArtTrackFromReviewModal('${track.id}')" class="art-toolbar-pill cursor-pointer">
+          ✎ Edit Review
+        </button>
+      </div>
+    ` : ''}
+  `;
+}
+
+function openArtReviewModal(trackId) {
+  const track = artVinylTracks.find(t => t.id === trackId);
+  if (!track || !String(track.review || '').trim()) return;
+  closeArtTrackMenus();
+
+  const prevOpen = Boolean(artReviewModalTrackId);
+  artReviewModalTrackId = track.id;
+  const modal = ensureArtReviewModalElement();
+  const isLight = document.documentElement.classList.contains('theme-light');
+  extractDominantRgbFromCover(track.coverUrl, track.accent, (rawRgb) => {
+    const boosted = boostCoverRgbForRuler(rawRgb, isLight);
+    modal.style.setProperty('--art-ruler-rgb', boosted);
+  });
+
+  renderArtReviewModalContent(track);
+  modal.classList.remove('hidden');
+  requestAnimationFrame(() => {
+    modal.classList.remove('opacity-0');
+    modal.classList.add('is-open');
+  });
+
+  if (!prevOpen && typeof pushOverlayHistoryMarker === 'function') {
+    pushOverlayHistoryMarker('art-review');
+  }
+}
+
+function closeArtReviewModal(fromPopstate = false) {
+  const wasOpen = Boolean(artReviewModalTrackId);
+  artReviewModalTrackId = null;
+  const modal = document.getElementById('art-review-modal');
+  if (wasOpen) {
+    if (fromPopstate) {
+      if (typeof discardOverlayHistoryMarker === 'function') discardOverlayHistoryMarker('art-review');
+    } else if (typeof popOverlayHistoryMarker === 'function') {
+      popOverlayHistoryMarker('art-review');
+    }
+  }
+  if (!modal) return;
+  modal.classList.remove('is-open');
+  modal.classList.add('opacity-0');
+  setTimeout(() => {
+    if (!artReviewModalTrackId) modal.classList.add('hidden');
+  }, 240);
+}
+
+function editArtTrackFromReviewModal(trackId) {
+  if (!isAuthorAuthenticated) return;
+  artActiveFocusTrackId = trackId;
+  closeArtReviewModal();
+  toggleEditVinylReview(trackId);
+}
+
 function buildArtCoverFlowMetaHtml(track, idx, total) {
   if (!track) return '';
   const isInPlayer = extractedVinylId === track.id;
@@ -750,7 +907,7 @@ function buildArtCoverFlowMetaHtml(track, idx, total) {
   const safeArtist = escapeHtmlSafely(track.artist || 'Curated by Rudy');
   const safeMood = escapeHtmlSafely(String(track.mood || '').trim());
   const rawReview = String(track.review || '').trim();
-  const safeReview = escapeHtmlSafely(rawReview);
+  const singleLinePreview = formatArtSingleLinePreview(rawReview);
 
   const dotsHtml = total > 1 && total <= 14
     ? `<div class="art-cf-dots">${Array.from({ length: total }).map((_, i) => `<button type="button" aria-label="Go to track ${i + 1}" onclick="artRollCoverFlowTo(${i})" class="art-cf-dot ${i === idx ? 'is-active' : ''}"></button>`).join('')}</div>`
@@ -775,6 +932,7 @@ function buildArtCoverFlowMetaHtml(track, idx, total) {
           ${getVinylPlaySvg(isThisSpinning)}
           <span>${isThisSpinning ? 'Pause' : 'Play'}</span>
         </button>
+        ${buildArtReviewButtonHtml(track)}
         <span class="art-cf-eq-bars ${isThisSpinning ? 'is-active' : ''}" aria-hidden="true">
           <span></span><span></span><span></span><span></span><span></span>
         </span>
@@ -783,7 +941,14 @@ function buildArtCoverFlowMetaHtml(track, idx, total) {
     </div>
     ${isEditingThis
       ? buildArtInlineEditorHtml(track)
-      : (rawReview ? `<div class="art-cf-notes-card"><p class="art-cf-review">${safeReview}</p></div>` : '')}
+      : (rawReview ? `
+        <button
+          type="button"
+          onclick="openArtReviewModal('${track.id}')"
+          class="art-cf-review-preview"
+          title="Read full review"
+        >${escapeHtmlSafely(singleLinePreview)}</button>
+      ` : '')}
     <div class="art-cf-foot">
       ${dotsHtml}
       <span id="art-cf-counter" class="art-wheel-counter">${String(idx + 1).padStart(2, '0')} / ${String(total).padStart(2, '0')}</span>
@@ -1073,7 +1238,7 @@ function buildArtHtml() {
         const safeArtist = escapeHtmlSafely(track.artist || 'Curated by Rudy');
         const safeMood = escapeHtmlSafely(String(track.mood || '').trim());
         const rawReview = String(track.review || '').trim();
-        const safeReview = escapeHtmlSafely(rawReview);
+        const singleLinePreview = formatArtSingleLinePreview(rawReview);
         const safeCoverUrl = sanitizeSafeMediaUrl(track.coverUrl);
         const fallbackGrad = `linear-gradient(145deg, ${sanitizeHexColor(track.accent, '#304966')}, #1a212e)`;
         const miniCover = safeCoverUrl
@@ -1092,6 +1257,7 @@ function buildArtHtml() {
               <span class="art-wheel-tab-title truncate">${safeTitle}</span>
               <span class="art-wheel-tab-sep">—</span>
               <span class="art-wheel-tab-artist truncate">${safeArtist}</span>
+              ${rawReview ? `<span class="art-wheel-tab-review-mark" title="Has review" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline></svg></span>` : ''}
               <span class="art-wheel-tab-playdot ${isThisSpinning ? 'is-active' : ''}" aria-hidden="true"></span>
             </div>
             <div class="art-wheel-hero">
@@ -1133,11 +1299,19 @@ function buildArtHtml() {
                     ${getVinylPlaySvg(isThisSpinning)}
                     <span>${isThisSpinning ? 'Pause' : 'Play'}</span>
                   </button>
+                  ${buildArtReviewButtonHtml(track)}
                   ${buildArtAdminMenuHtml(track.id, false)}
                 </div>
                 ${isEditingThis
                   ? `<div class="art-wheel-editor-wrap" onclick="event.stopPropagation()">${buildArtInlineEditorHtml(track)}</div>`
-                  : (rawReview ? `<p class="art-wheel-review">${safeReview}</p>` : '')}
+                  : (rawReview ? `
+                    <button
+                      type="button"
+                      onclick="event.stopPropagation(); openArtReviewModal('${track.id}')"
+                      class="art-wheel-review-preview"
+                      title="Read full review"
+                    >${escapeHtmlSafely(singleLinePreview)}</button>
+                  ` : '')}
               </div>
             </div>
           </article>
@@ -1223,9 +1397,13 @@ function artApplyWheelTransforms() {
 
   if (visible[activeIdx]) {
     artActiveFocusTrackId = visible[activeIdx].id;
-    if (activeIdx !== artWheelLastIdx) {
+    const prevIdx = artWheelLastIdx;
+    if (activeIdx !== prevIdx) {
       artWheelLastIdx = activeIdx;
       closeArtTrackMenus();
+      if (prevIdx !== -1 && typeof triggerArtWheelDetentFeedback === 'function') {
+        triggerArtWheelDetentFeedback(false);
+      }
       if (!isVinylPlaying) {
         syncArtRulerAccentColor(visible[activeIdx]);
       }
@@ -1285,7 +1463,7 @@ function artMoveWheelByDelta(delta) {
 }
 
 function artHandleWheelCardClick(idx, trackId, evt) {
-  if (evt && evt.target && evt.target.closest && evt.target.closest('.art-more-wrap, .art-inline-editor, .art-play-pill, .art-wheel-sleeve-btn')) {
+  if (evt && evt.target && evt.target.closest && evt.target.closest('.art-more-wrap, .art-inline-editor, .art-play-pill, .art-review-pill, .art-wheel-review-preview, .art-wheel-sleeve-btn')) {
     return;
   }
   const activeIdx = Math.round(artWheelPos);
@@ -1352,8 +1530,12 @@ function artRollCoverFlowTo(targetIdx) {
   const total = viewport ? viewport.querySelectorAll('.art-cf-card[data-cf-idx]').length : 0;
   if (total <= 0) return;
   closeArtTrackMenus();
+  const prevIdx = artStageIdx;
   const clamped = Math.max(0, Math.min(total - 1, Math.round(targetIdx)));
   artStageIdx = clamped;
+  if (clamped !== prevIdx && typeof triggerArtWheelDetentFeedback === 'function') {
+    triggerArtWheelDetentFeedback(false);
+  }
   artApplyCoverFlowTransforms();
 }
 
@@ -1398,7 +1580,7 @@ function initArtStageInteractions() {
       if (viewport.dataset.artWheelBound !== 'true') {
         viewport.dataset.artWheelBound = 'true';
         viewport.addEventListener('wheel', (e) => {
-          const scrollableInner = e.target && e.target.closest ? e.target.closest('.art-wheel-review, textarea') : null;
+          const scrollableInner = e.target && e.target.closest ? e.target.closest('textarea') : null;
           if (scrollableInner && scrollableInner.scrollHeight > scrollableInner.clientHeight + 2) {
             const atTop = scrollableInner.scrollTop <= 0 && e.deltaY < 0;
             const atBottom = scrollableInner.scrollTop + scrollableInner.clientHeight >= scrollableInner.scrollHeight - 1 && e.deltaY > 0;
@@ -2188,6 +2370,7 @@ function syncArtShelfPlayingState() {
     }
   }
   syncTopCapsuleHaloState();
+  syncArtReviewModalPlayState();
 }
 
 async function fetchArtVinylCatalog() {
@@ -2614,6 +2797,14 @@ async function saveEditedVinylReview(trackId) {
     artVinylTracks = updatedTracks;
     selectedEditVinylCoverFile = null;
     editingVinylReviewId = null;
+    if (artReviewModalTrackId === trackId) {
+      const updatedTrack = updatedTracks.find(t => t.id === trackId);
+      if (updatedTrack && String(updatedTrack.review || '').trim()) {
+        renderArtReviewModalContent(updatedTrack);
+      } else {
+        closeArtReviewModal();
+      }
+    }
     renderChapterContent('art');
     syncTopCapsuleVisuals();
     setTimeout(() => syncButterflyToCloseButton(false), 60);
@@ -2674,6 +2865,9 @@ async function deleteVinylTrack(trackId, btnEl) {
     artVinylTracks = remainingTracks;
     activeVinylId = remainingTracks.length > 0 ? remainingTracks[0].id : null;
     editingVinylReviewId = null;
+    if (artReviewModalTrackId === trackId) {
+      closeArtReviewModal();
+    }
     renderChapterContent('art');
     syncTopCapsuleVisuals();
     setTimeout(() => syncButterflyToCloseButton(false), 60);

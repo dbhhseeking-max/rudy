@@ -649,12 +649,13 @@ function zkGetSiteWheelSoundConfig() {
     const raw = siteConfig.wheelSoundConfig;
     return {
       defaultMode: ['tick', 'music', 'mute'].includes(raw.defaultMode) ? raw.defaultMode : 'tick',
+      artMode: ['tick', 'mute'].includes(raw.artMode) ? raw.artMode : 'tick',
       instrument: ['musicbox', 'piano'].includes(raw.instrument) ? raw.instrument : 'musicbox',
       activeMelodyId: String(raw.activeMelodyId || 'canon-d'),
       customMelodies: Array.isArray(raw.customMelodies) ? raw.customMelodies : []
     };
   }
-  return { defaultMode: 'tick', instrument: 'musicbox', activeMelodyId: 'canon-d', customMelodies: [] };
+  return { defaultMode: 'tick', artMode: 'tick', instrument: 'musicbox', activeMelodyId: 'canon-d', customMelodies: [] };
 }
 
 function zkGetAllMelodies() {
@@ -690,14 +691,12 @@ function zkGetEffectiveWheelAudio() {
   const all = zkGetAllMelodies();
   const isAdmin = wsCanEditVault();
   const local = isAdmin ? zkLoadVisitorAudioPref() : null;
-  let mode = (local && ['tick', 'music', 'mute'].includes(local.mode)) ? local.mode : siteCfg.defaultMode;
-  if (!isAdmin && !zkWheelSoundEnabled) {
-    mode = 'mute';
-  }
+  const mode = (local && ['tick', 'music', 'mute'].includes(local.mode)) ? local.mode : siteCfg.defaultMode;
+  const artMode = (local && ['tick', 'mute'].includes(local.artMode)) ? local.artMode : siteCfg.artMode;
   const instrument = (local && ['musicbox', 'piano'].includes(local.instrument)) ? local.instrument : siteCfg.instrument;
   const reqMelodyId = (local && local.melodyId) ? local.melodyId : siteCfg.activeMelodyId;
   const melody = all.find(m => m.id === reqMelodyId) || all[0];
-  return { mode, instrument, melodyId: melody.id, melody, siteCfg };
+  return { mode, artMode, instrument, melodyId: melody.id, melody, siteCfg };
 }
 
 function zkToggleVisitorMute() {
@@ -871,6 +870,7 @@ function zkSelectWheelAudioMode(mode, instrument = null) {
   const cur = zkGetEffectiveWheelAudio();
   const nextPref = {
     mode,
+    artMode: cur.artMode,
     instrument: instrument || cur.instrument,
     melodyId: cur.melodyId
   };
@@ -885,12 +885,36 @@ function zkSelectWheelAudioMode(mode, instrument = null) {
   wsRenderWorkspace();
 }
 
+function zkSelectArtWheelMode(artMode) {
+  const cleanArtMode = artMode === 'mute' ? 'mute' : 'tick';
+  const cur = zkGetEffectiveWheelAudio();
+  zkSaveVisitorAudioPref({
+    mode: cur.mode,
+    artMode: cleanArtMode,
+    instrument: cur.instrument,
+    melodyId: cur.melodyId
+  });
+  zkSoundSaveState = '';
+  if (cleanArtMode === 'tick') {
+    try {
+      if (navigator && typeof navigator.vibrate === 'function') {
+        navigator.vibrate(8);
+      }
+    } catch (_e) {}
+    if (typeof playSharedWheelMechanicalTick === 'function') {
+      playSharedWheelMechanicalTick(false);
+    }
+  }
+  wsRenderWorkspace();
+}
+
 function zkSelectWheelMelody(melodyId) {
   const cur = zkGetEffectiveWheelAudio();
   const all = zkGetAllMelodies();
   const target = all.find(m => m.id === melodyId) || all[0];
   zkSaveVisitorAudioPref({
     mode: 'music',
+    artMode: cur.artMode,
     instrument: cur.instrument,
     melodyId: target.id
   });
@@ -922,6 +946,7 @@ async function zkSaveWheelAudioSiteDefault() {
   try {
     const res = await saveWheelSoundConfigToCloud({
       defaultMode: cur.mode,
+      artMode: cur.artMode,
       instrument: cur.instrument,
       activeMelodyId: cur.melodyId,
       customMelodies: cur.siteCfg.customMelodies || []
@@ -1005,12 +1030,13 @@ async function zkSaveCustomMelody() {
   try {
     const res = await saveWheelSoundConfigToCloud({
       defaultMode: cur.mode === 'mute' ? 'music' : cur.mode,
+      artMode: cur.artMode,
       instrument: cur.instrument,
       activeMelodyId: newId,
       customMelodies: nextCustom
     });
     if (!res || !res.ok) throw new Error((res && res.error) || 'Failed to save melody');
-    zkSaveVisitorAudioPref({ mode: 'music', instrument: cur.instrument, melodyId: newId });
+    zkSaveVisitorAudioPref({ mode: 'music', artMode: cur.artMode, instrument: cur.instrument, melodyId: newId });
     zkMelodyNoteIdx = 0;
     zkMelodyAddOpen = false;
     zkSoundSaveState = 'Saved ✓';
@@ -1030,12 +1056,13 @@ async function zkDeleteCustomMelody(melodyId, evt) {
   try {
     await saveWheelSoundConfigToCloud({
       defaultMode: cur.siteCfg.defaultMode,
+      artMode: cur.siteCfg.artMode,
       instrument: cur.siteCfg.instrument,
       activeMelodyId: nextActive,
       customMelodies: nextCustom
     });
     if (cur.melodyId === melodyId) {
-      zkSaveVisitorAudioPref({ mode: cur.mode, instrument: cur.instrument, melodyId: 'canon-d' });
+      zkSaveVisitorAudioPref({ mode: cur.mode, artMode: cur.artMode, instrument: cur.instrument, melodyId: 'canon-d' });
     }
   } catch (_e) {}
   wsRenderWorkspace();
@@ -1048,6 +1075,11 @@ function zkToggleWheelSound() {
 }
 
 function zkEnsureWheelAudioContext() {
+  if (typeof ensureSharedWheelAudioContext === 'function') {
+    const shared = ensureSharedWheelAudioContext();
+    zkWheelAudioCtx = shared;
+    return shared;
+  }
   try {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     if (!AudioCtx) return null;
@@ -2075,19 +2107,11 @@ function wsBuildZettelkastenHtml(vault, canEdit) {
             : (eff.mode === 'tick'
               ? `<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path></svg>`
               : `<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><line x1="23" y1="9" x2="17" y2="15"></line><line x1="17" y1="9" x2="23" y2="15"></line></svg>`);
-          // Visitors: strictly a single clean Mute / Unmute button (follows Admin's site default!)
+          // Public visitors: hide sound control completely (strictly follows Admin's cloud default)
           if (!canEdit) {
-            return `
-              <button
-                type="button"
-                onclick="zkToggleVisitorMute()"
-                title="${eff.mode === 'mute' ? 'Unmute wheel sound' : 'Mute wheel sound'}"
-                aria-label="${eff.mode === 'mute' ? 'Unmute wheel sound' : 'Mute wheel sound'}"
-                class="ios-glass-pill zk-pill-btn ${eff.mode === 'mute' ? 'opacity-60' : ''}"
-              >${modeIcon}</button>
-            `;
+            return '';
           }
-          // Admin: full Music Box / Soft Felt Piano / Haptic Tick / Melody & Site Default controls
+          // Admin: unified Note Wheel + Art Vinyl haptic/sound settings & Site Default
           const allMelodies = zkGetAllMelodies();
           const isMusicActive = eff.mode === 'music';
           const shortLabel = isMusicActive ? (eff.instrument === 'piano' ? 'Piano' : 'Box') : '';
@@ -2096,18 +2120,18 @@ function wsBuildZettelkastenHtml(vault, canEdit) {
               <button
                 type="button"
                 onclick="zkToggleSoundMenu(event)"
-                title="Admin: Wheel sound & site default"
-                aria-label="Wheel sound and site default"
+                title="Admin: Note & Art sound settings"
+                aria-label="Note and Art sound settings"
                 aria-expanded="${zkSoundMenuOpen ? 'true' : 'false'}"
-                class="ios-glass-pill zk-pill-btn ${eff.mode === 'mute' ? 'opacity-65' : ''} ${zkSoundMenuOpen ? 'is-active' : ''}"
+                class="ios-glass-pill zk-pill-btn ${eff.mode === 'mute' && eff.artMode === 'mute' ? 'opacity-65' : ''} ${zkSoundMenuOpen ? 'is-active' : ''}"
               >
                 ${modeIcon}
                 ${shortLabel ? `<span class="hidden sm:inline">${shortLabel}</span>` : ''}
                 <span class="opacity-55 text-[9px]" aria-hidden="true">${zkSoundMenuOpen ? '▴' : '▾'}</span>
               </button>
               ${zkSoundMenuOpen ? `
-                <div class="zk-sound-popover" role="menu" aria-label="Wheel sound settings">
-                  <div class="zk-sound-section-label">Wheel Feedback</div>
+                <div class="zk-sound-popover" role="menu" aria-label="Note and Art sound settings">
+                  <div class="zk-sound-section-label">Note Wheel</div>
                   <div class="zk-sound-options">
                     <button type="button" onclick="zkSelectWheelAudioMode('tick')" class="zk-sound-option ${eff.mode === 'tick' ? 'is-active' : ''}">
                       <span>◉ Haptic Tick</span>
@@ -2141,6 +2165,19 @@ function wsBuildZettelkastenHtml(vault, canEdit) {
                       `).join('')}
                     </div>
                   ` : ''}
+
+                  <div class="zk-sound-divider"></div>
+                  <div class="zk-sound-section-label">Art Vinyl</div>
+                  <div class="zk-sound-options">
+                    <button type="button" onclick="zkSelectArtWheelMode('tick')" class="zk-sound-option ${eff.artMode === 'tick' ? 'is-active' : ''}">
+                      <span>◉ Haptic Tick</span>
+                      ${eff.siteCfg.artMode === 'tick' ? `<span class="zk-sound-default-tag">Default</span>` : ''}
+                    </button>
+                    <button type="button" onclick="zkSelectArtWheelMode('mute')" class="zk-sound-option ${eff.artMode === 'mute' ? 'is-active' : ''}">
+                      <span>✕ Off</span>
+                      ${eff.siteCfg.artMode === 'mute' ? `<span class="zk-sound-default-tag">Default</span>` : ''}
+                    </button>
+                  </div>
 
                   ${canEdit ? `
                     <div class="zk-sound-divider"></div>

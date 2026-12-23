@@ -2250,6 +2250,10 @@ function bindBookShelfEvents() {
         closeFriendDetailModal();
         return;
       }
+      if (typeof artReviewModalTrackId !== 'undefined' && artReviewModalTrackId && typeof closeArtReviewModal === 'function') {
+        closeArtReviewModal();
+        return;
+      }
       if (typeof isFriendsSkyOpen !== 'undefined' && isFriendsSkyOpen && typeof closeFriendsSky === 'function') {
         closeFriendsSky();
         return;
@@ -2296,6 +2300,7 @@ function bindBookShelfEvents() {
         (typeof isAdminSettingsModalOpen !== 'undefined' && isAdminSettingsModalOpen) ||
         (typeof visitorLogsState !== 'undefined' && visitorLogsState.isOpen) ||
         (typeof isFriendsSkyOpen !== 'undefined' && isFriendsSkyOpen) ||
+        (typeof artReviewModalTrackId !== 'undefined' && Boolean(artReviewModalTrackId)) ||
         (typeof psOverlayOpen !== 'undefined' && psOverlayOpen);
 
       if (!isTypingTarget && !isAnyOtherModalOpen && (isArtActive || isTurntableOpen)) {

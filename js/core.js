@@ -63,7 +63,7 @@ function ensureSupabaseClient() {
   return supabaseClient;
 }
 
-const SITE_ASSET_VERSION = '20261223-10';
+const SITE_ASSET_VERSION = '20261223-11';
 const FEATURE_SCRIPT_URLS = {
   friends: `./js/friends.js?v=${SITE_ASSET_VERSION}`,
   moment: `./js/moment.js?v=${SITE_ASSET_VERSION}`,
@@ -342,6 +342,8 @@ function isOverlayCurrentlyOpen(name) {
     }
     case 'direct-message':
       return Boolean(typeof isDirectMessageModalOpen !== 'undefined' && isDirectMessageModalOpen);
+    case 'art-review':
+      return Boolean(typeof artReviewModalTrackId !== 'undefined' && artReviewModalTrackId);
     case 'turntable-sheet':
       return Boolean(typeof isTurntableSheetOpen !== 'undefined' && isTurntableSheetOpen);
     case 'ws-graph':
@@ -363,6 +365,7 @@ function closeNamedOverlayFromHistory(name) {
     case 'author-login': closeAuthorLoginModal(true); return true;
     case 'friend-detail': if (typeof closeFriendDetailModal === 'function') closeFriendDetailModal(true); return true;
     case 'direct-message': if (typeof closeDirectMessageModal === 'function') closeDirectMessageModal(true); return true;
+    case 'art-review': if (typeof closeArtReviewModal === 'function') closeArtReviewModal(true); return true;
     case 'turntable-sheet': if (typeof toggleTurntableSheet === 'function') toggleTurntableSheet(false, true); return true;
     case 'ws-graph': if (typeof wsCloseGraphView === 'function') wsCloseGraphView(true); return true;
     case 'ws-fullscreen': if (typeof wsToggleFullscreen === 'function') wsToggleFullscreen(false, true); return true;
@@ -419,6 +422,7 @@ function consumeOverlayPopOnBack() {
     'author-login',
     'friend-detail',
     'direct-message',
+    'art-review',
     'turntable-sheet',
     'ws-graph',
     'ws-fullscreen',
@@ -1220,6 +1224,7 @@ const DEFAULT_SITE_CONFIG = {
   artLayoutMode: 'wheel',
   wheelSoundConfig: {
     defaultMode: 'tick',
+    artMode: 'tick',
     instrument: 'musicbox',
     activeMelodyId: 'canon-d',
     customMelodies: []
@@ -1229,8 +1234,10 @@ const DEFAULT_SITE_CONFIG = {
 function sanitizeWheelSoundConfig(raw) {
   const src = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
   const allowedModes = new Set(['tick', 'music', 'mute']);
+  const allowedArtModes = new Set(['tick', 'mute']);
   const allowedInst = new Set(['musicbox', 'piano']);
   const defaultMode = allowedModes.has(String(src.defaultMode || '').trim()) ? String(src.defaultMode).trim() : 'tick';
+  const artMode = allowedArtModes.has(String(src.artMode || '').trim()) ? String(src.artMode).trim() : 'tick';
   const instrument = allowedInst.has(String(src.instrument || '').trim()) ? String(src.instrument).trim() : 'musicbox';
   const activeMelodyId = String(src.activeMelodyId || 'canon-d').trim().slice(0, 48) || 'canon-d';
   const customMelodies = [];
@@ -1244,12 +1251,82 @@ function sanitizeWheelSoundConfig(raw) {
       customMelodies.push({ id, name, notes });
     }
   }
-  return { defaultMode, instrument, activeMelodyId, customMelodies };
+  return { defaultMode, artMode, instrument, activeMelodyId, customMelodies };
 }
 
 async function saveWheelSoundConfigToCloud(nextCfg) {
   const clean = sanitizeWheelSoundConfig(nextCfg);
   return saveSiteConfigToR2({ wheelSoundConfig: clean });
+}
+
+/* Shared Ultra-Light Wheel Haptic & Mechanical Tick Engine (Note + Art) */
+const SHARED_WHEEL_AUDIO_PREF_KEY = 'rudy_zk_wheel_audio_pref_v2';
+let sharedWheelAudioCtx = null;
+let sharedWheelLastTickAt = 0;
+
+function ensureSharedWheelAudioContext() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return null;
+    if (!sharedWheelAudioCtx) {
+      sharedWheelAudioCtx = new AudioCtx();
+    }
+    if (sharedWheelAudioCtx.state === 'suspended') {
+      sharedWheelAudioCtx.resume().catch(() => {});
+    }
+    return sharedWheelAudioCtx;
+  } catch (_e) {
+    return null;
+  }
+}
+
+function playSharedWheelMechanicalTick(soft = false) {
+  const ctx = ensureSharedWheelAudioContext();
+  if (!ctx || ctx.state !== 'running') return;
+  try {
+    const t0 = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(1480, t0);
+    osc.frequency.exponentialRampToValueAtTime(520, t0 + 0.015);
+    gain.gain.setValueAtTime(soft ? 0.028 : 0.055, t0);
+    gain.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.018);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(t0);
+    osc.stop(t0 + 0.02);
+  } catch (_e) {}
+}
+
+function getEffectiveArtWheelMode() {
+  const siteCfg = sanitizeWheelSoundConfig(siteConfig && siteConfig.wheelSoundConfig);
+  if (typeof isAuthorAuthenticated !== 'undefined' && isAuthorAuthenticated) {
+    try {
+      const raw = localStorage.getItem(SHARED_WHEEL_AUDIO_PREF_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && (parsed.artMode === 'tick' || parsed.artMode === 'mute')) {
+          return parsed.artMode;
+        }
+      }
+    } catch (_e) {}
+  }
+  return siteCfg.artMode;
+}
+
+function triggerArtWheelDetentFeedback(forceAudio = false) {
+  if (getEffectiveArtWheelMode() !== 'tick') return;
+  const now = performance.now ? performance.now() : Date.now();
+  if (!forceAudio && now - sharedWheelLastTickAt < 38) return;
+  sharedWheelLastTickAt = now;
+  try {
+    if (navigator && typeof navigator.vibrate === 'function') {
+      navigator.vibrate(8);
+    }
+  } catch (_e) {}
+  const isPlayingMusic = typeof isVinylPlaying !== 'undefined' && Boolean(isVinylPlaying);
+  playSharedWheelMechanicalTick(isPlayingMusic);
 }
 
 function sanitizeGlassOpacity(val, fallback = DEFAULT_SITE_CONFIG.glassOpacity) {
