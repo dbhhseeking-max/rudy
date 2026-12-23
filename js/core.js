@@ -2222,9 +2222,14 @@ function toggleSiteTheme() {
    ======================================================================== */
 const VISITOR_SESSION_STORAGE_KEY = 'rudy_visitor_session_v1';
 const VISITOR_DEVICE_STORAGE_KEY = 'rudy_visitor_device_id_v1';
+const VISIT_REVISIT_GAP_MS = 5 * 60 * 1000;
 let lastTrackedVisitPage = '';
 let lastTrackedVisitAt = 0;
 let initialVisitTimerId = null;
+let visitRetryTimerId = null;
+let hasSentInitialVisitPing = false;
+let pendingInitialVisitLabel = '';
+let visitorLifecycleBound = false;
 
 function generateShortAnonToken(len = 12) {
   const alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789';
@@ -2302,41 +2307,129 @@ function getCurrentVisitPageLabel(bookIdOverride = null) {
   return map[target] || 'Site';
 }
 
-function trackSiteVisit(pageLabel) {
-  if (shouldSkipVisitorTracking()) return;
-  const label = String(pageLabel || 'Site').trim().slice(0, 60) || 'Site';
-  const now = Date.now();
-  if (label === lastTrackedVisitPage && now - lastTrackedVisitAt < 15000) return;
-  lastTrackedVisitPage = label;
-  lastTrackedVisitAt = now;
+function buildVisitPulsePayload(label) {
+  return {
+    sessionId: getVisitorSessionId(),
+    deviceId: getVisitorDeviceId(),
+    pageLabel: String(label || 'Site').trim().slice(0, 60) || 'Site',
+    referrer: typeof document !== 'undefined' ? String(document.referrer || '').slice(0, 240) : '',
+  };
+}
 
+function sendVisitPulseBeacon(label) {
+  if (shouldSkipVisitorTracking()) return;
+  const endpoint = `${R2_UPLOAD_ENDPOINT}/site-pulse`;
+  const bodyStr = JSON.stringify(buildVisitPulsePayload(label));
   try {
-    const payload = {
-      sessionId: getVisitorSessionId(),
-      deviceId: getVisitorDeviceId(),
-      pageLabel: label,
-      referrer: typeof document !== 'undefined' ? String(document.referrer || '').slice(0, 240) : '',
-    };
-    fetch(`${R2_UPLOAD_ENDPOINT}/visit`, {
+    if (typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function' && typeof Blob !== 'undefined') {
+      const blob = new Blob([bodyStr], { type: 'text/plain;charset=UTF-8' });
+      if (navigator.sendBeacon(endpoint, blob)) {
+        lastTrackedVisitPage = String(label || 'Site').trim().slice(0, 60) || 'Site';
+        lastTrackedVisitAt = Date.now();
+        return;
+      }
+    }
+  } catch (_e) {}
+  try {
+    fetch(endpoint, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+      headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+      body: bodyStr,
       keepalive: true,
     }).catch(() => {});
   } catch (_e) {}
 }
 
+function bindVisitorLifecycleHooksOnce() {
+  if (visitorLifecycleBound || typeof document === 'undefined' || typeof window === 'undefined') return;
+  visitorLifecycleBound = true;
+  const flushPendingVisit = () => {
+    if (shouldSkipVisitorTracking()) return;
+    if (!hasSentInitialVisitPing && pendingInitialVisitLabel) {
+      const label = pendingInitialVisitLabel;
+      pendingInitialVisitLabel = '';
+      hasSentInitialVisitPing = true;
+      if (initialVisitTimerId) {
+        clearTimeout(initialVisitTimerId);
+        initialVisitTimerId = null;
+      }
+      sendVisitPulseBeacon(label);
+    }
+  };
+  window.addEventListener('pagehide', flushPendingVisit);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {
+      flushPendingVisit();
+      return;
+    }
+    if (document.visibilityState === 'visible') {
+      if (shouldSkipVisitorTracking()) return;
+      if (hasSentInitialVisitPing && lastTrackedVisitAt > 0 && Date.now() - lastTrackedVisitAt >= VISIT_REVISIT_GAP_MS) {
+        trackSiteVisit(getCurrentVisitPageLabel(), { force: true });
+      }
+    }
+  });
+}
+
+function trackSiteVisit(pageLabel, options = {}) {
+  if (shouldSkipVisitorTracking()) return;
+  const opts = options && typeof options === 'object' ? options : {};
+  const label = String(pageLabel || 'Site').trim().slice(0, 60) || 'Site';
+  const now = Date.now();
+  if (!opts.force && label === lastTrackedVisitPage && now - lastTrackedVisitAt < 15000) return;
+
+  hasSentInitialVisitPing = true;
+  pendingInitialVisitLabel = '';
+  lastTrackedVisitPage = label;
+  lastTrackedVisitAt = now;
+
+  const endpoint = `${R2_UPLOAD_ENDPOINT}/site-pulse`;
+  const bodyStr = JSON.stringify(buildVisitPulsePayload(label));
+  const scheduleRetry = () => {
+    if (opts.isRetry || visitRetryTimerId) return;
+    visitRetryTimerId = setTimeout(() => {
+      visitRetryTimerId = null;
+      trackSiteVisit(label, { force: true, isRetry: true });
+    }, 3000);
+  };
+
+  try {
+    fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+      body: bodyStr,
+      keepalive: true,
+    })
+      .then((res) => {
+        if (!res || res.status >= 500) {
+          scheduleRetry();
+        }
+      })
+      .catch(() => {
+        scheduleRetry();
+      });
+  } catch (_e) {
+    scheduleRetry();
+  }
+}
+
 function scheduleInitialVisitPing(bookIdOverride = null) {
   if (shouldSkipVisitorTracking()) return;
+  bindVisitorLifecycleHooksOnce();
   if (initialVisitTimerId) {
     clearTimeout(initialVisitTimerId);
     initialVisitTimerId = null;
   }
   const initialLabel = getCurrentVisitPageLabel(bookIdOverride);
+  pendingInitialVisitLabel = initialLabel;
   initialVisitTimerId = setTimeout(() => {
     initialVisitTimerId = null;
-    trackSiteVisit(initialLabel);
-  }, 1400);
+    if (pendingInitialVisitLabel) {
+      const targetLabel = pendingInitialVisitLabel;
+      pendingInitialVisitLabel = '';
+      trackSiteVisit(targetLabel);
+    }
+  }, 300);
 }
 
 const visitorLogsState = {
@@ -2347,8 +2440,11 @@ const visitorLogsState = {
   todayVisits: 0,
   todayUniqueIps: 0,
   yourIp: '',
+  yourIpv6Prefix: '',
   ignoredIps: [],
   visitorNotes: { byDevice: {}, byIp: {} },
+  geoCache: {},
+  viewMode: 'sessions',
   ignoreExpanded: false,
   mapExpanded: true,
   selectedMapRegionKey: '',
@@ -2484,7 +2580,120 @@ function buildVisitWorldLandPathsSvg() {
   }).join('');
 }
 
+function expandClientIpv6Groups(ip) {
+  const raw = String(ip || '').trim().toLowerCase().split('%')[0];
+  if (!raw || !raw.includes(':') || raw.includes('.')) return null;
+  const parts = raw.split('::');
+  if (parts.length > 2) return null;
+  const head = parts[0] ? parts[0].split(':') : [];
+  const tail = parts.length === 2 && parts[1] ? parts[1].split(':') : [];
+  const missing = parts.length === 2 ? 8 - (head.length + tail.length) : 0;
+  if (parts.length === 2 && missing < 0) return null;
+  if (parts.length === 1 && head.length !== 8) return null;
+  const full = parts.length === 2
+    ? [...head, ...Array(missing).fill('0'), ...tail]
+    : head;
+  if (full.length !== 8) return null;
+  const groups = [];
+  for (const seg of full) {
+    if (!/^[0-9a-f]{1,4}$/.test(seg)) return null;
+    groups.push(parseInt(seg, 16));
+  }
+  return groups;
+}
+
+function getClientIpv6Canonical(ip) {
+  const groups = expandClientIpv6Groups(ip);
+  if (!groups) return '';
+  return groups.map(g => g.toString(16)).join(':');
+}
+
+function getClientIpv6Prefix64(ip) {
+  const raw = String(ip || '').trim().replace(/\/64$/i, '');
+  const groups = expandClientIpv6Groups(raw);
+  if (!groups) return '';
+  return `${groups[0].toString(16)}:${groups[1].toString(16)}:${groups[2].toString(16)}:${groups[3].toString(16)}::/64`;
+}
+
+function isVisitMatchedByRule(ip, deviceId, rule) {
+  const r = String(rule || '').trim();
+  if (!r) return false;
+  const ipStr = String(ip || '').trim();
+  const didStr = String(deviceId || '').trim();
+  if (r.startsWith('device:')) {
+    return Boolean(didStr && r.slice(7) === didStr);
+  }
+  if (/\/64$/i.test(r)) {
+    const ipPrefix = getClientIpv6Prefix64(ipStr);
+    const rulePrefix = getClientIpv6Prefix64(r);
+    return Boolean(ipPrefix && rulePrefix && ipPrefix === rulePrefix);
+  }
+  if (ipStr && r === ipStr) return true;
+  const ipCanon = getClientIpv6Canonical(ipStr);
+  const ruleCanon = getClientIpv6Canonical(r);
+  return Boolean(ipCanon && ruleCanon && ipCanon === ruleCanon);
+}
+
+function isVisitMatchedByAnyRule(ip, deviceId, rules) {
+  for (const rule of (Array.isArray(rules) ? rules : [])) {
+    if (isVisitMatchedByRule(ip, deviceId, rule)) return true;
+  }
+  return false;
+}
+
+function isRowFromAdminNetwork(ip) {
+  const rowIp = String(ip || '').trim();
+  const adminIp = String(visitorLogsState.yourIp || '').trim();
+  if (!rowIp || !adminIp) return '';
+  if (rowIp === adminIp) return 'exact';
+  const rowCanon = getClientIpv6Canonical(rowIp);
+  const adminCanon = getClientIpv6Canonical(adminIp);
+  if (rowCanon && adminCanon && rowCanon === adminCanon) return 'exact';
+  const rowPrefix = getClientIpv6Prefix64(rowIp);
+  const adminPrefix = visitorLogsState.yourIpv6Prefix || getClientIpv6Prefix64(adminIp);
+  if (rowPrefix && adminPrefix && rowPrefix === adminPrefix) return 'prefix';
+  return '';
+}
+
+function escapeJsSingleAttr(str) {
+  const jsEscaped = String(str || '')
+    .replace(/\\/g, '\\\\')
+    .replace(/'/g, "\\'")
+    .replace(/\r/g, '\\r')
+    .replace(/\n/g, '\\n');
+  return escapeHtmlSafely(jsEscaped).replace(/"/g, '&quot;');
+}
+
+function getBeijingDateKeyClient(isoString) {
+  const ms = Date.parse(isoString || '');
+  if (!Number.isFinite(ms)) return '';
+  return new Date(ms + 8 * 3600 * 1000).toISOString().slice(0, 10);
+}
+
+function recomputeVisitorTodayStats() {
+  const todayKey = getBeijingDateKeyClient(new Date().toISOString());
+  const todayIps = new Set();
+  let todayVisits = 0;
+  for (const row of (Array.isArray(visitorLogsState.logs) ? visitorLogsState.logs : [])) {
+    if (getBeijingDateKeyClient(row && row.last_seen_at) === todayKey) {
+      todayVisits += 1;
+      if (row && row.ip) todayIps.add(String(row.ip));
+    }
+  }
+  visitorLogsState.todayVisits = todayVisits;
+  visitorLogsState.todayUniqueIps = todayIps.size;
+}
+
 function resolveVisitGeoCoords(row) {
+  const regionKey = getVisitRegionKey(row);
+  const cached = visitorLogsState.geoCache && visitorLogsState.geoCache[regionKey];
+  if (Array.isArray(cached) && cached.length >= 2) {
+    const lat = Number(cached[0]);
+    const lon = Number(cached[1]);
+    if (Number.isFinite(lat) && Number.isFinite(lon) && lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180) {
+      return { lat, lon, level: 'exact' };
+    }
+  }
   const city = String((row && row.city) || '').trim().toLowerCase();
   const region = String((row && row.region) || '').trim().toLowerCase();
   const country = String((row && row.country) || '').trim().toUpperCase();
@@ -2732,13 +2941,18 @@ async function fetchVisitorLogs() {
     visitorLogsState.todayVisits = Number(data.todayVisits || 0);
     visitorLogsState.todayUniqueIps = Number(data.todayUniqueIps || 0);
     visitorLogsState.yourIp = String(data.yourIp || '');
+    visitorLogsState.yourIpv6Prefix = String(data.yourIpv6Prefix || getClientIpv6Prefix64(visitorLogsState.yourIp));
     visitorLogsState.ignoredIps = Array.isArray(data.ignoredIps) ? data.ignoredIps : [];
+    visitorLogsState.geoCache = (data.geoCache && typeof data.geoCache === 'object' && !Array.isArray(data.geoCache))
+      ? data.geoCache
+      : {};
     visitorLogsState.visitorNotes = (data.visitorNotes && typeof data.visitorNotes === 'object')
       ? {
           byDevice: (data.visitorNotes.byDevice && typeof data.visitorNotes.byDevice === 'object') ? data.visitorNotes.byDevice : {},
           byIp: (data.visitorNotes.byIp && typeof data.visitorNotes.byIp === 'object') ? data.visitorNotes.byIp : {},
         }
       : { byDevice: {}, byIp: {} };
+    recomputeVisitorTodayStats();
   } catch (err) {
     visitorLogsState.error = err.message || 'Unable to load visitor logs.';
   } finally {
@@ -2747,10 +2961,18 @@ async function fetchVisitorLogs() {
   }
 }
 
-async function handleIgnoreVisitIp(targetIp, deleteExisting = true) {
-  const ip = String(targetIp || '').trim();
-  if (!ip) return;
-  visitorLogsState.busyKey = `ignore:${ip}`;
+function setVisitorViewMode(mode) {
+  visitorLogsState.viewMode = mode === 'visitors' ? 'visitors' : 'sessions';
+  renderVisitorLogsModalContent();
+}
+
+async function handleIgnoreVisitRule(opts = {}) {
+  const ip = String((opts && opts.ip) || '').trim();
+  const deviceId = String((opts && opts.deviceId) || '').trim();
+  const mode = String((opts && opts.mode) || '').trim();
+  const deleteExisting = opts.deleteExisting !== false;
+  if (!ip && !deviceId) return;
+  visitorLogsState.busyKey = `ignore:${mode}:${deviceId || ip}`;
   visitorLogsState.error = '';
   renderVisitorLogsModalContent();
   try {
@@ -2761,31 +2983,36 @@ async function handleIgnoreVisitIp(targetIp, deleteExisting = true) {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
       },
-      body: JSON.stringify({ ip, action: 'add', deleteExisting }),
+      body: JSON.stringify({ ip, deviceId, mode, action: 'add', deleteExisting }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.ok) {
-      throw new Error(data.error || `Ignore IP failed (${res.status})`);
+      throw new Error(data.error || `Ignore rule failed (${res.status})`);
     }
     await fetchVisitorLogs();
+    if (data.deleteError) {
+      visitorLogsState.error = `Rule saved, but removing existing logs failed: ${data.deleteError}`;
+    }
   } catch (err) {
-    visitorLogsState.error = err.message || 'Failed to ignore IP.';
+    visitorLogsState.error = err.message || 'Failed to save ignore rule.';
   } finally {
     visitorLogsState.busyKey = '';
     renderVisitorLogsModalContent();
   }
 }
 
-function handleIgnoreVisitIpByIndex(logIndex) {
-  const row = visitorLogsState.logs[Number(logIndex)];
-  if (!row || !row.ip) return;
-  handleIgnoreVisitIp(row.ip, true);
+async function handleIgnoreVisitIp(targetIp, deleteExisting = true) {
+  const ip = String(targetIp || '').trim();
+  const mode = ip === '__SELF__'
+    ? (visitorLogsState.yourIpv6Prefix ? 'ipv6-prefix' : 'ip')
+    : (getClientIpv6Prefix64(ip) ? 'ipv6-prefix' : 'ip');
+  return handleIgnoreVisitRule({ ip, mode, deleteExisting });
 }
 
-async function handleUnignoreVisitIpByIndex(ignoreIndex) {
-  const ip = visitorLogsState.ignoredIps[Number(ignoreIndex)];
-  if (!ip) return;
-  visitorLogsState.busyKey = `unignore:${ip}`;
+async function handleUnignoreVisitRule(rawRule) {
+  const rule = String(rawRule || '').trim();
+  if (!rule) return;
+  visitorLogsState.busyKey = `unignore:${rule}`;
   visitorLogsState.error = '';
   renderVisitorLogsModalContent();
   try {
@@ -2796,26 +3023,25 @@ async function handleUnignoreVisitIpByIndex(ignoreIndex) {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${token}`,
       },
-      body: JSON.stringify({ ip, action: 'remove', deleteExisting: false }),
+      body: JSON.stringify({ rule, ip: rule, action: 'remove', deleteExisting: false }),
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.ok) {
-      throw new Error(data.error || `Remove ignored IP failed (${res.status})`);
+      throw new Error(data.error || `Remove ignore rule failed (${res.status})`);
     }
     visitorLogsState.ignoredIps = Array.isArray(data.ignoredIps)
       ? data.ignoredIps
-      : visitorLogsState.ignoredIps.filter(item => item !== ip);
+      : visitorLogsState.ignoredIps.filter(item => item !== rule);
   } catch (err) {
-    visitorLogsState.error = err.message || 'Failed to remove ignored IP.';
+    visitorLogsState.error = err.message || 'Failed to remove ignore rule.';
   } finally {
     visitorLogsState.busyKey = '';
     renderVisitorLogsModalContent();
   }
 }
 
-async function handleDeleteVisitLogByIndex(logIndex) {
-  const row = visitorLogsState.logs[Number(logIndex)];
-  const id = row && row.id ? String(row.id) : '';
+async function handleDeleteVisitLogById(rawId) {
+  const id = String(rawId || '').trim();
   if (!id) return;
   visitorLogsState.busyKey = `del:${id}`;
   visitorLogsState.error = '';
@@ -2831,6 +3057,7 @@ async function handleDeleteVisitLogByIndex(logIndex) {
       throw new Error(data.error || `Delete failed (${res.status})`);
     }
     visitorLogsState.logs = visitorLogsState.logs.filter(item => String(item.id) !== id);
+    recomputeVisitorTodayStats();
   } catch (err) {
     visitorLogsState.error = err.message || 'Failed to delete log entry.';
   } finally {
@@ -2839,20 +3066,50 @@ async function handleDeleteVisitLogByIndex(logIndex) {
   }
 }
 
-function startEditVisitorNote(logIndex) {
-  const row = visitorLogsState.logs[Number(logIndex)];
-  if (!row) return;
-  const deviceId = getVisitRowDeviceId(row);
-  const ip = String(row.ip || '').trim();
-  const scope = deviceId ? 'device' : 'ip';
-  const key = deviceId || ip;
-  if (!key) return;
-  const existing = getVisitRowNoteInfo(row);
+async function handleDeleteVisitorGroup(rawDeviceId, rawIp, sessionCount = 1) {
+  const deviceId = String(rawDeviceId || '').trim();
+  const ip = String(rawIp || '').trim();
+  if (!deviceId && !ip) return;
+  if (sessionCount > 1 && typeof confirm === 'function') {
+    if (!confirm(`Delete all ${sessionCount} sessions for this visitor?`)) return;
+  }
+  const param = deviceId
+    ? `device_id=${encodeURIComponent(deviceId)}`
+    : `ip=${encodeURIComponent(ip)}`;
+  visitorLogsState.busyKey = `delgrp:${deviceId || ip}`;
+  visitorLogsState.error = '';
+  renderVisitorLogsModalContent();
+  try {
+    const token = await getAuthorAccessTokenOrThrow();
+    const res = await fetch(`${R2_UPLOAD_ENDPOINT}/visit-logs?${param}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.ok) {
+      throw new Error(data.error || `Delete failed (${res.status})`);
+    }
+    visitorLogsState.logs = visitorLogsState.logs.filter(row => {
+      if (deviceId) return getVisitRowDeviceId(row) !== deviceId;
+      return !isVisitMatchedByRule(row && row.ip, '', ip);
+    });
+    recomputeVisitorTodayStats();
+  } catch (err) {
+    visitorLogsState.error = err.message || 'Failed to delete visitor sessions.';
+  } finally {
+    visitorLogsState.busyKey = '';
+    renderVisitorLogsModalContent();
+  }
+}
+
+function startEditVisitorNoteByTarget(scope, key, existingDraft = '') {
+  const cleanScope = scope === 'device' ? 'device' : 'ip';
+  const cleanKey = String(key || '').trim();
+  if (!cleanKey) return;
   visitorLogsState.editingNoteTarget = {
-    logIdx: Number(logIndex),
-    scope,
-    key,
-    draft: existing ? existing.text : '',
+    scope: cleanScope,
+    key: cleanKey,
+    draft: String(existingDraft || ''),
   };
   renderVisitorLogsModalContent();
   setTimeout(() => {
@@ -2953,19 +3210,23 @@ function renderVisitorLogsModalContent() {
   const isBusy = Boolean(visitorLogsState.busyKey) || visitorLogsState.isLoading;
   const q = visitorLogsState.filterQuery.trim().toLowerCase();
   const activeRegionFilter = visitorLogsState.selectedMapRegionKey || '';
+  const viewMode = visitorLogsState.viewMode === 'visitors' ? 'visitors' : 'sessions';
 
   // Map each anonymous device_id -> unique IPs seen so multi-IP acquaintances stand out
   const deviceIpSetMap = new Map();
+  const uniqueVisitorKeysAll = new Set();
   visitorLogsState.logs.forEach(row => {
     const did = getVisitRowDeviceId(row);
     const ip = String((row && row.ip) || '').trim();
+    const gKey = did ? `d:${did}` : `ip:${getClientIpv6Prefix64(ip) || ip}`;
+    uniqueVisitorKeysAll.add(gKey);
     if (!did || !ip) return;
     if (!deviceIpSetMap.has(did)) deviceIpSetMap.set(did, new Set());
     deviceIpSetMap.get(did).add(ip);
   });
 
   const filteredEntries = [];
-  visitorLogsState.logs.forEach((row, idx) => {
+  visitorLogsState.logs.forEach((row) => {
     const regionKey = getVisitRegionKey(row);
     if (activeRegionFilter && regionKey !== activeRegionFilter) return;
     const noteInfo = getVisitRowNoteInfo(row);
@@ -2982,86 +3243,242 @@ function renderVisitorLogsModalContent() {
       row && row.path_trail,
     ].map(v => String(v || '').toLowerCase()).join(' ');
     if (!q || haystack.includes(q)) {
-      filteredEntries.push({ row, idx });
+      filteredEntries.push(row);
     }
   });
 
   const yourIp = visitorLogsState.yourIp || '';
-  const isSelfIgnored = Boolean(yourIp && visitorLogsState.ignoredIps.includes(yourIp));
+  const yourIpv6Prefix = visitorLogsState.yourIpv6Prefix || getClientIpv6Prefix64(yourIp);
+  const isSelfIgnored = Boolean(yourIp && isVisitMatchedByAnyRule(yourIp, '', visitorLogsState.ignoredIps));
   const ignoredCount = visitorLogsState.ignoredIps.length;
 
   const ignoreChipsHtml = ignoredCount > 0
-    ? visitorLogsState.ignoredIps.map((ip, idx) => `
-      <span class="visit-chip inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-mono-code text-[10px]">
-        <span>${escapeHtmlSafely(ip)}</span>
-        <button
-          type="button"
-          onclick="handleUnignoreVisitIpByIndex(${idx})"
-          ${isBusy ? 'disabled' : ''}
-          title="Remove from ignore list"
-          class="opacity-65 hover:opacity-100 cursor-pointer"
-        >✕</button>
-      </span>
-    `).join('')
-    : `<span class="font-mono-code text-[10px] text-white/40">No ignored IPs</span>`;
+    ? visitorLogsState.ignoredIps.map((rule) => {
+        const isDeviceRule = String(rule).startsWith('device:');
+        const isPrefixRule = !isDeviceRule && /\/64$/i.test(String(rule));
+        const kindTag = isDeviceRule
+          ? `<span class="visit-rule-kind">Device</span>`
+          : (isPrefixRule ? `<span class="visit-rule-kind">IPv6 /64</span>` : '');
+        const displayLabel = isDeviceRule ? `#${String(rule).slice(7, 13)}` : String(rule);
+        const safeRuleAttr = escapeJsSingleAttr(rule);
+        return `
+          <span class="visit-chip inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-mono-code text-[10px]" title="${escapeHtmlSafely(rule)}">
+            ${kindTag}
+            <span>${escapeHtmlSafely(displayLabel)}</span>
+            <button
+              type="button"
+              onclick="handleUnignoreVisitRule('${safeRuleAttr}')"
+              ${isBusy ? 'disabled' : ''}
+              title="Remove ignore rule"
+              class="opacity-65 hover:opacity-100 cursor-pointer"
+            >✕</button>
+          </span>
+        `;
+      }).join('')
+    : `<span class="font-mono-code text-[10px] text-white/40">No ignored rules</span>`;
 
   const errorBanner = visitorLogsState.error
     ? `<div class="visit-error-banner font-mono-code text-[11px]">${escapeHtmlSafely(visitorLogsState.error)}</div>`
     : '';
 
   const regionFilterChipHtml = activeRegionFilter
-    ? `<button type="button" onclick="selectVisitorMapRegion('${escapeHtmlSafely(activeRegionFilter).replace(/'/g, '&#39;')}')" class="visit-region-filter-chip">
+    ? `<button type="button" onclick="selectVisitorMapRegion('${escapeJsSingleAttr(activeRegionFilter)}')" class="visit-region-filter-chip">
          <span>Region: ${escapeHtmlSafely(activeRegionFilter)}</span>
          <span aria-hidden="true">✕</span>
        </button>`
     : '';
+
+  const buildInlineNoteEditor = () => `
+    <div class="visit-note-editor">
+      <span class="visit-note-scope">${visitorLogsState.editingNoteTarget.scope === 'device' ? 'Device ID' : 'IP'}</span>
+      <input
+        id="visitor-note-inline-input"
+        type="text"
+        maxlength="48"
+        value="${escapeHtmlSafely(visitorLogsState.editingNoteTarget.draft)}"
+        placeholder="e.g. Alex · MacBook (blank to remove)"
+        onkeydown="if(event.key==='Enter'){event.preventDefault();saveVisitorNoteInline();}else if(event.key==='Escape'){event.preventDefault();cancelEditVisitorNote();}"
+        class="visit-note-input"
+      />
+      <button type="button" onclick="saveVisitorNoteInline()" ${isBusy ? 'disabled' : ''} class="visit-note-save-btn">Save</button>
+      <button type="button" onclick="cancelEditVisitorNote()" class="visit-note-cancel-btn">Cancel</button>
+    </div>
+  `;
 
   let listHtml = '';
   if (visitorLogsState.isLoading && visitorLogsState.logs.length === 0) {
     listHtml = `<div class="py-10 text-center font-mono-code text-xs text-white/45">Loading recent visitor radar...</div>`;
   } else if (filteredEntries.length === 0) {
     listHtml = `<div class="py-10 text-center font-mono-code text-xs text-white/45">${q || activeRegionFilter ? 'No matching visitor records.' : 'No visitor sessions recorded yet.'}</div>`;
-  } else {
-    listHtml = filteredEntries.map(({ row, idx }) => {
-      const ipText = String((row && row.ip) || 'Unknown');
+  } else if (viewMode === 'visitors') {
+    const groupsMap = new Map();
+    filteredEntries.forEach(row => {
       const deviceId = getVisitRowDeviceId(row);
+      const ip = String((row && row.ip) || '').trim();
+      const ipPrefix = getClientIpv6Prefix64(ip);
+      const groupKey = deviceId ? `d:${deviceId}` : `ip:${ipPrefix || ip || 'unknown'}`;
+      const ts = Date.parse((row && row.last_seen_at) || '') || 0;
+      const hits = Math.max(1, Number((row && row.hit_count) || 1));
+      let g = groupsMap.get(groupKey);
+      if (!g) {
+        g = {
+          groupKey,
+          deviceId,
+          primaryIp: ip || 'Unknown',
+          ipPrefix,
+          ips: new Set(),
+          sessions: 0,
+          totalHits: 0,
+          latestTs: 0,
+          latestRow: row,
+          trails: [],
+          devices: new Set(),
+          referrers: new Set(),
+          noteInfo: null,
+          isAdminNet: '',
+        };
+        groupsMap.set(groupKey, g);
+      }
+      if (ip) g.ips.add(ip);
+      g.sessions += 1;
+      g.totalHits += hits;
+      if (ts >= g.latestTs) {
+        g.latestTs = ts;
+        g.latestRow = row;
+        if (ip) g.primaryIp = ip;
+      }
+      const adminMatch = isRowFromAdminNetwork(ip);
+      if (adminMatch === 'exact' || (adminMatch === 'prefix' && !g.isAdminNet)) {
+        g.isAdminNet = adminMatch;
+      }
+      if (!g.noteInfo) {
+        const ni = getVisitRowNoteInfo(row);
+        if (ni) g.noteInfo = ni;
+      }
+      if (row && row.device) g.devices.add(String(row.device));
+      if (row && row.referrer && row.referrer !== 'Direct') g.referrers.add(String(row.referrer));
+      String((row && row.path_trail) || '').split(' → ').map(s => s.trim()).filter(Boolean).forEach(part => {
+        if (part !== '…' && !g.trails.includes(part) && g.trails.length < 4) {
+          g.trails.push(part);
+        }
+      });
+    });
+
+    const groups = Array.from(groupsMap.values()).sort((a, b) => b.latestTs - a.latestTs);
+    listHtml = groups.map(g => {
+      const noteScope = g.deviceId ? 'device' : 'ip';
+      const noteKey = g.deviceId || g.primaryIp;
+      const isEditingThis = Boolean(
+        visitorLogsState.editingNoteTarget &&
+        visitorLogsState.editingNoteTarget.scope === noteScope &&
+        visitorLogsState.editingNoteTarget.key === noteKey
+      );
+      const isIgnored = isVisitMatchedByAnyRule(g.primaryIp, g.deviceId, visitorLogsState.ignoredIps);
+      const ipCount = g.ips.size;
+      const geoText = buildVisitGeoLabel(g.latestRow);
+      const seenTime = formatVisitBeijingTime(g.latestRow && g.latestRow.last_seen_at);
+      const trailText = g.trails.length > 0 ? g.trails.join(' · ') : 'Site';
+      const deviceSummary = Array.from(g.devices).slice(0, 2).join(', ') || 'Unknown';
+      const refSummary = g.referrers.size > 0 ? Array.from(g.referrers).slice(0, 2).join(', ') : 'Direct';
+      const deleteTargetIp = g.ipPrefix || g.primaryIp;
+      const selfBadge = g.isAdminNet
+        ? `<span class="visit-self-badge">${g.isAdminNet === 'exact' ? 'You' : 'Your Network'}</span>`
+        : '';
+      const ignoreBtnHtml = isIgnored
+        ? `<span class="font-mono-code text-[10px] px-2 py-0.5 rounded-full border border-white/10 text-white/45">Ignored</span>`
+        : (g.deviceId
+            ? `<button
+                type="button"
+                onclick="handleIgnoreVisitRule({ deviceId: '${escapeJsSingleAttr(g.deviceId)}', mode: 'device', deleteExisting: true })"
+                ${isBusy ? 'disabled' : ''}
+                title="Ignore this browser device across IP changes and remove its logs"
+                class="visit-note-btn"
+              >Ignore Device</button>`
+            : `<button
+                type="button"
+                onclick="handleIgnoreVisitRule({ ip: '${escapeJsSingleAttr(deleteTargetIp)}', mode: '${g.ipPrefix ? 'ipv6-prefix' : 'ip'}', deleteExisting: true })"
+                ${isBusy ? 'disabled' : ''}
+                title="${g.ipPrefix ? 'Ignore this IPv6 /64 network and remove matching logs' : 'Ignore this IP and remove its logs'}"
+                class="visit-note-btn"
+              >${g.ipPrefix ? 'Ignore /64' : 'Ignore IP'}</button>`
+          );
+
+      return `
+        <article class="visit-log-row rounded-2xl p-3.5 space-y-2 transition">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-2 min-w-0">
+              ${g.noteInfo ? `<span class="visit-alias-badge" title="${g.noteInfo.scope === 'device' ? 'Bound to anonymous browser device ID' : 'Bound to IP address'}">${escapeHtmlSafely(g.noteInfo.text)}</span>` : ''}
+              ${selfBadge}
+              <span class="visit-ip-badge px-2.5 py-0.5 rounded-full font-mono-code text-[11px] font-medium">${escapeHtmlSafely(g.primaryIp)}</span>
+              ${ipCount > 1 ? `<span class="visit-multi-ip-badge" title="${escapeHtmlSafely(Array.from(g.ips).join(', '))}">+${ipCount - 1} IP${ipCount - 1 === 1 ? '' : 's'}</span>` : ''}
+              <span class="visit-sessions-badge">${g.sessions} session${g.sessions === 1 ? '' : 's'} · ${g.totalHits} hit${g.totalHits === 1 ? '' : 's'}</span>
+              <span class="font-mono-code text-[11px] text-white/75">${escapeHtmlSafely(geoText)}</span>
+            </div>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <span class="font-mono-code text-[10px] text-white/45 mr-0.5">${escapeHtmlSafely(seenTime)}</span>
+              <button
+                type="button"
+                onclick="startEditVisitorNoteByTarget('${noteScope}', '${escapeJsSingleAttr(noteKey)}', '${escapeJsSingleAttr(g.noteInfo ? g.noteInfo.text : '')}')"
+                ${isBusy ? 'disabled' : ''}
+                class="visit-note-btn"
+              >${g.noteInfo ? 'Edit' : 'Note'}</button>
+              ${ignoreBtnHtml}
+              <button
+                type="button"
+                onclick="handleDeleteVisitorGroup('${escapeJsSingleAttr(g.deviceId)}', '${escapeJsSingleAttr(g.deviceId ? '' : deleteTargetIp)}', ${g.sessions})"
+                ${isBusy ? 'disabled' : ''}
+                title="Delete all sessions for this visitor"
+                class="visit-clear-btn px-1.5 py-0.5 rounded-full border border-white/10 font-mono-code text-[10px] text-white/45 transition cursor-pointer"
+              >✕</button>
+            </div>
+          </div>
+          ${isEditingThis ? buildInlineNoteEditor() : ''}
+          <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div class="visit-trail-text font-mono-code text-[11px] text-[#e4d4a7]">${escapeHtmlSafely(trailText)}</div>
+            <div class="flex flex-wrap items-center gap-2 font-mono-code text-[10px] text-white/50 shrink-0">
+              ${g.deviceId ? `<span class="opacity-65" title="Anonymous device ID">#${escapeHtmlSafely(g.deviceId.slice(0, 6))}</span><span>·</span>` : ''}
+              <span>${escapeHtmlSafely(deviceSummary)}</span>
+              <span>·</span>
+              <span>From: ${escapeHtmlSafely(refSummary)}</span>
+            </div>
+          </div>
+        </article>
+      `;
+    }).join('');
+  } else {
+    listHtml = filteredEntries.map((row) => {
+      const rowId = String((row && row.id !== undefined && row.id !== null) ? row.id : '');
+      const ipText = String((row && row.ip) || 'Unknown');
+      const ipPrefix = getClientIpv6Prefix64(ipText);
+      const deviceId = getVisitRowDeviceId(row);
+      const noteScope = deviceId ? 'device' : 'ip';
+      const noteKey = deviceId || ipText;
       const ipSet = deviceId ? deviceIpSetMap.get(deviceId) : null;
       const multiIpCount = ipSet ? ipSet.size : 0;
       const noteInfo = getVisitRowNoteInfo(row);
       const isEditingThis = Boolean(
-        visitorLogsState.editingNoteTarget && visitorLogsState.editingNoteTarget.logIdx === idx
+        visitorLogsState.editingNoteTarget &&
+        visitorLogsState.editingNoteTarget.scope === noteScope &&
+        visitorLogsState.editingNoteTarget.key === noteKey
       );
-      const isIgnored = Boolean(row && row.ip && visitorLogsState.ignoredIps.includes(row.ip));
+      const isIgnored = isVisitMatchedByAnyRule(ipText, deviceId, visitorLogsState.ignoredIps);
+      const adminMatch = isRowFromAdminNetwork(ipText);
+      const selfBadge = adminMatch
+        ? `<span class="visit-self-badge">${adminMatch === 'exact' ? 'You' : 'Your Network'}</span>`
+        : '';
       const geoText = buildVisitGeoLabel(row);
       const deviceText = String((row && row.device) || 'Unknown');
       const refText = String((row && row.referrer) || 'Direct');
       const trailText = String((row && row.path_trail) || 'Site');
       const hitCount = Math.max(1, Number((row && row.hit_count) || 1));
       const seenTime = formatVisitBeijingTime(row && row.last_seen_at);
-      const noteEditorHtml = isEditingThis
-        ? `
-          <div class="visit-note-editor">
-            <span class="visit-note-scope">${visitorLogsState.editingNoteTarget.scope === 'device' ? 'Device ID' : 'IP'}</span>
-            <input
-              id="visitor-note-inline-input"
-              type="text"
-              maxlength="48"
-              value="${escapeHtmlSafely(visitorLogsState.editingNoteTarget.draft)}"
-              placeholder="e.g. Alex · MacBook (blank to remove)"
-              onkeydown="if(event.key==='Enter'){event.preventDefault();saveVisitorNoteInline();}else if(event.key==='Escape'){event.preventDefault();cancelEditVisitorNote();}"
-              class="visit-note-input"
-            />
-            <button type="button" onclick="saveVisitorNoteInline()" ${isBusy ? 'disabled' : ''} class="visit-note-save-btn">Save</button>
-            <button type="button" onclick="cancelEditVisitorNote()" class="visit-note-cancel-btn">Cancel</button>
-          </div>
-        `
-        : '';
 
       return `
         <article class="visit-log-row rounded-2xl p-3.5 space-y-2 transition">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex flex-wrap items-center gap-2 min-w-0">
               ${noteInfo ? `<span class="visit-alias-badge" title="${noteInfo.scope === 'device' ? 'Bound to anonymous browser device ID' : 'Bound to IP address'}">${escapeHtmlSafely(noteInfo.text)}</span>` : ''}
+              ${selfBadge}
               <span class="visit-ip-badge px-2.5 py-0.5 rounded-full font-mono-code text-[11px] font-medium">${escapeHtmlSafely(ipText)}</span>
               ${multiIpCount > 1 ? `<span class="visit-multi-ip-badge" title="Same browser seen across ${multiIpCount} IPs">${multiIpCount} IPs</span>` : ''}
               <span class="font-mono-code text-[11px] text-white/75">${escapeHtmlSafely(geoText)}</span>
@@ -3070,7 +3487,7 @@ function renderVisitorLogsModalContent() {
               <span class="font-mono-code text-[10px] text-white/45 mr-0.5">${escapeHtmlSafely(seenTime)}</span>
               <button
                 type="button"
-                onclick="startEditVisitorNote(${idx})"
+                onclick="startEditVisitorNoteByTarget('${noteScope}', '${escapeJsSingleAttr(noteKey)}', '${escapeJsSingleAttr(noteInfo ? noteInfo.text : '')}')"
                 ${isBusy ? 'disabled' : ''}
                 title="${deviceId ? 'Add private note linked to this browser device' : 'Add private note linked to this IP'}"
                 class="visit-note-btn"
@@ -3079,22 +3496,22 @@ function renderVisitorLogsModalContent() {
                 ? `<span class="font-mono-code text-[10px] px-2 py-0.5 rounded-full border border-white/10 text-white/45">Ignored</span>`
                 : `<button
                     type="button"
-                    onclick="handleIgnoreVisitIpByIndex(${idx})"
+                    onclick="handleIgnoreVisitRule({ ip: '${escapeJsSingleAttr(ipPrefix || ipText)}', mode: '${ipPrefix ? 'ipv6-prefix' : 'ip'}', deleteExisting: true })"
                     ${isBusy ? 'disabled' : ''}
-                    title="Ignore and remove records for this IP"
+                    title="${ipPrefix ? 'Ignore this IPv6 /64 prefix and remove matching records' : 'Ignore and remove records for this IP'}"
                     class="visit-note-btn"
-                  >Ignore</button>`
+                  >${ipPrefix ? 'Ignore /64' : 'Ignore'}</button>`
               }
               <button
                 type="button"
-                onclick="handleDeleteVisitLogByIndex(${idx})"
+                onclick="handleDeleteVisitLogById('${escapeJsSingleAttr(rowId)}')"
                 ${isBusy ? 'disabled' : ''}
                 title="Delete this entry"
                 class="visit-clear-btn px-1.5 py-0.5 rounded-full border border-white/10 font-mono-code text-[10px] text-white/45 transition cursor-pointer"
               >✕</button>
             </div>
           </div>
-          ${noteEditorHtml}
+          ${isEditingThis ? buildInlineNoteEditor() : ''}
           <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
             <div class="visit-trail-text font-mono-code text-[11px] text-[#e4d4a7]">${escapeHtmlSafely(trailText)}</div>
             <div class="flex flex-wrap items-center gap-2 font-mono-code text-[10px] text-white/50 shrink-0">
@@ -3122,22 +3539,23 @@ function renderVisitorLogsModalContent() {
       </div>
       <div class="visit-stat-card rounded-2xl px-3.5 py-2.5">
         <p class="font-mono-code text-[9.5px] uppercase tracking-[0.14em] text-white/45">LOADED SESSIONS</p>
-        <p class="mt-0.5 font-serif-editorial text-2xl text-[#f3f1ec] leading-tight">${visitorLogsState.logs.length} <span class="font-mono-code text-[11px] text-white/45">max 500</span></p>
+        <p class="mt-0.5 font-serif-editorial text-2xl text-[#f3f1ec] leading-tight">${visitorLogsState.logs.length} <span class="font-mono-code text-[11px] text-white/45">/ ${uniqueVisitorKeysAll.size} visitors</span></p>
       </div>
       <div class="visit-stat-card rounded-2xl px-3.5 py-2.5 flex flex-col justify-between gap-1.5">
         <div class="flex items-center justify-between gap-2">
-          <span class="font-mono-code text-[9.5px] uppercase tracking-[0.14em] text-white/45">YOUR IP</span>
-          ${isSelfIgnored ? `<span class="font-mono-code text-[10px] text-emerald-400">✓ Ignored</span>` : ''}
+          <span class="font-mono-code text-[9.5px] uppercase tracking-[0.14em] text-white/45">${yourIpv6Prefix ? 'YOUR NETWORK (/64)' : 'YOUR IP'}</span>
+          ${isSelfIgnored ? `<span class="font-mono-code text-[10px] text-emerald-400 whitespace-nowrap shrink-0">✓ Ignored</span>` : ''}
         </div>
         <div class="flex items-center justify-between gap-2">
-          <span class="font-mono-code text-xs text-[#f3f1ec] truncate">${escapeHtmlSafely(yourIp || '—')}</span>
+          <span class="font-mono-code text-xs text-[#f3f1ec] truncate" title="${escapeHtmlSafely(yourIpv6Prefix || yourIp)}">${escapeHtmlSafely(yourIp || '—')}</span>
           ${yourIp && !isSelfIgnored
             ? `<button
                 type="button"
-                onclick="handleIgnoreVisitIp('__SELF__', true)"
+                onclick="handleIgnoreVisitRule({ ip: '__SELF__', mode: '${yourIpv6Prefix ? 'ipv6-prefix' : 'ip'}', deleteExisting: true })"
                 ${isBusy ? 'disabled' : ''}
+                title="${yourIpv6Prefix ? 'Ignores your IPv6 /64 prefix so incognito windows on the same Wi-Fi are ignored too' : 'Ignores your current IPv4 address'}"
                 class="ios-accent-pill-btn px-2.5 py-0.5 rounded-full font-mono-code text-[10px] shrink-0 cursor-pointer"
-              >Ignore My IP</button>`
+              >${yourIpv6Prefix ? 'Ignore My /64' : 'Ignore My IP'}</button>`
             : ''
           }
         </div>
@@ -3147,18 +3565,22 @@ function renderVisitorLogsModalContent() {
     <!-- Apple Minimalist Solid-Continent World Map (Default Expanded) -->
     ${buildVisitorWorldMapHtml()}
 
-    <!-- Default-Collapsed Ignored IPs Disclosure -->
+    <!-- Default-Collapsed Ignored Rules Disclosure -->
     <div class="visit-ignore-card rounded-2xl">
       <button type="button" onclick="toggleVisitorIgnoreList()" class="visit-ignore-toggle" aria-expanded="${visitorLogsState.ignoreExpanded ? 'true' : 'false'}">
-        <span class="visit-section-title">Ignored IPs</span>
+        <span class="visit-section-title">Ignored Rules</span>
         <span class="visit-section-sub">${ignoredCount}</span>
         <span class="visit-disclosure-cue ml-auto">${visitorLogsState.ignoreExpanded ? 'Hide ▴' : 'Manage ▾'}</span>
       </button>
       ${visitorLogsState.ignoreExpanded ? `<div class="visit-ignore-body">${ignoreChipsHtml}</div>` : ''}
     </div>
 
-    <!-- Filter & Actions -->
+    <!-- View Mode, Filter & Actions -->
     <div class="flex flex-wrap items-center gap-2">
+      <div class="visit-view-segmented" role="tablist" aria-label="Visitor radar view mode">
+        <button type="button" role="tab" aria-selected="${viewMode === 'sessions' ? 'true' : 'false'}" onclick="setVisitorViewMode('sessions')" class="visit-view-seg-btn ${viewMode === 'sessions' ? 'is-active' : ''}">Sessions</button>
+        <button type="button" role="tab" aria-selected="${viewMode === 'visitors' ? 'true' : 'false'}" onclick="setVisitorViewMode('visitors')" class="visit-view-seg-btn ${viewMode === 'visitors' ? 'is-active' : ''}">Visitors</button>
+      </div>
       ${regionFilterChipHtml}
       <input
         id="visitor-logs-filter-input"
@@ -3182,7 +3604,7 @@ function renderVisitorLogsModalContent() {
       >Clear All</button>
     </div>
 
-    <!-- Session Rows -->
+    <!-- Session / Visitor Rows -->
     <div class="visit-logs-stack">${listHtml}</div>
   `;
 
