@@ -212,9 +212,7 @@ function buildProfileHtml() {
 
         ${tagPillsHtml}
 
-        <p class="profile-bio-text max-w-lg mx-auto font-serif-editorial text-[15px] sm:text-[16px] leading-relaxed text-[#f3f1ec]/85">
-          Speaking as a self-learner, if studying never really ends, what’s the real goal of it all? ❤️Honestly, it’s sharing, because that’s the only way we both keep improving.
-        </p>
+        ${buildProfileBioBlockHtml()}
 
         ${adminCustomizerHtml}
       </div>
@@ -305,7 +303,7 @@ function buildProfileHtml() {
         return `
           <div class="profile-bento-grid pt-2.5">
             ${leftColumnHtml}
-            ${buildProfileActivityHeatmapHtml()}
+            <div id="profile-right-bento-host" class="w-full h-full min-w-0">${buildProfileRightBentoHtml()}</div>
           </div>
         `;
       })()}
@@ -945,7 +943,97 @@ function renderAdminSettingsModalBody() {
         `).join('')
       : `<p class="admin-row-sub py-0.5">No orbit tags yet.</p>`;
 
+    const curBio = getEffectiveProfileBio();
+    const curRightBento = sanitizeProfileRightBento(siteConfig && siteConfig.profileRightBento, 'heatmap');
+    const curPinnedVinylId = typeof siteConfig.profilePinnedVinylId === 'string' ? siteConfig.profilePinnedVinylId : '';
+    const curPinnedNoteId = typeof siteConfig.profilePinnedNoteId === 'string' ? siteConfig.profilePinnedNoteId : '';
+    const bentoOpts = [
+      { key: 'heatmap', label: '16W Heatmap' },
+      { key: 'vinyl', label: 'Favorite Vinyl' },
+      { key: 'note', label: 'Pinned Note' },
+      { key: 'streak', label: 'Study Streak' }
+    ];
+    let pinnedPickerHtml = '';
+    if (curRightBento === 'vinyl') {
+      const tracks = (typeof artVinylTracks !== 'undefined' && Array.isArray(artVinylTracks)) ? artVinylTracks : [];
+      pinnedPickerHtml = `
+        <div class="admin-group-row is-column">
+          <div class="w-full flex items-center justify-between gap-2">
+            <label for="profile-pinned-vinyl-select" class="admin-row-title">Pinned Vinyl Track</label>
+            <span class="admin-row-sub">${tracks.length ? `${tracks.length} tracks` : 'Loading...'}</span>
+          </div>
+          <select
+            id="profile-pinned-vinyl-select"
+            onchange="handleSelectProfilePinnedVinyl(this.value)"
+            class="admin-input w-full mt-1.5"
+          >
+            <option value="" ${!curPinnedVinylId ? 'selected' : ''}>Auto (Playing or First)</option>
+            ${tracks.map(t => `<option value="${escapeHtmlSafely(t.id)}" ${curPinnedVinylId === String(t.id) ? 'selected' : ''}>${escapeHtmlSafely(t.title || 'Untitled')} — ${escapeHtmlSafely(t.artist || 'Rudy')}${t.hidden ? ' (Hidden)' : ''}</option>`).join('')}
+          </select>
+        </div>
+      `;
+    } else if (curRightBento === 'note') {
+      const vault = typeof wsLoadVault === 'function' ? wsLoadVault() : null;
+      const notes = (vault && Array.isArray(vault.notes)) ? vault.notes : [];
+      pinnedPickerHtml = `
+        <div class="admin-group-row is-column">
+          <div class="w-full flex items-center justify-between gap-2">
+            <label for="profile-pinned-note-select" class="admin-row-title">Pinned Note</label>
+            <span class="admin-row-sub">${notes.length ? `${notes.length} notes` : 'Loading...'}</span>
+          </div>
+          <select
+            id="profile-pinned-note-select"
+            onchange="handleSelectProfilePinnedNote(this.value)"
+            class="admin-input w-full mt-1.5"
+          >
+            <option value="" ${!curPinnedNoteId ? 'selected' : ''}>Auto (Starred or Canopy)</option>
+            ${notes.map(n => `<option value="${escapeHtmlSafely(n.id)}" ${curPinnedNoteId === String(n.id) ? 'selected' : ''}>${escapeHtmlSafely(n.title || 'Untitled')}${(n.hidden || n.isDraft) ? ' (Hidden)' : ''}</option>`).join('')}
+          </select>
+        </div>
+      `;
+    }
+
     paneHtml = `
+      <div class="admin-section-block">
+        <p class="admin-section-label">Profile Bio &amp; Bento Widget</p>
+        <div class="admin-group-card">
+          <div class="admin-group-row is-column">
+            <div class="w-full flex items-center justify-between gap-2">
+              <label for="profile-bio-settings-input" class="admin-row-title">Bio (Typewriter Intro)</label>
+              <span class="admin-row-sub">Admin only · max 360</span>
+            </div>
+            <form onsubmit="handleProfileBioSettingsSave(event)" class="w-full space-y-2 mt-1.5">
+              <textarea
+                id="profile-bio-settings-input"
+                rows="3"
+                maxlength="360"
+                class="admin-input w-full resize-none leading-relaxed"
+              >${escapeHtmlSafely(curBio)}</textarea>
+              <div class="flex items-center justify-end gap-2">
+                <button type="button" onclick="handleProfileBioReset()" class="admin-pill-btn is-subtle">Reset Default</button>
+                <button type="submit" class="admin-pill-btn is-primary">Save Bio</button>
+              </div>
+            </form>
+          </div>
+          <div class="admin-group-row is-column">
+            <div class="w-full flex items-center justify-between gap-2">
+              <span class="admin-row-title">Right Bento Slot</span>
+              <span class="admin-row-sub">Synced to R2</span>
+            </div>
+            <div class="flex flex-wrap gap-1.5 w-full mt-1.5">
+              ${bentoOpts.map(o => `
+                <button
+                  type="button"
+                  onclick="handleSelectProfileRightBento('${o.key}')"
+                  class="admin-pill-btn ${curRightBento === o.key ? 'is-primary' : 'is-subtle'}"
+                >${o.label}</button>
+              `).join('')}
+            </div>
+          </div>
+          ${pinnedPickerHtml}
+        </div>
+      </div>
+
       <div class="admin-section-block">
         <p class="admin-section-label">Site Copy</p>
         <div class="admin-group-card">
@@ -2113,4 +2201,476 @@ async function adminLaunchPrivateSpaceDirectly() {
     profileConfigSaveTone = 'err';
     renderAdminSettingsModalBody();
   }
+}
+
+/* ========================================================================
+   PROFILE BIO (ADMIN EDIT + ZERO-CLS TYPEWRITER) & 4-MODE RIGHT BENTO SLOT
+   ======================================================================== */
+let profileBioEditing = false;
+let profileBioTypeTimer = null;
+
+function getEffectiveProfileBio() {
+  const fallback = typeof DEFAULT_PROFILE_BIO === 'string'
+    ? DEFAULT_PROFILE_BIO
+    : "Speaking as a self-learner, if studying never really ends, what’s the real goal of it all? ❤️Honestly, it’s sharing, because that’s the only way we both keep improving.";
+  const raw = siteConfig && typeof siteConfig.profileBio === 'string' ? siteConfig.profileBio.trim() : '';
+  return raw || fallback;
+}
+
+function buildProfileBioBlockHtml() {
+  const bioText = getEffectiveProfileBio();
+  const safeBio = escapeHtmlSafely(bioText);
+  if (isAuthorAuthenticated && profileBioEditing) {
+    return `
+      <form onsubmit="handleProfileBioInlineSave(event)" class="profile-bio-inline-form max-w-lg mx-auto w-full space-y-2">
+        <textarea
+          id="profile-bio-inline-input"
+          rows="3"
+          maxlength="360"
+          class="admin-input w-full resize-none text-center font-serif-editorial text-[14.5px] leading-relaxed"
+        >${safeBio}</textarea>
+        <div class="flex items-center justify-center gap-2">
+          <button type="button" onclick="cancelProfileBioInlineEditor()" class="admin-pill-btn is-subtle">Cancel</button>
+          <button type="submit" class="admin-pill-btn is-primary">Save Bio</button>
+        </div>
+      </form>
+    `;
+  }
+  return `
+    <div class="profile-bio-wrap max-w-lg mx-auto" onclick="finishProfileBioTypewriter()" title="Bio">
+      <p class="profile-bio-text profile-bio-ghost font-serif-editorial text-[15px] sm:text-[16px] leading-relaxed" aria-hidden="true">${safeBio}</p>
+      <p class="profile-bio-text profile-bio-live font-serif-editorial text-[15px] sm:text-[16px] leading-relaxed text-[#f3f1ec]/85">
+        <span id="profile-bio-typed">${safeBio}</span><span id="profile-bio-caret" class="profile-bio-caret is-done" aria-hidden="true"></span>
+      </p>
+      ${isAuthorAuthenticated ? `
+        <button
+          type="button"
+          onclick="openProfileBioInlineEditor(event)"
+          title="Edit Bio (Admin)"
+          aria-label="Edit Bio"
+          class="profile-bio-edit-btn"
+        >✎</button>
+      ` : ''}
+    </div>
+  `;
+}
+
+function stopProfileBioTypewriter() {
+  if (profileBioTypeTimer) {
+    clearTimeout(profileBioTypeTimer);
+    profileBioTypeTimer = null;
+  }
+}
+
+function finishProfileBioTypewriter() {
+  stopProfileBioTypewriter();
+  const typedEl = document.getElementById('profile-bio-typed');
+  const caretEl = document.getElementById('profile-bio-caret');
+  if (typedEl) typedEl.textContent = getEffectiveProfileBio();
+  if (caretEl) caretEl.classList.add('is-done');
+}
+
+function startProfileBioTypewriter(animate = true) {
+  stopProfileBioTypewriter();
+  const typedEl = document.getElementById('profile-bio-typed');
+  const caretEl = document.getElementById('profile-bio-caret');
+  if (!typedEl) return;
+  const full = getEffectiveProfileBio();
+  const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (!animate || reduced || profileBioEditing) {
+    finishProfileBioTypewriter();
+    return;
+  }
+  const chars = Array.from(full);
+  if (chars.length === 0) {
+    finishProfileBioTypewriter();
+    return;
+  }
+  typedEl.textContent = '';
+  if (caretEl) caretEl.classList.remove('is-done');
+  let i = 0;
+  const tick = () => {
+    if (!document.body.contains(typedEl)) {
+      stopProfileBioTypewriter();
+      return;
+    }
+    i += 1;
+    typedEl.textContent = chars.slice(0, i).join('');
+    if (i >= chars.length) {
+      stopProfileBioTypewriter();
+      if (caretEl) caretEl.classList.add('is-done');
+      return;
+    }
+    const ch = chars[i - 1];
+    const delay = /[,.?!。，？！；;]/.test(ch) ? 95 : 22;
+    profileBioTypeTimer = setTimeout(tick, delay);
+  };
+  profileBioTypeTimer = setTimeout(tick, 110);
+}
+
+function openProfileBioInlineEditor(evt) {
+  if (evt && typeof evt.stopPropagation === 'function') evt.stopPropagation();
+  if (!isAuthorAuthenticated) return;
+  stopProfileBioTypewriter();
+  profileBioEditing = true;
+  if (currentView === 'chapter' && activeBookId === 'profile') {
+    renderChapterContent('profile');
+    setTimeout(() => {
+      const inp = document.getElementById('profile-bio-inline-input');
+      if (inp) { inp.focus(); }
+    }, 30);
+  }
+}
+
+function cancelProfileBioInlineEditor() {
+  profileBioEditing = false;
+  if (currentView === 'chapter' && activeBookId === 'profile') {
+    renderChapterContent('profile');
+  }
+}
+
+async function handleProfileBioInlineSave(evt) {
+  if (evt) evt.preventDefault();
+  if (!isAuthorAuthenticated) return;
+  const inp = document.getElementById('profile-bio-inline-input');
+  const raw = inp ? inp.value : '';
+  const cleaned = typeof sanitizeProfileBio === 'function' ? sanitizeProfileBio(raw) : raw.trim().slice(0, 360);
+  profileBioEditing = false;
+  await persistProfileConfigChange({ profileBio: cleaned }, 'Saved Profile Bio');
+}
+
+async function handleProfileBioSettingsSave(evt) {
+  if (evt) evt.preventDefault();
+  if (!isAuthorAuthenticated) return;
+  const inp = document.getElementById('profile-bio-settings-input');
+  const raw = inp ? inp.value : '';
+  const cleaned = typeof sanitizeProfileBio === 'function' ? sanitizeProfileBio(raw) : raw.trim().slice(0, 360);
+  await persistProfileConfigChange({ profileBio: cleaned }, 'Saved Profile Bio');
+}
+
+async function handleProfileBioReset() {
+  if (!isAuthorAuthenticated) return;
+  const defBio = typeof DEFAULT_PROFILE_BIO === 'string' ? DEFAULT_PROFILE_BIO : '';
+  await persistProfileConfigChange({ profileBio: defBio }, 'Reset Profile Bio to default');
+}
+
+function getEffectiveProfileRightBento() {
+  const mode = typeof sanitizeProfileRightBento === 'function'
+    ? sanitizeProfileRightBento(siteConfig && siteConfig.profileRightBento, 'heatmap')
+    : 'heatmap';
+  if (mode === 'note' && typeof isNoteSectionLockedForCurrentUser === 'function' && isNoteSectionLockedForCurrentUser()) {
+    return 'heatmap';
+  }
+  return mode;
+}
+
+function buildProfileFavoriteVinylCardHtml() {
+  const tracks = (typeof artVinylTracks !== 'undefined' && Array.isArray(artVinylTracks))
+    ? (isAuthorAuthenticated ? artVinylTracks : artVinylTracks.filter(t => t && !t.hidden))
+    : [];
+  const pinnedId = siteConfig && typeof siteConfig.profilePinnedVinylId === 'string' ? siteConfig.profilePinnedVinylId : '';
+  let track = pinnedId ? tracks.find(t => t && String(t.id) === String(pinnedId)) : null;
+  if (!track && typeof activeVinylId !== 'undefined' && activeVinylId) {
+    track = tracks.find(t => t && String(t.id) === String(activeVinylId)) || null;
+  }
+  if (!track && tracks.length > 0) track = tracks[0];
+
+  if (!track) {
+    return `
+      <button type="button" onclick="switchChapterDirectly('art')" class="ios-glass-card profile-bento-feature-card w-full h-full rounded-2xl border border-white/10 px-4 py-3.5 flex flex-col justify-between text-left cursor-pointer group">
+        <div class="flex items-center justify-between gap-2">
+          <span class="font-mono-code text-[10px] tracking-[0.16em] uppercase text-white/55">♪ ON REPEAT</span>
+          <span class="text-white/40 text-sm">›</span>
+        </div>
+        <div class="py-3 font-mono-code text-[11px] text-white/45">${(typeof hasFetchedArtCatalog !== 'undefined' && hasFetchedArtCatalog) ? 'No vinyl tracks yet' : 'Loading vinyl archive...'}</div>
+        <div class="font-mono-code text-[9.5px] text-white/35">Yearning for Art</div>
+      </button>
+    `;
+  }
+
+  const isThisPlaying = typeof isVinylPlaying !== 'undefined' && isVinylPlaying && typeof activeVinylId !== 'undefined' && String(activeVinylId) === String(track.id);
+  const safeId = escapeHtmlSafely(track.id);
+  const safeTitle = escapeHtmlSafely(track.title || 'Untitled');
+  const safeArtist = escapeHtmlSafely(track.artist || 'Rudy');
+  const safeMood = escapeHtmlSafely(track.mood || 'Vinyl');
+  const safeCover = typeof sanitizeSafeMediaUrl === 'function' ? sanitizeSafeMediaUrl(track.coverUrl, '') : '';
+  const discAccent = typeof sanitizeHexColor === 'function' ? sanitizeHexColor(track.accent, '#e4d4a7') : '#e4d4a7';
+
+  return `
+    <div
+      role="button"
+      tabindex="0"
+      onclick="openProfileFavoriteVinylInArt('${safeId}')"
+      onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openProfileFavoriteVinylInArt('${safeId}');}"
+      class="ios-glass-card profile-bento-feature-card w-full h-full rounded-2xl border border-white/10 hover:border-[#0a84ff]/45 px-4 py-3 flex flex-col justify-between text-left cursor-pointer group"
+    >
+      <div class="flex items-center justify-between gap-2">
+        <span class="font-mono-code text-[10px] tracking-[0.16em] uppercase text-white/55">♪ ON REPEAT</span>
+        <span class="font-mono-code text-[9px] text-white/40 truncate">${safeMood}</span>
+      </div>
+      <div class="flex items-center gap-3.5 min-w-0 my-1">
+        <div class="profile-vinyl-mini-disc ${isThisPlaying ? '' : 'is-paused'}" aria-hidden="true">
+          ${safeCover
+            ? `<img src="${escapeHtmlSafely(safeCover)}" alt="" loading="lazy" decoding="async" class="profile-vinyl-mini-label object-cover" />`
+            : `<span class="profile-vinyl-mini-label" style="background:${discAccent};"></span>`
+          }
+          <span class="profile-vinyl-mini-hole"></span>
+        </div>
+        <div class="min-w-0 flex-1 space-y-1">
+          <div class="font-serif-editorial text-lg text-[#f3f1ec] leading-tight truncate">${safeTitle}</div>
+          <div class="text-xs text-white/55 truncate">${safeArtist}</div>
+          <button
+            type="button"
+            onclick="handleProfilePlayFavoriteVinyl('${safeId}', event)"
+            class="profile-vinyl-play-btn ${isThisPlaying ? 'is-playing' : ''}"
+          >${isThisPlaying ? '❚❚ Playing' : '▶ Play'}</button>
+        </div>
+      </div>
+      <div class="flex items-center justify-between text-[9.5px] font-mono-code text-white/35">
+        <span>Favorite Vinyl</span>
+        <span class="group-hover:translate-x-0.5 transition-transform">Open Art ›</span>
+      </div>
+    </div>
+  `;
+}
+
+function buildProfilePinnedNoteCardHtml() {
+  const hasVaultFn = typeof wsLoadVault === 'function';
+  const vault = hasVaultFn ? wsLoadVault() : null;
+  const allNotes = (vault && Array.isArray(vault.notes))
+    ? (typeof wsGetVisibleNotes === 'function' ? wsGetVisibleNotes(vault, isAuthorAuthenticated) : vault.notes.filter(n => n && !n.hidden && !n.isDraft))
+    : [];
+  const pinnedId = siteConfig && typeof siteConfig.profilePinnedNoteId === 'string' ? siteConfig.profilePinnedNoteId : '';
+  let note = pinnedId ? allNotes.find(n => n && String(n.id) === String(pinnedId)) : null;
+  if (!note) note = allNotes.find(n => n && n.bookmarked) || null;
+  if (!note && allNotes.length > 0) {
+    if (typeof wsResolveNoteGrowthTier === 'function') {
+      const degMap = typeof wsComputeVaultInDegreeMap === 'function' ? wsComputeVaultInDegreeMap(allNotes) : null;
+      note = allNotes.slice().sort((a, b) => wsResolveNoteGrowthTier(b, allNotes, degMap) - wsResolveNoteGrowthTier(a, allNotes, degMap))[0];
+    } else {
+      note = allNotes[0];
+    }
+  }
+
+  if (!note) {
+    return `
+      <button type="button" onclick="switchChapterDirectly('work')" class="ios-glass-card profile-bento-feature-card w-full h-full rounded-2xl border border-white/10 px-4 py-3.5 flex flex-col justify-between text-left cursor-pointer group">
+        <div class="flex items-center justify-between gap-2">
+          <span class="font-mono-code text-[10px] tracking-[0.16em] uppercase text-white/55">✦ PINNED NOTE</span>
+          <span class="text-white/40 text-sm">›</span>
+        </div>
+        <div class="py-3 font-mono-code text-[11px] text-white/45">${(typeof wsHasFetchedCloudVault !== 'undefined' && wsHasFetchedCloudVault) ? 'No notes yet' : 'Loading note archive...'}</div>
+        <div class="font-mono-code text-[9.5px] text-white/35">Zettelkasten</div>
+      </button>
+    `;
+  }
+
+  const safeId = escapeHtmlSafely(note.id);
+  const safeTitle = escapeHtmlSafely(note.title || 'Untitled Note');
+  const stageBadge = (typeof zkBuildGrowthStageBadgeHtml === 'function')
+    ? zkBuildGrowthStageBadgeHtml(note, allNotes, null, 'wheel')
+    : '';
+  const excerpt = (typeof zkExtractPlainExcerpt === 'function')
+    ? zkExtractPlainExcerpt(note.content || '', 92)
+    : String(note.content || '').replace(/[#*`>\[\]]/g, '').trim().slice(0, 92);
+  const tags = (typeof zkExtractNoteTags === 'function')
+    ? zkExtractNoteTags(note.content || '').slice(0, 2)
+    : [];
+
+  return `
+    <button
+      type="button"
+      onclick="openProfilePinnedNote('${safeId}')"
+      class="ios-glass-card profile-bento-feature-card w-full h-full rounded-2xl border border-white/10 hover:border-[#0a84ff]/45 px-4 py-3 flex flex-col justify-between text-left cursor-pointer group"
+    >
+      <div class="w-full flex items-center justify-between gap-2">
+        <span class="font-mono-code text-[10px] tracking-[0.16em] uppercase text-white/55">✦ PINNED NOTE</span>
+        ${stageBadge}
+      </div>
+      <div class="w-full space-y-1 min-w-0 my-1">
+        <div class="font-serif-editorial text-lg text-[#f3f1ec] leading-snug truncate">${safeTitle}</div>
+        <p class="profile-bento-note-excerpt text-xs text-white/55 leading-relaxed">${escapeHtmlSafely(excerpt || 'An atomic card waiting to be read...')}</p>
+      </div>
+      <div class="w-full flex items-center justify-between gap-2 font-mono-code text-[9.5px] text-white/40">
+        <span class="truncate">${escapeHtmlSafely(tags.join(' · ') || 'Zettelkasten')}</span>
+        <span class="shrink-0 group-hover:translate-x-0.5 transition-transform">Read →</span>
+      </div>
+    </button>
+  `;
+}
+
+function buildProfileStudyStreakCardHtml() {
+  const data = collectProfileActivityHeatmapData(16);
+  const flat = [];
+  data.weeks.forEach(col => col.forEach(cell => { if (!cell.isFuture) flat.push(cell); }));
+  let longest = 0;
+  let run = 0;
+  flat.forEach(cell => {
+    if (cell.total > 0) {
+      run += 1;
+      if (run > longest) longest = run;
+    } else {
+      run = 0;
+    }
+  });
+  let current = 0;
+  for (let i = flat.length - 1; i >= 0; i--) {
+    if (flat[i].total > 0) {
+      current += 1;
+    } else if (i === flat.length - 1) {
+      continue;
+    } else {
+      break;
+    }
+  }
+  const goal = 7;
+  const circ = 163.36;
+  const pct = Math.min(1, current / goal);
+  const dashOffset = (circ * (1 - pct)).toFixed(2);
+
+  return `
+    <div id="profile-activity-heatmap" class="ios-glass-card profile-bento-feature-card w-full h-full rounded-2xl border border-white/10 px-4 py-3 flex flex-col justify-between gap-2">
+      <div class="flex items-center justify-between gap-2">
+        <span class="font-mono-code text-[10px] tracking-[0.16em] uppercase text-white/55">✦ STUDY STREAK</span>
+        <span class="font-mono-code text-[9.5px] text-white/40">16W</span>
+      </div>
+      <div class="flex items-center gap-4 my-0.5">
+        <div class="profile-streak-ring-wrap shrink-0" aria-hidden="true">
+          <svg viewBox="0 0 64 64" class="w-14 h-14 -rotate-90">
+            <circle cx="32" cy="32" r="26" class="profile-streak-track" stroke-width="6" fill="none"></circle>
+            <circle cx="32" cy="32" r="26" class="profile-streak-arc" stroke-width="6" stroke-linecap="round" fill="none" stroke-dasharray="${circ}" stroke-dashoffset="${dashOffset}"></circle>
+          </svg>
+          <span class="profile-streak-ring-val font-mono-code text-xs font-semibold">${current}d</span>
+        </div>
+        <div class="min-w-0 space-y-0.5 text-left">
+          <div class="font-serif-editorial text-2xl text-[#f3f1ec] leading-none">${data.activeDays} <span class="font-sans text-xs text-white/55">active days</span></div>
+          <div class="text-xs text-white/60">${data.totalUpdates} updates logged</div>
+          <div class="font-mono-code text-[9.5px] text-white/40">Best streak: ${longest}d</div>
+        </div>
+      </div>
+      <div class="font-mono-code text-[9.5px] text-white/35 text-left">Moments &amp; Notes rhythm</div>
+    </div>
+  `;
+}
+
+function buildProfileRightBentoHtml() {
+  const mode = getEffectiveProfileRightBento();
+  if (mode === 'vinyl') return buildProfileFavoriteVinylCardHtml();
+  if (mode === 'note') return buildProfilePinnedNoteCardHtml();
+  if (mode === 'streak') return buildProfileStudyStreakCardHtml();
+  return buildProfileActivityHeatmapHtml();
+}
+
+function refreshProfileRightBentoWidget() {
+  if (currentView !== 'chapter' || activeBookId !== 'profile') return;
+  const host = document.getElementById('profile-right-bento-host');
+  if (!host) return;
+  host.innerHTML = buildProfileRightBentoHtml();
+}
+
+async function handleProfilePlayFavoriteVinyl(trackId, evt) {
+  if (evt && typeof evt.stopPropagation === 'function') evt.stopPropagation();
+  if (!trackId) return;
+  if (typeof ensureBookModulesLoaded === 'function') {
+    await ensureBookModulesLoaded('art').catch(() => {});
+  }
+  if (typeof selectVinylTrack === 'function') {
+    selectVinylTrack(trackId, true);
+  }
+}
+
+async function openProfileFavoriteVinylInArt(trackId) {
+  if (typeof ensureBookModulesLoaded === 'function') {
+    await ensureBookModulesLoaded('art').catch(() => {});
+  }
+  if (typeof hasFetchedArtCatalog !== 'undefined' && !hasFetchedArtCatalog && typeof fetchArtVinylCatalog === 'function') {
+    await Promise.resolve(fetchArtVinylCatalog()).catch(() => {});
+  }
+  if (typeof selectedArtMood !== 'undefined') selectedArtMood = 'ALL';
+  if (typeof artHiddenOnly !== 'undefined') artHiddenOnly = false;
+  if (trackId && typeof artActiveFocusTrackId !== 'undefined') artActiveFocusTrackId = trackId;
+  await switchChapterDirectly('art');
+  if (trackId && typeof artFocusTrackById === 'function') {
+    requestAnimationFrame(() => artFocusTrackById(trackId));
+  }
+}
+
+async function openProfilePinnedNote(noteId) {
+  if (typeof isNoteSectionLockedForCurrentUser === 'function' && isNoteSectionLockedForCurrentUser()) return;
+  if (typeof ensureBookModulesLoaded === 'function') {
+    await ensureBookModulesLoaded('work').catch(() => {});
+  }
+  if (typeof wsHasFetchedCloudVault !== 'undefined' && !wsHasFetchedCloudVault && typeof wsFetchVaultFromR2 === 'function') {
+    await Promise.resolve(wsFetchVaultFromR2()).catch(() => {});
+  }
+  if (noteId && typeof wsOpenCardFromExternal === 'function') {
+    wsOpenCardFromExternal(noteId);
+  }
+  await switchChapterDirectly('work');
+  if (typeof wsRenderWorkspace === 'function') {
+    wsRenderWorkspace({ resetContentScroll: true });
+  }
+}
+
+function initProfileAfterRender(options = {}) {
+  const animateBio = Boolean(options && options.animateBio);
+  startProfileBioTypewriter(animateBio);
+  if (typeof ensureAcousticVisualizerForProfile === 'function') {
+    ensureAcousticVisualizerForProfile();
+  }
+  const mode = getEffectiveProfileRightBento();
+  if (mode === 'vinyl' && typeof loadFeatureModule === 'function') {
+    loadFeatureModule('art').then(() => {
+      if (typeof hasFetchedArtCatalog !== 'undefined' && !hasFetchedArtCatalog && typeof fetchArtVinylCatalog === 'function') {
+        return fetchArtVinylCatalog();
+      }
+      refreshProfileRightBentoWidget();
+    }).catch(() => {});
+  } else if (mode === 'note' && typeof loadFeatureModule === 'function') {
+    loadFeatureModule('work').then(() => {
+      if (typeof wsHasFetchedCloudVault !== 'undefined' && !wsHasFetchedCloudVault && typeof wsFetchVaultFromR2 === 'function') {
+        return wsFetchVaultFromR2();
+      }
+      refreshProfileRightBentoWidget();
+    }).catch(() => {});
+  }
+}
+
+async function handleSelectProfileRightBento(mode) {
+  if (!isAuthorAuthenticated) return;
+  const clean = typeof sanitizeProfileRightBento === 'function' ? sanitizeProfileRightBento(mode, 'heatmap') : 'heatmap';
+  await persistProfileConfigChange({ profileRightBento: clean }, `Right Bento set to ${clean}`);
+  if (clean === 'vinyl' && typeof loadFeatureModule === 'function') {
+    loadFeatureModule('art').then(() => {
+      if (typeof hasFetchedArtCatalog !== 'undefined' && !hasFetchedArtCatalog && typeof fetchArtVinylCatalog === 'function') {
+        return fetchArtVinylCatalog();
+      }
+    }).then(() => {
+      refreshProfileRightBentoWidget();
+      if (document.getElementById('admin-settings-modal') && !document.getElementById('admin-settings-modal').classList.contains('hidden')) {
+        renderAdminSettingsModalBody();
+      }
+    }).catch(() => {});
+  } else if (clean === 'note' && typeof loadFeatureModule === 'function') {
+    loadFeatureModule('work').then(() => {
+      if (typeof wsHasFetchedCloudVault !== 'undefined' && !wsHasFetchedCloudVault && typeof wsFetchVaultFromR2 === 'function') {
+        return wsFetchVaultFromR2();
+      }
+    }).then(() => {
+      refreshProfileRightBentoWidget();
+      if (document.getElementById('admin-settings-modal') && !document.getElementById('admin-settings-modal').classList.contains('hidden')) {
+        renderAdminSettingsModalBody();
+      }
+    }).catch(() => {});
+  }
+}
+
+async function handleSelectProfilePinnedVinyl(trackId) {
+  if (!isAuthorAuthenticated) return;
+  await persistProfileConfigChange({ profilePinnedVinylId: String(trackId || '').trim().slice(0, 80) }, 'Updated pinned vinyl');
+}
+
+async function handleSelectProfilePinnedNote(noteId) {
+  if (!isAuthorAuthenticated) return;
+  await persistProfileConfigChange({ profilePinnedNoteId: String(noteId || '').trim().slice(0, 80) }, 'Updated pinned note');
 }

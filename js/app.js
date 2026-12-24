@@ -300,6 +300,29 @@ function applyWorkWideLayout(isWork) {
   if (currentView === 'chapter' && isButterflyAnchoredInTopbar) {
     requestAnimationFrame(() => anchorButterflyToActiveTab());
   }
+  if (typeof syncDesktopStageBoxMode === 'function') syncDesktopStageBoxMode();
+}
+
+function syncDesktopStageBoxMode() {
+  let shouldFixDesktopHeight = false;
+  if (currentView === 'chapter') {
+    if (activeBookId === 'art') {
+      shouldFixDesktopHeight =
+        !(typeof artUploadDrawerOpen !== 'undefined' && artUploadDrawerOpen) &&
+        !(typeof artGenresExpanded !== 'undefined' && artGenresExpanded) &&
+        !(typeof editingVinylReviewId !== 'undefined' && editingVinylReviewId);
+    } else if (activeBookId === 'work') {
+      const canEdit = typeof wsCanEditVault === 'function' && wsCanEditVault();
+      const inCabinet = !canEdit || (typeof wsViewSurface === 'undefined' || wsViewSurface === 'cabinet');
+      const isWheelView = typeof zkViewMode === 'undefined' || zkViewMode === 'wheel';
+      shouldFixDesktopHeight =
+        inCabinet &&
+        isWheelView &&
+        !(typeof zkActiveCardId !== 'undefined' && zkActiveCardId) &&
+        !(typeof zkAllTagsOpen !== 'undefined' && zkAllTagsOpen);
+    }
+  }
+  document.body.classList.toggle('is-stage-fixed-height', shouldFixDesktopHeight);
 }
 
 function syncMobileWheelScreenLock() {
@@ -329,6 +352,7 @@ function syncMobileWheelScreenLock() {
   if (shouldLock && !wasLocked && window.innerWidth < 768) {
     window.scrollTo(0, 0);
   }
+  syncDesktopStageBoxMode();
 }
 
 let breezeScatterFrame = null;
@@ -1317,6 +1341,9 @@ function renderChapterContent(bookId) {
   const book = BOOKS_DATA.find(b => b.id === bookId);
   if (!book || !readerContentEl) return;
 
+  if (bookId !== 'profile' && typeof stopProfileBioTypewriter === 'function') {
+    stopProfileBioTypewriter();
+  }
   if (bookId !== 'work' && typeof cleanupWorkStudyGraph === 'function') {
     cleanupWorkStudyGraph();
   }
@@ -1367,6 +1394,9 @@ function renderChapterContent(bookId) {
     </div>
   `;
 
+  if (bookId === 'profile' && typeof initProfileAfterRender === 'function') {
+    initProfileAfterRender({ animateBio: isBookSwitch });
+  }
   if (bookId === 'work' && typeof initWorkStudyWorkspace === 'function') {
     initWorkStudyWorkspace();
   }
@@ -2612,6 +2642,9 @@ function returnToBookshelf() {
   }
 
   isTransitioning = true;
+  if (typeof stopProfileBioTypewriter === 'function') {
+    stopProfileBioTypewriter();
+  }
   detachButterflyToViewport();
   currentView = 'shelf';
   applyWorkWideLayout(false);
@@ -2984,6 +3017,7 @@ function bootstrapApp() {
     if (typeof scheduleInitialVisitPing === 'function') {
       scheduleInitialVisitPing(targetInitialBook || 'shelf');
     }
+    scheduleIdleArchivePrefetch();
   } catch (err) {
     console.error('Initialization error:', err);
   }
@@ -3000,6 +3034,33 @@ if (document.readyState === 'loading') {
    ======================================================================== */
 let spotlightVisibleItems = [];
 let spotlightActiveIndex = 0;
+let spotlightFetchInFlight = false;
+let idleArchivePrefetchScheduled = false;
+
+function scheduleIdleArchivePrefetch() {
+  if (idleArchivePrefetchScheduled || typeof loadFeatureModule !== 'function') return;
+  idleArchivePrefetchScheduled = true;
+  const run = () => {
+    Promise.all([
+      loadFeatureModule('moment').catch(() => {}),
+      loadFeatureModule('art').catch(() => {}),
+      loadFeatureModule('work').catch(() => {})
+    ]).then(() => {
+      if (typeof hasFetchedArtCatalog !== 'undefined' && !hasFetchedArtCatalog && typeof fetchArtVinylCatalog === 'function') {
+        Promise.resolve(fetchArtVinylCatalog()).catch(() => {});
+      }
+      const noteLocked = typeof isNoteSectionLockedForCurrentUser === 'function' && isNoteSectionLockedForCurrentUser();
+      if (!noteLocked && typeof wsHasFetchedCloudVault !== 'undefined' && !wsHasFetchedCloudVault && typeof wsFetchVaultFromR2 === 'function') {
+        Promise.resolve(wsFetchVaultFromR2()).catch(() => {});
+      }
+    }).catch(() => {});
+  };
+  if (typeof window.requestIdleCallback === 'function') {
+    window.requestIdleCallback(run, { timeout: 2600 });
+  } else {
+    setTimeout(run, 1500);
+  }
+}
 
 function getSpotlightQuickCommands() {
   const isLight = document.documentElement.classList.contains('theme-light');
@@ -3140,23 +3201,37 @@ function openGlobalSearchModal() {
   const modal = document.getElementById('global-search-modal');
   const input = document.getElementById('global-search-input');
   if (!modal) return;
+  const refreshIfOpen = () => {
+    if (!modal.classList.contains('hidden') && input) {
+      handleGlobalSearchInput(input.value || '');
+    }
+  };
   if (typeof loadFeatureModule === 'function') {
     Promise.all([
-      loadFeatureModule('moment'),
-      loadFeatureModule('art'),
-      loadFeatureModule('work')
+      loadFeatureModule('moment').catch(() => {}),
+      loadFeatureModule('art').catch(() => {}),
+      loadFeatureModule('work').catch(() => {})
     ]).then(() => {
+      const fetches = [];
       if (typeof hasStartedMomentsFetch !== 'undefined' && !hasStartedMomentsFetch && typeof fetchLiveMoments === 'function') {
-        fetchLiveMoments();
+        fetches.push(Promise.resolve(fetchLiveMoments()).catch(() => {}).finally(refreshIfOpen));
       }
       if (typeof hasFetchedArtCatalog !== 'undefined' && !hasFetchedArtCatalog && typeof fetchArtVinylCatalog === 'function') {
-        fetchArtVinylCatalog();
+        fetches.push(Promise.resolve(fetchArtVinylCatalog()).catch(() => {}).finally(refreshIfOpen));
       }
-      if (typeof wsHasFetchedCloudVault !== 'undefined' && !wsHasFetchedCloudVault && typeof wsFetchVaultFromR2 === 'function') {
-        wsFetchVaultFromR2();
+      const noteLocked = typeof isNoteSectionLockedForCurrentUser === 'function' && isNoteSectionLockedForCurrentUser();
+      if (!noteLocked && typeof wsHasFetchedCloudVault !== 'undefined' && !wsHasFetchedCloudVault && typeof wsFetchVaultFromR2 === 'function') {
+        fetches.push(Promise.resolve(wsFetchVaultFromR2()).catch(() => {}).finally(refreshIfOpen));
       }
-      if (!modal.classList.contains('hidden') && input) {
-        handleGlobalSearchInput(input.value || '');
+      if (fetches.length > 0) {
+        spotlightFetchInFlight = true;
+        refreshIfOpen();
+        Promise.allSettled(fetches).finally(() => {
+          spotlightFetchInFlight = false;
+          refreshIfOpen();
+        });
+      } else {
+        refreshIfOpen();
       }
     }).catch(() => {});
   }
@@ -3193,7 +3268,9 @@ function renderSpotlightResultsList() {
   const container = document.getElementById('global-search-results');
   if (!container) return;
   if (spotlightVisibleItems.length === 0) {
-    container.innerHTML = `<p class="px-3 py-6 text-center font-mono-code text-xs text-white/40">No matching commands, notes, moments, or records found.</p>`;
+    container.innerHTML = spotlightFetchInFlight
+      ? `<p class="px-3 py-6 text-center font-mono-code text-xs text-white/55">Loading archive for search...</p>`
+      : `<p class="px-3 py-6 text-center font-mono-code text-xs text-white/40">No matching commands, notes, moments, or records found.</p>`;
     return;
   }
   spotlightActiveIndex = Math.max(0, Math.min(spotlightActiveIndex, spotlightVisibleItems.length - 1));
@@ -3339,11 +3416,21 @@ function handleGlobalSearchInput(rawQuery) {
         const title = String(n.title || '');
         const zid = String(n.zettelId || '').trim();
         const src = String(n.source || '').trim();
+        const stage = String(n.growthStage || '').trim();
         const content = String(n.content || '');
+        const tagsStr = typeof zkExtractNoteTags === 'function' ? zkExtractNoteTags(content).join(' ') : '';
+        let resolvedStageLabel = stage;
+        if (!resolvedStageLabel && typeof wsResolveNoteGrowthTier === 'function' && typeof WS_GROWTH_STAGE_LABELS !== 'undefined') {
+          const allNotes = Array.isArray(vault.notes) ? vault.notes : [];
+          resolvedStageLabel = WS_GROWTH_STAGE_LABELS[wsResolveNoteGrowthTier(n, allNotes)] || '';
+        }
         if (
           title.toLowerCase().includes(q) ||
           zid.toLowerCase().includes(q) ||
           src.toLowerCase().includes(q) ||
+          stage.toLowerCase().includes(q) ||
+          resolvedStageLabel.toLowerCase().includes(q) ||
+          tagsStr.toLowerCase().includes(q) ||
           content.toLowerCase().includes(q)
         ) {
           hits.push({
@@ -3358,7 +3445,7 @@ function handleGlobalSearchInput(rawQuery) {
             snippet: content.replace(/[#*`>\[\]@]/g, '').trim().slice(0, 90)
           });
           nCount += 1;
-          if (nCount >= 6) break;
+          if (nCount >= 8) break;
         }
       }
     }
@@ -3412,7 +3499,7 @@ function handleGlobalSearchInput(rawQuery) {
             snippet: String(t.review || t.mood || '').slice(0, 90)
           });
           aCount += 1;
-          if (aCount >= 4) break;
+          if (aCount >= 6) break;
         }
       }
     }
@@ -3445,20 +3532,25 @@ function handleGlobalSearchInput(rawQuery) {
 
 async function openGlobalSearchResult(kind, id) {
   closeGlobalSearchModal(false, true);
-  if (typeof ensureBookModulesLoaded === 'function') {
-    await ensureBookModulesLoaded(kind).catch(() => {});
-  }
   if (kind === 'work') {
-    if (typeof wsLoadVault === 'function' && id) {
-      const vault = wsLoadVault();
-      const target = vault.notes.find(n => n.id === id);
-      if (target) {
-        vault.activeNoteId = target.id;
-        if (!vault.openTabIds.includes(target.id)) vault.openTabIds.push(target.id);
-      }
+    if (typeof isNoteSectionLockedForCurrentUser === 'function' && isNoteSectionLockedForCurrentUser()) return;
+    if (typeof ensureBookModulesLoaded === 'function') {
+      await ensureBookModulesLoaded('work').catch(() => {});
+    }
+    if (typeof wsHasFetchedCloudVault !== 'undefined' && !wsHasFetchedCloudVault && typeof wsFetchVaultFromR2 === 'function') {
+      await Promise.resolve(wsFetchVaultFromR2()).catch(() => {});
+    }
+    if (id && typeof wsOpenCardFromExternal === 'function') {
+      wsOpenCardFromExternal(id);
     }
     await switchChapterDirectly('work');
+    if (typeof wsRenderWorkspace === 'function') {
+      wsRenderWorkspace({ resetContentScroll: true });
+    }
     return;
+  }
+  if (typeof ensureBookModulesLoaded === 'function') {
+    await ensureBookModulesLoaded(kind).catch(() => {});
   }
   if (kind === 'moment') {
     const wasInChapter = currentView === 'chapter';
@@ -3472,13 +3564,15 @@ async function openGlobalSearchResult(kind, id) {
     return;
   }
   if (kind === 'art') {
+    if (typeof hasFetchedArtCatalog !== 'undefined' && !hasFetchedArtCatalog && typeof fetchArtVinylCatalog === 'function') {
+      await Promise.resolve(fetchArtVinylCatalog()).catch(() => {});
+    }
     if (typeof selectedArtMood !== 'undefined') selectedArtMood = 'ALL';
+    if (typeof artHiddenOnly !== 'undefined') artHiddenOnly = false;
+    if (id && typeof artActiveFocusTrackId !== 'undefined') artActiveFocusTrackId = id;
     await switchChapterDirectly('art');
-    if (id && typeof selectVinylTrack === 'function') {
-      setTimeout(() => {
-        const card = document.querySelector(`[data-vinyl-card="${id}"]`);
-        if (card) card.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      }, 260);
+    if (id && typeof artFocusTrackById === 'function') {
+      requestAnimationFrame(() => artFocusTrackById(id));
     }
   }
 }

@@ -56,6 +56,40 @@ let artDocClickBound = false;
 let artReviewModalTrackId = null;
 let artReviewModalHideTimer = null;
 let artWheelSuppressClickUntil = 0;
+const artPreloadedCoverUrls = new Set();
+
+function artPreloadNeighborCovers(visible, activeIdx) {
+  if (!Array.isArray(visible) || visible.length <= 1) return;
+  const total = visible.length;
+  const idxs = total >= 4
+    ? [wrapWheelIndex(activeIdx - 1, total), wrapWheelIndex(activeIdx + 1, total)]
+    : [activeIdx - 1, activeIdx + 1].filter(i => i >= 0 && i < total);
+  idxs.forEach(i => {
+    const tr = visible[i];
+    const url = tr && tr.coverUrl ? String(tr.coverUrl).trim() : '';
+    if (!url || artPreloadedCoverUrls.has(url)) return;
+    const safeUrl = typeof sanitizeSafeMediaUrl === 'function' ? sanitizeSafeMediaUrl(url) : url;
+    if (!safeUrl) return;
+    artPreloadedCoverUrls.add(url);
+    const img = new Image();
+    img.decoding = 'async';
+    img.src = safeUrl;
+  });
+}
+
+function artFocusTrackById(trackId) {
+  if (!trackId) return false;
+  const visible = getVisibleArtTracks();
+  const idx = visible.findIndex(t => t && String(t.id) === String(trackId));
+  if (idx < 0) return false;
+  artActiveFocusTrackId = visible[idx].id;
+  if (getEffectiveArtLayoutMode() === 'coverflow') {
+    artRollCoverFlowTo(idx);
+  } else {
+    artRollWheelTo(idx, { linear: true });
+  }
+  return true;
+}
 
 function getVisibleArtTracks() {
   if (!Array.isArray(artVinylTracks) || artVinylTracks.length === 0) return [];
@@ -1435,8 +1469,10 @@ function buildArtHtml() {
    ======================================================================== */
 function artGetActiveRulerTickIndex(pos, total) {
   if (total <= 1) return Math.floor(ART_RULER_TICK_COUNT / 2);
-  const clamped = Math.max(0, Math.min(total - 1, pos));
-  return Math.round((clamped / (total - 1)) * (ART_RULER_TICK_COUNT - 1));
+  const norm = total >= 4
+    ? wrapWheelIndex(Math.round(pos), total)
+    : Math.max(0, Math.min(total - 1, Math.round(pos)));
+  return Math.round((norm / (total - 1)) * (ART_RULER_TICK_COUNT - 1));
 }
 
 function artApplyWheelTransforms() {
@@ -1446,12 +1482,15 @@ function artApplyWheelTransforms() {
   const total = cards.length;
   if (!total) return;
 
-  const activeIdx = Math.max(0, Math.min(total - 1, Math.round(artWheelPos)));
+  const canLoop = total >= 4;
+  const activeIdx = canLoop
+    ? wrapWheelIndex(Math.round(artWheelPos), total)
+    : Math.max(0, Math.min(total - 1, Math.round(artWheelPos)));
   const visible = getVisibleArtTracks();
 
   cards.forEach((el) => {
     const idx = Number(el.getAttribute('data-art-wheel-idx'));
-    const d = idx - artWheelPos;
+    const d = canLoop ? wrapWheelDelta(idx - artWheelPos, total) : (idx - artWheelPos);
     const absD = Math.abs(d);
     if (absD > 3.6) {
       el.style.opacity = '0';
@@ -1491,6 +1530,7 @@ function artApplyWheelTransforms() {
       if (!isVinylPlaying) {
         syncArtRulerAccentColor(visible[activeIdx]);
       }
+      artPreloadNeighborCovers(visible, activeIdx);
     }
   }
 
@@ -1517,7 +1557,15 @@ function artStartWheelSpring() {
   const step = () => {
     const diff = artWheelTarget - artWheelPos;
     if (Math.abs(diff) < 0.004) {
-      artWheelPos = artWheelTarget;
+      const viewport = document.getElementById('art-wheel-viewport');
+      const total = viewport ? viewport.querySelectorAll('.art-wheel-card[data-art-wheel-idx]').length : 0;
+      if (total >= 4) {
+        const norm = wrapWheelIndex(Math.round(artWheelTarget), total);
+        artWheelPos = norm;
+        artWheelTarget = norm;
+      } else {
+        artWheelPos = artWheelTarget;
+      }
       artApplyWheelTransforms();
       artWheelRafId = null;
       return;
@@ -1529,11 +1577,22 @@ function artStartWheelSpring() {
   artWheelRafId = requestAnimationFrame(step);
 }
 
-function artRollWheelTo(targetIdx) {
+function artRollWheelTo(targetIdx, options = {}) {
   const viewport = document.getElementById('art-wheel-viewport');
   const total = viewport ? viewport.querySelectorAll('.art-wheel-card[data-art-wheel-idx]').length : 0;
   if (total <= 0) return;
-  artWheelTarget = Math.max(0, Math.min(total - 1, Math.round(targetIdx)));
+  if (total >= 4) {
+    if (options.deltaStep) {
+      artWheelTarget = Math.round(targetIdx);
+    } else if (options.linear) {
+      artWheelPos = wrapWheelIndex(artWheelPos, total);
+      artWheelTarget = Math.max(0, Math.min(total - 1, Math.round(targetIdx)));
+    } else {
+      artWheelTarget = shortestWrapTarget(artWheelPos, targetIdx, total);
+    }
+  } else {
+    artWheelTarget = Math.max(0, Math.min(total - 1, Math.round(targetIdx)));
+  }
   artStartWheelSpring();
 }
 
@@ -1542,7 +1601,7 @@ function artMoveWheelByDelta(delta) {
   if (!viewport) return false;
   const total = viewport.querySelectorAll('.art-wheel-card[data-art-wheel-idx]').length;
   if (!total) return false;
-  artRollWheelTo(Math.round(artWheelTarget) + delta);
+  artRollWheelTo(Math.round(artWheelTarget) + delta, { deltaStep: true });
   return true;
 }
 
@@ -1551,7 +1610,9 @@ function artHandleWheelCardClick(idx, trackId, evt) {
   if (evt && evt.target && evt.target.closest && evt.target.closest('.art-more-wrap, .art-inline-editor, .art-play-pill, .art-review-pill, .art-wheel-review-preview, .art-wheel-sleeve-btn')) {
     return;
   }
-  const activeIdx = Math.round(artWheelPos);
+  const viewport = document.getElementById('art-wheel-viewport');
+  const total = viewport ? viewport.querySelectorAll('.art-wheel-card[data-art-wheel-idx]').length : 0;
+  const activeIdx = total >= 4 ? wrapWheelIndex(Math.round(artWheelPos), total) : Math.round(artWheelPos);
   if (activeIdx !== idx) {
     artRollWheelTo(idx);
   } else {
@@ -1644,8 +1705,11 @@ function artHandleCoverFlowCardClick(idx, trackId) {
 function artPlayFocusedTrack() {
   const visible = getVisibleArtTracks();
   if (!visible.length) return;
-  const idx = getEffectiveArtLayoutMode() === 'coverflow' ? artStageIdx : Math.round(artWheelPos);
-  const track = visible[Math.max(0, Math.min(visible.length - 1, idx))];
+  const rawIdx = getEffectiveArtLayoutMode() === 'coverflow' ? artStageIdx : Math.round(artWheelPos);
+  const idx = (getEffectiveArtLayoutMode() !== 'coverflow' && visible.length >= 4)
+    ? wrapWheelIndex(rawIdx, visible.length)
+    : Math.max(0, Math.min(visible.length - 1, rawIdx));
+  const track = visible[idx];
   if (track) selectVinylTrack(track.id, true);
 }
 
@@ -1731,9 +1795,11 @@ function initArtStageInteractions() {
           e.stopPropagation();
           const total = viewport.querySelectorAll('.art-wheel-card[data-art-wheel-idx]').length;
           const rawPos = touchDragState.startPos + totalDy / 96;
-          const clampedPos = rawPos < 0
-            ? Math.max(-0.28, rawPos * 0.35)
-            : (rawPos > total - 1 ? Math.min(total - 1 + 0.28, total - 1 + (rawPos - (total - 1)) * 0.35) : rawPos);
+          const clampedPos = total >= 4
+            ? rawPos
+            : (rawPos < 0
+                ? Math.max(-0.28, rawPos * 0.35)
+                : (rawPos > total - 1 ? Math.min(total - 1 + 0.28, total - 1 + (rawPos - (total - 1)) * 0.35) : rawPos));
           const now = Date.now();
           const dt = Math.max(8, now - touchDragState.lastT);
           touchDragState.velocity = (touchDragState.lastY - t.clientY) / dt;
@@ -1741,7 +1807,7 @@ function initArtStageInteractions() {
           touchDragState.lastT = now;
 
           artWheelPos = clampedPos;
-          artWheelTarget = Math.max(0, Math.min(total - 1, Math.round(clampedPos)));
+          artWheelTarget = total >= 4 ? Math.round(clampedPos) : Math.max(0, Math.min(total - 1, Math.round(clampedPos)));
           artApplyWheelTransforms();
         }, { passive: false });
         const endTouch = () => {
@@ -1752,10 +1818,12 @@ function initArtStageInteractions() {
             artWheelSuppressClickUntil = Date.now() + 280;
             const total = viewport.querySelectorAll('.art-wheel-card[data-art-wheel-idx]').length;
             const momentum = Math.max(-2.2, Math.min(2.2, drag.velocity * 1.2));
-            const snapped = Math.max(0, Math.min(total - 1, Math.round(artWheelPos + momentum)));
-            artRollWheelTo(snapped);
+            const snapped = total >= 4
+              ? Math.round(artWheelPos + momentum)
+              : Math.max(0, Math.min(total - 1, Math.round(artWheelPos + momentum)));
+            artRollWheelTo(snapped, { deltaStep: total >= 4 });
           } else {
-            artRollWheelTo(Math.round(artWheelPos));
+            artRollWheelTo(Math.round(artWheelPos), { deltaStep: true });
           }
         };
         viewport.addEventListener('touchend', endTouch, { passive: true });
@@ -1773,7 +1841,7 @@ function initArtStageInteractions() {
         if (total <= 1 || !ticksBox) return;
         const rect = ticksBox.getBoundingClientRect();
         const ratio = Math.max(0, Math.min(1, (clientY - rect.top) / Math.max(1, rect.height)));
-        artRollWheelTo(Math.round(ratio * (total - 1)));
+        artRollWheelTo(Math.round(ratio * (total - 1)), { linear: true });
       };
       ruler.addEventListener('pointerdown', (e) => {
         artWheelScrubbing = true;
@@ -1930,6 +1998,12 @@ function startArtRulerDecayToRest() {
 }
 
 function ensureAcousticVisualizerForNoteWheel() {
+  if (typeof isVinylPlaying !== 'undefined' && isVinylPlaying && typeof vinylAudio !== 'undefined' && vinylAudio && !vinylAudio.paused && typeof vinylVisualizer !== 'undefined' && vinylVisualizer && !vinylVisualizer.rafId) {
+    vinylVisualizer.attach(vinylVisualizer.activeCanvas || null);
+  }
+}
+
+function ensureAcousticVisualizerForProfile() {
   if (typeof isVinylPlaying !== 'undefined' && isVinylPlaying && typeof vinylAudio !== 'undefined' && vinylAudio && !vinylAudio.paused && typeof vinylVisualizer !== 'undefined' && vinylVisualizer && !vinylVisualizer.rafId) {
     vinylVisualizer.attach(vinylVisualizer.activeCanvas || null);
   }
@@ -2485,6 +2559,9 @@ function syncArtShelfPlayingState() {
   if (typeof refreshMomentLinkedTrackSlots === 'function') {
     refreshMomentLinkedTrackSlots();
   }
+  if (typeof refreshProfileRightBentoWidget === 'function') {
+    refreshProfileRightBentoWidget();
+  }
   if (currentView !== 'chapter' || activeBookId !== 'art') return;
 
   const activeTrack = artVinylTracks.find(t => t.id === activeVinylId) || getArtTrackForRulerAccent();
@@ -2554,6 +2631,9 @@ async function fetchArtVinylCatalog(force = false) {
       } else {
         if (typeof refreshMomentLinkedTrackSlots === 'function') {
           refreshMomentLinkedTrackSlots();
+        }
+        if (typeof refreshProfileRightBentoWidget === 'function') {
+          refreshProfileRightBentoWidget();
         }
         if (typeof syncFolioDockRail === 'function') {
           syncFolioDockRail();
@@ -3317,7 +3397,8 @@ class CapsuleHaloEngine {
   attach(canvasEl) {
     const isArtWheelLive = currentView === 'chapter' && activeBookId === 'art' && getEffectiveArtLayoutMode() === 'wheel';
     const isNoteWheelLive = currentView === 'chapter' && activeBookId === 'work' && typeof isNoteWheelAcousticRulerLive === 'function' && isNoteWheelAcousticRulerLive();
-    if (!canvasEl && !isArtWheelLive && !isNoteWheelLive) {
+    const isProfileLive = currentView === 'chapter' && activeBookId === 'profile';
+    if (!canvasEl && !isArtWheelLive && !isNoteWheelLive && !isProfileLive) {
       this.stop();
       return;
     }
@@ -3376,7 +3457,8 @@ class CapsuleHaloEngine {
   render() {
     const isArtWheelLive = currentView === 'chapter' && activeBookId === 'art' && getEffectiveArtLayoutMode() === 'wheel';
     const isNoteWheelLive = currentView === 'chapter' && activeBookId === 'work' && typeof isNoteWheelAcousticRulerLive === 'function' && isNoteWheelAcousticRulerLive();
-    if ((!this.activeCanvas && !isArtWheelLive && !isNoteWheelLive) || !this.audio || this.audio.paused) {
+    const isProfileLive = currentView === 'chapter' && activeBookId === 'profile';
+    if ((!this.activeCanvas && !isArtWheelLive && !isNoteWheelLive && !isProfileLive) || !this.audio || this.audio.paused) {
       this.stop();
       return;
     }

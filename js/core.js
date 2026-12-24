@@ -63,7 +63,25 @@ function ensureSupabaseClient() {
   return supabaseClient;
 }
 
-const SITE_ASSET_VERSION = '20261224-5';
+const SITE_ASSET_VERSION = '20261224-7';
+
+function wrapWheelIndex(idx, total) {
+  if (!total || total <= 0) return 0;
+  return ((idx % total) + total) % total;
+}
+
+function wrapWheelDelta(delta, total) {
+  if (!total || total <= 0) return delta;
+  let d = ((delta % total) + total) % total;
+  if (d > total / 2) d -= total;
+  return d;
+}
+
+function shortestWrapTarget(currentPos, targetIdx, total) {
+  if (!total || total <= 0) return 0;
+  const cleanTarget = wrapWheelIndex(Math.round(targetIdx), total);
+  return currentPos + wrapWheelDelta(cleanTarget - currentPos, total);
+}
 const FEATURE_SCRIPT_URLS = {
   friends: `./js/friends.js?v=${SITE_ASSET_VERSION}`,
   moment: `./js/moment.js?v=${SITE_ASSET_VERSION}`,
@@ -1243,12 +1261,30 @@ async function initSupabaseSession() {
    ======================================================================== */
 const SITE_CONFIG_CACHE_KEY = 'rudy_site_config_v1';
 const ALLOWED_DEFAULT_BOOK_IDS = new Set(['', 'shelf', 'profile', 'moment', 'art', 'work']);
+const DEFAULT_PROFILE_BIO = "Speaking as a self-learner, if studying never really ends, what’s the real goal of it all? ❤️Honestly, it’s sharing, because that’s the only way we both keep improving.";
+const ALLOWED_PROFILE_RIGHT_BENTO = new Set(['heatmap', 'vinyl', 'note', 'streak']);
+
+function sanitizeProfileBio(val) {
+  if (typeof val !== 'string') return DEFAULT_PROFILE_BIO;
+  const cleaned = val.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g, '').trim().slice(0, 360);
+  return cleaned || DEFAULT_PROFILE_BIO;
+}
+
+function sanitizeProfileRightBento(val, fallback = 'heatmap') {
+  const clean = typeof val === 'string' ? val.trim().toLowerCase() : '';
+  return ALLOWED_PROFILE_RIGHT_BENTO.has(clean) ? clean : fallback;
+}
+
 const DEFAULT_SITE_CONFIG = {
   profileTags: [
     { id: 'tag-english', label: 'English Learning', color: '#007aff' },
     { id: 'tag-thinking', label: 'Thinking', color: '#34c759' },
     { id: 'tag-math', label: 'Math', color: '#5856d6' }
   ],
+  profileBio: DEFAULT_PROFILE_BIO,
+  profileRightBento: 'heatmap',
+  profilePinnedVinylId: '',
+  profilePinnedNoteId: '',
   butterflyBubbleText: '',
   chapterButterflyBubbleText: '',
   backToTopBubbleText: 'Back to top?',
@@ -1482,6 +1518,10 @@ let siteConfig = (() => {
       const parsed = JSON.parse(raw);
       return {
         profileTags: Array.isArray(parsed.profileTags) ? parsed.profileTags : DEFAULT_SITE_CONFIG.profileTags.map(t => ({ ...t })),
+        profileBio: sanitizeProfileBio(parsed.profileBio),
+        profileRightBento: sanitizeProfileRightBento(parsed.profileRightBento, 'heatmap'),
+        profilePinnedVinylId: typeof parsed.profilePinnedVinylId === 'string' ? parsed.profilePinnedVinylId.trim().slice(0, 80) : '',
+        profilePinnedNoteId: typeof parsed.profilePinnedNoteId === 'string' ? parsed.profilePinnedNoteId.trim().slice(0, 80) : '',
         butterflyBubbleText: typeof parsed.butterflyBubbleText === 'string'
           ? parsed.butterflyBubbleText.trim().slice(0, 80)
           : DEFAULT_SITE_CONFIG.butterflyBubbleText,
@@ -1519,6 +1559,10 @@ let siteConfig = (() => {
   } catch (_e) {}
   return {
     profileTags: DEFAULT_SITE_CONFIG.profileTags.map(t => ({ ...t })),
+    profileBio: DEFAULT_PROFILE_BIO,
+    profileRightBento: 'heatmap',
+    profilePinnedVinylId: '',
+    profilePinnedNoteId: '',
     butterflyBubbleText: DEFAULT_SITE_CONFIG.butterflyBubbleText,
     chapterButterflyBubbleText: DEFAULT_SITE_CONFIG.chapterButterflyBubbleText,
     backToTopBubbleText: DEFAULT_SITE_CONFIG.backToTopBubbleText,
@@ -1891,6 +1935,34 @@ async function fetchSiteConfig() {
         changed = true;
       }
     }
+    if (typeof data.profileBio === 'string') {
+      const nextBio = sanitizeProfileBio(data.profileBio);
+      if (nextBio !== siteConfig.profileBio) {
+        siteConfig.profileBio = nextBio;
+        changed = true;
+      }
+    }
+    if (typeof data.profileRightBento === 'string') {
+      const nextBento = sanitizeProfileRightBento(data.profileRightBento, 'heatmap');
+      if (nextBento !== siteConfig.profileRightBento) {
+        siteConfig.profileRightBento = nextBento;
+        changed = true;
+      }
+    }
+    if (typeof data.profilePinnedVinylId === 'string') {
+      const nextVid = data.profilePinnedVinylId.trim().slice(0, 80);
+      if (nextVid !== siteConfig.profilePinnedVinylId) {
+        siteConfig.profilePinnedVinylId = nextVid;
+        changed = true;
+      }
+    }
+    if (typeof data.profilePinnedNoteId === 'string') {
+      const nextNid = data.profilePinnedNoteId.trim().slice(0, 80);
+      if (nextNid !== siteConfig.profilePinnedNoteId) {
+        siteConfig.profilePinnedNoteId = nextNid;
+        changed = true;
+      }
+    }
     if (data.wheelSoundConfig && typeof data.wheelSoundConfig === 'object') {
       siteConfig.wheelSoundConfig = sanitizeWheelSoundConfig(data.wheelSoundConfig);
       changed = true;
@@ -1976,6 +2048,18 @@ async function saveSiteConfigToR2(partialUpdates = {}) {
   }
   if (typeof partialUpdates.noteSectionLocked === 'boolean') {
     siteConfig.noteSectionLocked = partialUpdates.noteSectionLocked;
+  }
+  if (typeof partialUpdates.profileBio === 'string') {
+    siteConfig.profileBio = sanitizeProfileBio(partialUpdates.profileBio);
+  }
+  if (typeof partialUpdates.profileRightBento === 'string') {
+    siteConfig.profileRightBento = sanitizeProfileRightBento(partialUpdates.profileRightBento, 'heatmap');
+  }
+  if (typeof partialUpdates.profilePinnedVinylId === 'string') {
+    siteConfig.profilePinnedVinylId = partialUpdates.profilePinnedVinylId.trim().slice(0, 80);
+  }
+  if (typeof partialUpdates.profilePinnedNoteId === 'string') {
+    siteConfig.profilePinnedNoteId = partialUpdates.profilePinnedNoteId.trim().slice(0, 80);
   }
   if (partialUpdates.wheelSoundConfig && typeof partialUpdates.wheelSoundConfig === 'object') {
     siteConfig.wheelSoundConfig = sanitizeWheelSoundConfig(partialUpdates.wheelSoundConfig);
