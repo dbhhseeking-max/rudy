@@ -292,14 +292,25 @@ function wsNormalizeZettelType(raw) {
   return 'permanent';
 }
 
+function wsIsFolderHidden(folderId, vault = wsLoadVault()) {
+  if (!folderId || !vault || !Array.isArray(vault.folders)) return false;
+  const folder = vault.folders.find(f => String(f.id) === String(folderId));
+  return Boolean(folder && folder.hidden);
+}
+
+function wsIsNoteHidden(note, vault = wsLoadVault()) {
+  if (!note) return false;
+  return Boolean(note.hidden || note.isDraft || (note.folderId && wsIsFolderHidden(note.folderId, vault)));
+}
+
 function wsCanViewNote(note, canEdit = wsCanEditVault()) {
   if (!note) return false;
-  return Boolean(canEdit || !note.isDraft);
+  return Boolean(canEdit || !wsIsNoteHidden(note));
 }
 
 function wsGetVisibleNotes(vault, canEdit = wsCanEditVault()) {
   const list = vault && Array.isArray(vault.notes) ? vault.notes : [];
-  return canEdit ? list : list.filter(n => !n.isDraft);
+  return canEdit ? list : list.filter(n => !wsIsNoteHidden(n, vault));
 }
 
 function wsFormatSourceHtml(rawSource) {
@@ -317,8 +328,12 @@ function wsGetZettelTypeBadgeHtml(note, context = 'wheel') {
   if (!note) return '';
   const parts = [];
   const zType = wsNormalizeZettelType(note.zettelType);
-  if (note.isDraft) {
-    parts.push(`<span class="zk-type-badge is-draft ${context === 'reader' ? 'is-reader' : ''}">Draft</span>`);
+  const selfHidden = Boolean(note.hidden || note.isDraft);
+  const folderHidden = Boolean(!selfHidden && note.folderId && wsIsFolderHidden(note.folderId));
+  if (selfHidden) {
+    parts.push(`<span class="zk-type-badge is-draft ${context === 'reader' ? 'is-reader' : ''}">🔒 Hidden</span>`);
+  } else if (folderHidden) {
+    parts.push(`<span class="zk-type-badge is-draft ${context === 'reader' ? 'is-reader' : ''}">🔒 Folder</span>`);
   }
   if (zType === 'hub') {
     parts.push(`<span class="zk-type-badge is-hub ${context === 'reader' ? 'is-reader' : ''}">Hub</span>`);
@@ -343,8 +358,22 @@ function wsToggleNoteDraft(noteId) {
   const vault = wsLoadVault();
   const note = vault.notes.find(n => String(n.id) === String(noteId));
   if (!note) return;
-  note.isDraft = !note.isDraft;
+  const nextHidden = !Boolean(note.hidden || note.isDraft);
+  note.hidden = nextHidden;
+  note.isDraft = nextHidden;
   note.updatedAt = Date.now();
+  wsSaveVault(true);
+  wsRenderWorkspace();
+}
+
+const wsToggleNoteHidden = wsToggleNoteDraft;
+
+function wsToggleFolderHidden(folderId) {
+  if (!wsCanEditVault()) return;
+  const vault = wsLoadVault();
+  const folder = (vault.folders || []).find(f => String(f.id) === String(folderId));
+  if (!folder) return;
+  folder.hidden = !Boolean(folder.hidden);
   wsSaveVault(true);
   wsRenderWorkspace();
 }
@@ -397,6 +426,7 @@ function wsCreateNoteFromMoment(momentPost) {
     zettelId: '',
     zettelType: 'permanent',
     source: momentPost.date ? `Moment · ${momentPost.date}` : 'Moment',
+    hidden: true,
     isDraft: true,
     title: newTitle,
     folderId: null,
@@ -430,7 +460,8 @@ function wsCreateBranchSubCard(parentNoteId) {
     zettelId: nextId,
     zettelType: 'permanent',
     source: '',
-    isDraft: Boolean(parent.isDraft),
+    hidden: Boolean(parent.hidden || parent.isDraft),
+    isDraft: Boolean(parent.hidden || parent.isDraft),
     title: newTitle,
     folderId: parent.folderId || null,
     bookmarked: false,
@@ -1619,12 +1650,13 @@ function zkCleanFolderDisplayName(rawName) {
 
 function zkGetDrawersList(vault, canEdit = wsCanEditVault()) {
   const visibleNotes = wsGetVisibleNotes(vault, canEdit);
-  const sortedFolders = wsSortFolders(vault.folders || []);
+  const sortedFolders = wsSortFolders(vault.folders || []).filter(f => canEdit || !f.hidden);
   const drawers = sortedFolders.map(f => ({
     id: f.id,
     rawName: f.name || 'Untitled Folder',
     name: zkCleanFolderDisplayName(f.name || 'Untitled Folder'),
     kind: 'folder',
+    isHidden: Boolean(f.hidden),
     notes: zkSortCardsWithLuhmann(visibleNotes.filter(n => n.folderId === f.id))
   }));
   const looseNotes = zkSortCardsWithLuhmann(visibleNotes.filter(n => !n.folderId));
@@ -1634,6 +1666,7 @@ function zkGetDrawersList(vault, canEdit = wsCanEditVault()) {
       rawName: 'Inbox',
       name: 'Inbox',
       kind: 'inbox',
+      isHidden: false,
       notes: looseNotes
     });
   }
@@ -1646,11 +1679,19 @@ function zkResolveActiveDrawer(vault, canEdit = wsCanEditVault()) {
   const allSorted = zkSortCardsWithLuhmann(visibleNotes);
   const starredNotes = zkSortCardsWithLuhmann(visibleNotes.filter(n => n.bookmarked));
   const hubNotes = zkSortCardsWithLuhmann(visibleNotes.filter(n => wsNormalizeZettelType(n.zettelType) === 'hub'));
+  const hiddenNotes = canEdit ? zkSortCardsWithLuhmann(visibleNotes.filter(n => wsIsNoteHidden(n, vault))) : [];
 
   // Plan B: Pure Zettelkasten single living card flow defaults to ALL cards
   if (!zkOpenDrawerId || zkOpenDrawerId === '__all__') {
     zkOpenDrawerId = '__all__';
     return { id: '__all__', name: 'All', kind: 'all', notes: allSorted };
+  }
+  if (zkOpenDrawerId === '__hidden__') {
+    if (!canEdit) {
+      zkOpenDrawerId = '__all__';
+      return { id: '__all__', name: 'All', kind: 'all', notes: allSorted };
+    }
+    return { id: '__hidden__', name: 'Hidden', kind: 'hidden', notes: hiddenNotes };
   }
   if (zkOpenDrawerId === '__starred__') {
     return { id: '__starred__', name: 'Starred', kind: 'starred', notes: starredNotes };
@@ -1690,7 +1731,7 @@ function zkBuildWheelCardHtml(note, idx, poolNotes, drawerCtxId, showFolderBadge
       data-card-id="${safeId}"
       onclick="zkHandleWheelCardClick(${idx}, '${safeId}', ${safeDrawerArg})"
       onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();zkOpenCard('${safeId}', ${safeDrawerArg});}"
-      class="zk-wheel-card ${note.isDraft ? 'is-wheel-draft' : ''}"
+      class="zk-wheel-card ${wsIsNoteHidden(note) ? 'is-wheel-draft' : ''}"
     >
       <div class="zk-wheel-card-head">
         <div class="flex items-center gap-2 min-w-0">
@@ -1896,12 +1937,30 @@ function zkBuildDynamicBodyHtml(vault, canEdit) {
               ${activeNote.bookmarked ? `<span class="zk-card-star">★</span>` : ''}
               ${readerTypeBadgesHtml}
             </div>
-            <button
-              type="button"
-              onclick="wsCopyNoteShareLink('${wsEscapeAttr(activeNote.id)}', this)"
-              class="zk-share-link"
-              title="Copy shareable link to this card"
-            >↗ Share</button>
+            <div class="flex items-center gap-2 shrink-0">
+              ${canEdit ? `
+                ${(!activeNote.hidden && !activeNote.isDraft && activeNote.folderId && wsIsFolderHidden(activeNote.folderId, vault)) ? `
+                  <button
+                    type="button"
+                    onclick="wsToggleFolderHidden('${wsEscapeAttr(activeNote.folderId)}')"
+                    class="zk-share-link text-amber-300"
+                    title="Parent folder is hidden — click to unhide the entire folder"
+                  >🔒 Folder</button>
+                ` : ''}
+                <button
+                  type="button"
+                  onclick="wsToggleNoteHidden('${wsEscapeAttr(activeNote.id)}')"
+                  class="zk-share-link ${(activeNote.hidden || activeNote.isDraft) ? 'text-amber-300' : ''}"
+                  title="Hidden notes are removed at the backend for visitors"
+                >${(activeNote.hidden || activeNote.isDraft) ? '👁 Unhide' : '🔒 Hide'}</button>
+              ` : ''}
+              <button
+                type="button"
+                onclick="wsCopyNoteShareLink('${wsEscapeAttr(activeNote.id)}', this)"
+                class="zk-share-link"
+                title="Copy shareable link to this card"
+              >↗ Share</button>
+            </div>
           </div>
 
           ${trailHtml}
@@ -1962,7 +2021,25 @@ function zkBuildDynamicBodyHtml(vault, canEdit) {
               <span class="zk-drawer-pill-count">${hubNotes.length}</span>
             </button>
           ` : ''}
-          ${drawers.map(d => `
+          ${drawers.map(d => (canEdit && d.kind === 'folder') ? `
+            <span class="zk-folder-pill-group ${activeDrawer.id === d.id ? 'is-active' : ''} ${d.isHidden ? 'is-folder-hidden' : ''}">
+              <button
+                type="button"
+                onclick="zkOpenDrawer('${wsEscapeAttr(d.id)}')"
+                class="zk-drawer-pill ${activeDrawer.id === d.id ? 'is-active' : ''}"
+              >
+                <span>${d.isHidden ? '🔒 ' : ''}${escapeHtmlSafely(d.name)}</span>
+                <span class="zk-drawer-pill-count">${d.notes.length}</span>
+              </button>
+              <button
+                type="button"
+                onclick="event.stopPropagation(); wsToggleFolderHidden('${wsEscapeAttr(d.id)}')"
+                title="${d.isHidden ? 'Unhide entire folder' : 'Hide entire folder from visitors'}"
+                aria-label="${d.isHidden ? 'Unhide folder' : 'Hide folder'} ${wsEscapeAttr(d.name)}"
+                class="zk-folder-lock-btn ${d.isHidden ? 'is-locked' : ''}"
+              >${d.isHidden ? '👁' : '🔒'}</button>
+            </span>
+          ` : `
             <button
               type="button"
               onclick="zkOpenDrawer('${wsEscapeAttr(d.id)}')"
@@ -2040,6 +2117,7 @@ function wsBuildZettelkastenHtml(vault, canEdit) {
     zkActiveCardId = null;
   }
   const starredCount = allNotes.filter(n => n.bookmarked).length;
+  const hiddenCount = canEdit ? allNotes.filter(n => wsIsNoteHidden(n, vault)).length : 0;
   const activeDrawer = zkResolveActiveDrawer(vault, canEdit);
   const activeCard = zkActiveCardId ? allNotes.find(n => String(n.id) === String(zkActiveCardId)) : null;
   const isTopicFiltered = activeDrawer && (activeDrawer.kind === 'folder' || activeDrawer.kind === 'inbox' || activeDrawer.kind === 'hubs' || activeDrawer.kind === 'tag');
@@ -2085,6 +2163,16 @@ function wsBuildZettelkastenHtml(vault, canEdit) {
             >
               <span class="truncate max-w-[140px]">${escapeHtmlSafely(activeDrawer.name)}</span>
               <span>✕</span>
+            </button>
+          ` : ''}
+
+          ${canEdit && (hiddenCount > 0 || activeDrawer.kind === 'hidden') ? `
+            <button
+              type="button"
+              onclick="zkOpenDrawer('${activeDrawer.kind === 'hidden' ? '__all__' : '__hidden__'}')"
+              class="ios-glass-pill zk-pill-btn ${activeDrawer.kind === 'hidden' ? 'is-hidden-filter-active' : 'text-amber-300/85'}"
+            >
+              <span>🔒 Hidden (${hiddenCount})</span>
             </button>
           ` : ''}
 
@@ -2334,12 +2422,17 @@ function wsLoadVault() {
       const parsed = JSON.parse(raw);
       if (parsed && Array.isArray(parsed.notes) && Array.isArray(parsed.folders)) {
         wsVault = parsed;
+        wsVault.folders = wsVault.folders.map(f => ({
+          ...f,
+          hidden: Boolean(f && f.hidden)
+        }));
         wsVault.notes = wsVault.notes.map(n => ({
           ...n,
           zettelId: typeof n.zettelId === 'string' ? n.zettelId.trim() : '',
           zettelType: wsNormalizeZettelType(n.zettelType),
           source: typeof n.source === 'string' ? n.source.trim() : '',
-          isDraft: Boolean(n.isDraft),
+          hidden: Boolean(n.hidden || n.isDraft),
+          isDraft: Boolean(n.hidden || n.isDraft),
           bookmarked: Boolean(n.bookmarked)
         }));
         if (!Array.isArray(wsVault.openTabIds)) wsVault.openTabIds = [];
@@ -2447,34 +2540,43 @@ function wsApplyPendingDeepLinkIfAny() {
   return true;
 }
 
-async function wsFetchVaultFromR2() {
+async function wsFetchVaultFromR2(force = false) {
   wsHasFetchedCloudVault = true;
   wsLoadVault();
   try {
-    const res = await fetch(`${R2_UPLOAD_ENDPOINT}/work-notes`, { cache: 'no-store' });
+    const token = typeof getAuthorAccessTokenSafe === 'function' ? await getAuthorAccessTokenSafe() : '';
+    const res = await fetch(`${R2_UPLOAD_ENDPOINT}/work-notes`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      cache: 'no-store'
+    });
     if (!res.ok) return;
     const data = await res.json();
     if (wsVaultDirtyForCloud) return;
     if (data && Array.isArray(data.notes) && Array.isArray(data.folders)) {
       // Only overwrite local default seed if R2 actually holds saved notes/folders
-      if (data.notes.length > 0 || data.folders.length > 0) {
+      if (data.notes.length > 0 || data.folders.length > 0 || force) {
         wsVault.folders = data.folders.map(f => ({
           id: f.id,
           name: f.name || 'Untitled Folder',
-          collapsed: Boolean(f.collapsed)
+          collapsed: Boolean(f.collapsed),
+          hidden: Boolean(f.hidden)
         }));
-        wsVault.notes = data.notes.map(n => ({
-          id: n.id,
-          zettelId: typeof n.zettelId === 'string' ? n.zettelId.trim() : '',
-          zettelType: wsNormalizeZettelType(n.zettelType),
-          source: typeof n.source === 'string' ? n.source.trim() : '',
-          isDraft: Boolean(n.isDraft),
-          title: n.title || 'Untitled',
-          folderId: n.folderId || null,
-          bookmarked: Boolean(n.bookmarked),
-          updatedAt: n.updatedAt || Date.now(),
-          content: typeof n.content === 'string' ? n.content : ''
-        }));
+        wsVault.notes = data.notes.map(n => {
+          const isHidden = Boolean(n.hidden || n.isDraft);
+          return {
+            id: n.id,
+            zettelId: typeof n.zettelId === 'string' ? n.zettelId.trim() : '',
+            zettelType: wsNormalizeZettelType(n.zettelType),
+            source: typeof n.source === 'string' ? n.source.trim() : '',
+            hidden: isHidden,
+            isDraft: isHidden,
+            title: n.title || 'Untitled',
+            folderId: n.folderId || null,
+            bookmarked: Boolean(n.bookmarked),
+            updatedAt: n.updatedAt || Date.now(),
+            content: typeof n.content === 'string' ? n.content : ''
+          };
+        });
         if (typeof data.sortOrder === 'string' && ['manual', 'asc', 'desc', 'recent'].includes(data.sortOrder)) {
           wsVault.sortOrder = data.sortOrder;
         }
@@ -2513,19 +2615,23 @@ async function wsPushVaultToR2(useKeepalive = false) {
     if (!accessToken) return;
     const payload = {
       sortOrder: wsVault.sortOrder || 'manual',
-      folders: wsVault.folders.map(f => ({ id: f.id, name: f.name, collapsed: Boolean(f.collapsed) })),
-      notes: wsVault.notes.map(n => ({
-        id: n.id,
-        zettelId: typeof n.zettelId === 'string' ? n.zettelId.trim() : '',
-        zettelType: wsNormalizeZettelType(n.zettelType),
-        source: typeof n.source === 'string' ? n.source.trim() : '',
-        isDraft: Boolean(n.isDraft),
-        title: n.title,
-        folderId: n.folderId || null,
-        bookmarked: Boolean(n.bookmarked),
-        updatedAt: n.updatedAt || Date.now(),
-        content: n.content || ''
-      }))
+      folders: wsVault.folders.map(f => ({ id: f.id, name: f.name, collapsed: Boolean(f.collapsed), hidden: Boolean(f.hidden) })),
+      notes: wsVault.notes.map(n => {
+        const isHidden = Boolean(n.hidden || n.isDraft);
+        return {
+          id: n.id,
+          zettelId: typeof n.zettelId === 'string' ? n.zettelId.trim() : '',
+          zettelType: wsNormalizeZettelType(n.zettelType),
+          source: typeof n.source === 'string' ? n.source.trim() : '',
+          hidden: isHidden,
+          isDraft: isHidden,
+          title: n.title,
+          folderId: n.folderId || null,
+          bookmarked: Boolean(n.bookmarked),
+          updatedAt: n.updatedAt || Date.now(),
+          content: n.content || ''
+        };
+      })
     };
     const bodyStr = JSON.stringify(payload);
     wsVaultDirtyForCloud = false;
@@ -3246,18 +3352,23 @@ function wsBuildSidebarHtml(vault, canEdit) {
              >···</button>`)
       : `<span class="font-mono-code text-[10px] text-white/25 mr-0.5">${folderNotes.length}</span>`;
 
+    const folderHiddenBadge = (canEdit && folder.hidden)
+      ? `<span class="ws-tree-badge is-draft" title="Entire folder hidden from visitors">🔒 HIDDEN</span>`
+      : '';
+
     return `
       <div>
         <div
           data-ws-folder-id="${folder.id}"
           ${canEdit ? `draggable="true" ondragstart="wsHandleFolderDragStart(event, '${folder.id}', this)" ondragend="wsHandleTreeDragEnd()" oncontextmenu="wsShowContextMenu(event, 'folder', '${folder.id}')" ondragover="wsHandleFolderDragOver(event, '${folder.id}', this)" ondragleave="wsClearDropHighlight(this)" ondrop="wsHandleFolderDrop(event, '${folder.id}', this)"` : 'draggable="false"'}
           onclick="wsToggleFolder('${folder.id}')"
-          class="ws-tree-item"
+          class="ws-tree-item ${folder.hidden ? 'is-tree-hidden' : ''}"
         >
           <svg class="w-3 h-3 text-white/40 shrink-0 transition-transform ${folder.collapsed ? '' : 'rotate-90'}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
             <polyline points="9 18 15 12 9 6"></polyline>
           </svg>
           ${folderLabelHtml}
+          ${folderHiddenBadge}
           ${folderRightControls}
         </div>
         ${childrenHtml}
@@ -3305,7 +3416,10 @@ function wsBuildNoteTreeItemHtml(vault, note, canEdit, siblingIdx = 0, siblingCo
     ? `<span class="text-[10px] text-[#e4d4a7] shrink-0" title="Starred">★</span>`
     : '';
   const zType = wsNormalizeZettelType(note.zettelType);
-  const treeBadges = `${note.isDraft ? `<span class="ws-tree-badge is-draft">DRAFT</span>` : ''}${zType === 'hub' ? `<span class="ws-tree-badge is-hub">HUB</span>` : ''}`;
+  const selfHidden = Boolean(note.hidden || note.isDraft);
+  const folderHidden = Boolean(!selfHidden && note.folderId && wsIsFolderHidden(note.folderId, vault));
+  const noteIsHidden = selfHidden || folderHidden;
+  const treeBadges = `${selfHidden ? `<span class="ws-tree-badge is-draft">🔒 HIDDEN</span>` : (folderHidden ? `<span class="ws-tree-badge is-draft">🔒 FOLDER</span>` : '')}${zType === 'hub' ? `<span class="ws-tree-badge is-hub">HUB</span>` : ''}`;
 
   const noteRightControls = canEdit
     ? (wsReorderMode
@@ -3327,7 +3441,7 @@ function wsBuildNoteTreeItemHtml(vault, note, canEdit, siblingIdx = 0, siblingCo
       data-ws-note-id="${note.id}"
       ${canEdit ? `draggable="true" ondragstart="wsHandleNoteDragStart(event, '${note.id}', this)" ondragend="wsHandleTreeDragEnd()" ondragover="wsHandleNoteDragOver(event, '${note.id}', this)" ondragleave="wsClearDropHighlight(this)" ondrop="wsHandleNoteDrop(event, '${note.id}', this)" oncontextmenu="wsShowContextMenu(event, 'note', '${note.id}')"` : 'draggable="false"'}
       onclick="wsOpenNote('${note.id}')"
-      class="ws-tree-item ${isAct ? 'is-active' : ''}"
+      class="ws-tree-item ${isAct ? 'is-active' : ''} ${noteIsHidden ? 'is-tree-hidden' : ''}"
     >
       <svg class="w-3.5 h-3.5 text-white/35 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
         <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
@@ -3571,10 +3685,10 @@ function wsBuildEditorPaneHtml(vault, activeNote, canEdit) {
       <div class="ws-zettel-meta-bar">
         <button
           type="button"
-          onclick="wsToggleNoteDraft('${activeNote.id}')"
-          title="Draft notes are hidden from visitors until published"
-          class="ws-zettel-vis-btn ${activeNote.isDraft ? 'is-draft' : 'is-public'}"
-        >${activeNote.isDraft ? 'Draft · Private' : 'Public'}</button>
+          onclick="wsToggleNoteHidden('${activeNote.id}')"
+          title="Hidden notes are removed at the backend for visitors"
+          class="ws-zettel-vis-btn ${wsIsNoteHidden(activeNote, vault) ? 'is-draft' : 'is-public'}"
+        >${(activeNote.hidden || activeNote.isDraft) ? '🔒 Hidden · Only Me' : (wsIsFolderHidden(activeNote.folderId, vault) ? '🔒 Hidden via Folder' : '👁 Public')}</button>
         <select
           aria-label="Card Type"
           title="Zettelkasten Card Type"
@@ -4239,6 +4353,7 @@ function wsFollowWikilink(targetTitle) {
     zettelId: '',
     zettelType: 'permanent',
     source: '',
+    hidden: false,
     isDraft: false,
     title: clean,
     folderId: null,
@@ -4995,6 +5110,7 @@ function wsCreateNote(folderId = null) {
     zettelId: '',
     zettelType: 'permanent',
     source: '',
+    hidden: false,
     isDraft: false,
     title,
     folderId: folderId || null,
@@ -5051,7 +5167,8 @@ function wsCommitNewFolder(rawName) {
     vault.folders.push({
       id: `ws-f-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       name,
-      collapsed: false
+      collapsed: false,
+      hidden: false
     });
     wsSaveVault(true);
   }
@@ -5307,6 +5424,9 @@ function wsShowContextMenu(event, type, id) {
       <button type="button" onclick="wsHideContextMenu(); wsToggleBookmark('${id}')" class="w-full text-left px-3 py-2 rounded-lg hover:bg-white/[0.08] text-[#e4d4a7] flex items-center gap-2 cursor-pointer">
         <span>${note.bookmarked ? '☆' : '★'}</span><span>${note.bookmarked ? 'Remove Bookmark' : 'Bookmark'}</span>
       </button>
+      <button type="button" onclick="wsHideContextMenu(); wsToggleNoteHidden('${id}')" class="w-full text-left px-3 py-2 rounded-lg hover:bg-white/[0.08] text-amber-300 flex items-center gap-2 cursor-pointer">
+        <span>${(note.hidden || note.isDraft) ? '👁' : '🔒'}</span><span>${(note.hidden || note.isDraft) ? 'Unhide Note (Public)' : 'Hide Note (Only Me)'}</span>
+      </button>
       <div class="my-1 border-t border-white/10"></div>
       <button type="button" onclick="wsHideContextMenu(); wsDeleteNote('${id}')" class="w-full text-left px-3 py-2 rounded-lg hover:bg-rose-500/20 text-rose-300 flex items-center gap-2 cursor-pointer">
         <span>🗑</span><span>Delete Note</span>
@@ -5314,6 +5434,8 @@ function wsShowContextMenu(event, type, id) {
     `;
   } else {
     const folders = wsSortFolders(vault.folders);
+    const folderObj = folders.find(f => f.id === id);
+    const isFolderHidden = Boolean(folderObj && folderObj.hidden);
     const fIdx = folders.findIndex(f => f.id === id);
     const canUp = fIdx > 0;
     const canDown = fIdx >= 0 && fIdx < folders.length - 1;
@@ -5327,6 +5449,9 @@ function wsShowContextMenu(event, type, id) {
       <div class="my-1 border-t border-white/10"></div>
       <button type="button" onclick="wsHideContextMenu(); wsCreateNote('${id}')" class="w-full text-left px-3 py-2 rounded-lg hover:bg-white/[0.08] text-[#e4d4a7] flex items-center gap-2 cursor-pointer">
         <span>＋</span><span>New Note Here</span>
+      </button>
+      <button type="button" onclick="wsHideContextMenu(); wsToggleFolderHidden('${id}')" class="w-full text-left px-3 py-2 rounded-lg hover:bg-white/[0.08] text-amber-300 flex items-center gap-2 cursor-pointer">
+        <span>${isFolderHidden ? '👁' : '🔒'}</span><span>${isFolderHidden ? 'Unhide Folder (Public)' : 'Hide Folder (All Notes)'}</span>
       </button>
       <button type="button" onclick="wsStartInlineRename('folder', '${id}')" class="w-full text-left px-3 py-2 rounded-lg hover:bg-white/[0.08] text-white/85 flex items-center gap-2 cursor-pointer">
         <span>✎</span><span>Rename Folder</span>

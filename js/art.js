@@ -17,6 +17,8 @@ let lastProgressPaintMs = 0;
 let selectedVinylAudioFile = null;
 let selectedVinylCoverFile = null;
 let selectedArtMood = 'ALL';
+let artHiddenOnly = false;
+let newVinylHidden = false;
 let artGenresExpanded = false;
 let artGenreManagerOpen = false;
 let artEditingMoodTarget = '';
@@ -57,15 +59,21 @@ let artWheelSuppressClickUntil = 0;
 
 function getVisibleArtTracks() {
   if (!Array.isArray(artVinylTracks) || artVinylTracks.length === 0) return [];
+  const basePool = isAuthorAuthenticated
+    ? artVinylTracks.slice()
+    : artVinylTracks.filter(t => t && !t.hidden);
+  if (isAuthorAuthenticated && artHiddenOnly) {
+    return basePool.filter(t => Boolean(t && t.hidden));
+  }
   const selectedLower = selectedArtMood === 'ALL' ? 'ALL' : String(selectedArtMood || '').trim().toLowerCase();
-  if (selectedLower === 'ALL') return artVinylTracks.slice();
+  if (selectedLower === 'ALL') return basePool;
   const stats = getArtMoodStats();
   const match = stats.find(item => item.key === selectedLower);
   if (!match) {
     selectedArtMood = 'ALL';
-    return artVinylTracks.slice();
+    return basePool;
   }
-  return artVinylTracks.filter(t => String((t && t.mood) || '').trim().replace(/\s+/g, ' ').toLowerCase() === match.key);
+  return basePool.filter(t => String((t && t.mood) || '').trim().replace(/\s+/g, ' ').toLowerCase() === match.key);
 }
 
 function getEffectiveArtLayoutMode() {
@@ -223,9 +231,45 @@ function getArtTrackForRulerAccent() {
 
 function setArtMoodFilter(mood) {
   selectedArtMood = mood ? String(mood).trim() : 'ALL';
+  artHiddenOnly = false;
   if (currentView === 'chapter' && activeBookId === 'art') {
     renderChapterContent('art');
     setTimeout(() => syncButterflyToCloseButton(false), 60);
+  }
+}
+
+function toggleArtHiddenFilter() {
+  if (!isAuthorAuthenticated) return;
+  artHiddenOnly = !artHiddenOnly;
+  if (artHiddenOnly) {
+    selectedArtMood = 'ALL';
+    artGenresExpanded = false;
+  }
+  if (currentView === 'chapter' && activeBookId === 'art') {
+    renderChapterContent('art');
+    setTimeout(() => syncButterflyToCloseButton(false), 60);
+  }
+}
+
+async function toggleArtTrackHidden(trackId) {
+  if (!ensureSupabaseClient() || !isAuthorAuthenticated || !trackId) return;
+  const target = artVinylTracks.find(t => String(t.id) === String(trackId));
+  if (!target) return;
+  const nextHidden = !Boolean(target.hidden);
+  const updatedTracks = artVinylTracks.map(t =>
+    String(t.id) === String(trackId) ? { ...t, hidden: nextHidden } : t
+  );
+  try {
+    await saveArtVinylCatalogToR2(updatedTracks);
+    artVinylTracks = updatedTracks;
+    if (artHiddenOnly && !artVinylTracks.some(t => Boolean(t && t.hidden))) {
+      artHiddenOnly = false;
+    }
+    renderChapterContent('art');
+    syncTopCapsuleVisuals();
+    setTimeout(() => syncButterflyToCloseButton(false), 60);
+  } catch (err) {
+    console.error('Toggle track visibility failed:', err);
   }
 }
 
@@ -656,6 +700,8 @@ function buildArtDiscLabelMarkup(track) {
 function buildArtAdminMenuHtml(trackId, alignUp = false) {
   if (!isAuthorAuthenticated) return '';
   const isOpen = artOpenMenuTrackId === trackId;
+  const track = artVinylTracks.find(t => String(t.id) === String(trackId));
+  const isHidden = Boolean(track && track.hidden);
   return `
     <div class="art-more-wrap">
       <button
@@ -672,6 +718,9 @@ function buildArtAdminMenuHtml(trackId, alignUp = false) {
         </svg>
       </button>
       <div class="art-more-popover ${isOpen ? 'is-open' : ''} ${alignUp ? 'is-up' : ''}" data-menu-track-id="${trackId}">
+        <button type="button" class="art-more-item" onclick="closeArtTrackMenus(); toggleArtTrackHidden('${trackId}')">
+          ${isHidden ? '👁 Unhide Track' : '🔒 Hide Track'}
+        </button>
         <button type="button" class="art-more-item" onclick="closeArtTrackMenus(); toggleEditVinylReview('${trackId}')">
           Edit Track
         </button>
@@ -722,6 +771,10 @@ function buildArtInlineEditorHtml(track) {
         <label class="art-toolbar-pill cursor-pointer">
           <span>Replace Cover</span>
           <input type="file" accept="image/*" onchange="handleEditVinylCoverPick(event, '${track.id}')" class="hidden" />
+        </label>
+        <label class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-white/12 bg-white/[0.04] text-[11px] font-mono-code text-amber-300/90 cursor-pointer">
+          <input id="vinyl-inline-hidden-editor-${track.id}" type="checkbox" ${track.hidden ? 'checked' : ''} class="accent-amber-400" />
+          <span>🔒 Hidden (Only Me)</span>
         </label>
         <span id="vinyl-edit-cover-name-${track.id}" class="art-muted-meta truncate"></span>
       </div>
@@ -931,6 +984,7 @@ function buildArtCoverFlowMetaHtml(track, idx, total) {
         <div class="art-cf-subline">
           <span class="art-cf-artist">${safeArtist}</span>
           ${safeMood ? `<span class="art-genre-badge">${safeMood}</span>` : ''}
+          ${track.hidden && isAuthorAuthenticated ? `<span class="rudy-hidden-badge">🔒 Hidden</span>` : ''}
         </div>
       </div>
       <div class="art-cf-actions">
@@ -982,6 +1036,7 @@ function buildArtHtml() {
     selectedArtMood = 'ALL';
   }
   const activeMoodKey = matchedMoodItem ? matchedMoodItem.key : 'ALL';
+  const hiddenArtCount = isAuthorAuthenticated ? artVinylTracks.filter(t => Boolean(t && t.hidden)).length : 0;
   const visibleTracks = getVisibleArtTracks();
 
   const adminToolbarControlsHtml = isAuthorAuthenticated
@@ -1016,8 +1071,15 @@ function buildArtHtml() {
         <button
           type="button"
           onclick="setArtMoodFilter('ALL')"
-          class="art-toolbar-pill ${activeMoodKey === 'ALL' ? 'is-active' : ''}"
+          class="art-toolbar-pill ${activeMoodKey === 'ALL' && !artHiddenOnly ? 'is-active' : ''}"
         >All</button>
+        ${isAuthorAuthenticated && (hiddenArtCount > 0 || artHiddenOnly) ? `
+          <button
+            type="button"
+            onclick="toggleArtHiddenFilter()"
+            class="art-toolbar-pill ${artHiddenOnly ? 'is-hidden-filter-active' : ''}"
+          >🔒 Hidden (${hiddenArtCount})</button>
+        ` : ''}
         ${artMoodStats.length > 0 ? `
           <button
             type="button"
@@ -1132,6 +1194,10 @@ function buildArtHtml() {
               <span>Cover Art</span>
               <input id="vinyl-cover-file" type="file" accept="image/*" onchange="handleVinylCoverPick(event)" class="hidden" />
             </label>
+            <label class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border border-white/12 bg-white/[0.04] text-[11px] font-mono-code text-amber-300/90 cursor-pointer">
+              <input type="checkbox" ${newVinylHidden ? 'checked' : ''} onchange="newVinylHidden = this.checked" class="accent-amber-400" />
+              <span>🔒 Only Me</span>
+            </label>
           </div>
           <button id="btn-publish-vinyl" type="button" onclick="publishNewVinylTrack()" class="art-play-pill cursor-pointer">
             Publish Vinyl
@@ -1193,7 +1259,7 @@ function buildArtHtml() {
             data-cf-idx="${idx}"
             data-vinyl-card="${track.id}"
             onclick="artHandleCoverFlowCardClick(${idx}, '${track.id}')"
-            class="art-cf-card ${idx === focusIdx ? 'is-cf-center' : ''} ${isInPlayer ? 'is-in-player' : ''} ${isThisSpinning ? 'is-playing' : ''}"
+            class="art-cf-card ${idx === focusIdx ? 'is-cf-center' : ''} ${isInPlayer ? 'is-in-player' : ''} ${isThisSpinning ? 'is-playing' : ''} ${track.hidden && isAuthorAuthenticated ? 'is-art-hidden' : ''}"
           >
             <div class="art-cf-disc-stage vinyl-stage">
               <div class="vinyl-disc-wrap peek-disc">
@@ -1261,7 +1327,7 @@ function buildArtHtml() {
             data-art-wheel-idx="${idx}"
             data-vinyl-card="${track.id}"
             onclick="artHandleWheelCardClick(${idx}, '${track.id}', event)"
-            class="art-wheel-card ${idx === focusIdx ? 'is-wheel-center' : ''} ${isInPlayer ? 'is-in-player' : ''} ${isThisSpinning ? 'is-playing' : ''} ${isEditingThis ? 'is-editing-card' : ''}"
+            class="art-wheel-card ${idx === focusIdx ? 'is-wheel-center' : ''} ${isInPlayer ? 'is-in-player' : ''} ${isThisSpinning ? 'is-playing' : ''} ${isEditingThis ? 'is-editing-card' : ''} ${track.hidden && isAuthorAuthenticated ? 'is-art-hidden' : ''}"
           >
             <div class="art-wheel-tab-row">
               <span class="art-wheel-tab-thumb" style="background:${fallbackGrad};">${miniCover}</span>
@@ -1299,7 +1365,10 @@ function buildArtHtml() {
               <div class="art-wheel-info">
                 <h3 class="art-wheel-title">${safeTitle}</h3>
                 <p class="art-wheel-artist">${safeArtist}</p>
-                ${safeMood ? `<span class="art-genre-badge">${safeMood}</span>` : ''}
+                <div class="flex flex-wrap items-center gap-1.5">
+                  ${safeMood ? `<span class="art-genre-badge">${safeMood}</span>` : ''}
+                  ${track.hidden && isAuthorAuthenticated ? `<span class="rudy-hidden-badge">🔒 Hidden</span>` : ''}
+                </div>
                 <div class="art-wheel-actions">
                   <button
                     type="button"
@@ -2452,16 +2521,23 @@ function syncArtShelfPlayingState() {
   syncArtReviewModalPlayState();
 }
 
-async function fetchArtVinylCatalog() {
+async function fetchArtVinylCatalog(force = false) {
   hasFetchedArtCatalog = true;
   try {
-    const res = await fetch(`${R2_UPLOAD_ENDPOINT}/art-music`, { cache: 'no-store' });
+    const token = typeof getAuthorAccessTokenSafe === 'function' ? await getAuthorAccessTokenSafe() : '';
+    const res = await fetch(`${R2_UPLOAD_ENDPOINT}/art-music`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      cache: 'no-store'
+    });
     if (!res.ok) return;
     const data = await res.json();
     if (Array.isArray(data)) {
-      artVinylTracks = data;
+      artVinylTracks = isAuthorAuthenticated ? data : data.filter(t => t && !t.hidden);
       if (!activeVinylId && artVinylTracks.length > 0) {
         activeVinylId = artVinylTracks[0].id;
+      }
+      if (activeVinylId && !artVinylTracks.some(t => t && t.id === activeVinylId)) {
+        activeVinylId = artVinylTracks[0] ? artVinylTracks[0].id : null;
       }
       syncTopCapsuleVisuals();
       if (currentView === 'chapter' && activeBookId === 'art') {
@@ -2617,6 +2693,7 @@ async function publishNewVinylTrack() {
       coverUrl: coverUpload.url || '',
       coverKey: coverUpload.key || '',
       accent: palette[artVinylTracks.length % palette.length],
+      hidden: Boolean(newVinylHidden),
       createdAt: new Date().toISOString()
     };
 
@@ -2624,6 +2701,7 @@ async function publishNewVinylTrack() {
     await saveArtVinylCatalogToR2(updatedCatalog);
 
     artVinylTracks = updatedCatalog;
+    newVinylHidden = false;
     if (!isVinylPlaying) {
       activeVinylId = newTrack.id;
     }
@@ -2827,6 +2905,8 @@ async function saveEditedVinylReview(trackId) {
   const updatedArtist = artistInp && artistInp.value.trim() ? artistInp.value.trim() : 'Curated by Rudy';
   const updatedMood = resolveCanonicalArtMood(moodInp ? moodInp.value : '');
   const updatedReview = editor.value.trim();
+  const hiddenChk = document.getElementById(`vinyl-inline-hidden-editor-${trackId}`);
+  const updatedHidden = hiddenChk ? Boolean(hiddenChk.checked) : Boolean(existingTrack.hidden);
 
   if (saveBtn) {
     saveBtn.disabled = true;
@@ -2854,7 +2934,8 @@ async function saveEditedVinylReview(trackId) {
             mood: updatedMood,
             review: updatedReview,
             coverUrl: newCoverUrl,
-            coverKey: newCoverKey
+            coverKey: newCoverKey,
+            hidden: updatedHidden
           }
         : t
     );

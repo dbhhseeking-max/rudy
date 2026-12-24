@@ -1666,10 +1666,11 @@ async function handleRunFullSiteBackupZip() {
       accessToken = sData && sData.session ? sData.session.access_token : '';
     }
 
+    const authHeaders = accessToken ? { Authorization: `Bearer ${accessToken}` } : {};
     setStatus('Fetching Notes vault...');
     let notesVault = { folders: [], notes: [] };
     try {
-      const wRes = await fetch(`${R2_UPLOAD_ENDPOINT}/work-notes`, { cache: 'no-store' });
+      const wRes = await fetch(`${R2_UPLOAD_ENDPOINT}/work-notes`, { headers: authHeaders, cache: 'no-store' });
       if (wRes.ok) {
         const d = await wRes.json();
         if (d && Array.isArray(d.notes) && Array.isArray(d.folders)) notesVault = d;
@@ -1692,9 +1693,9 @@ async function handleRunFullSiteBackupZip() {
     let friendsData = {};
     try {
       const [aRes, cRes, fRes] = await Promise.all([
-        fetch(`${R2_UPLOAD_ENDPOINT}/art-music`, { cache: 'no-store' }).catch(() => null),
+        fetch(`${R2_UPLOAD_ENDPOINT}/art-music`, { headers: authHeaders, cache: 'no-store' }).catch(() => null),
         fetch(`${R2_UPLOAD_ENDPOINT}/site-config`, { cache: 'no-store' }).catch(() => null),
-        fetch(`${R2_UPLOAD_ENDPOINT}/friends`, { cache: 'no-store' }).catch(() => null)
+        fetch(`${R2_UPLOAD_ENDPOINT}/friends`, { headers: authHeaders, cache: 'no-store' }).catch(() => null)
       ]);
       if (aRes && aRes.ok) artData = await aRes.json().catch(() => artData);
       if (cRes && cRes.ok) siteCfg = await cRes.json().catch(() => siteCfg);

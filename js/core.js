@@ -63,7 +63,7 @@ function ensureSupabaseClient() {
   return supabaseClient;
 }
 
-const SITE_ASSET_VERSION = '20261223-13';
+const SITE_ASSET_VERSION = '20261224-3';
 const FEATURE_SCRIPT_URLS = {
   friends: `./js/friends.js?v=${SITE_ASSET_VERSION}`,
   moment: `./js/moment.js?v=${SITE_ASSET_VERSION}`,
@@ -907,13 +907,27 @@ function extractMomentThumbnailsFromRawRows(rows, limit = 3) {
   } catch (_e) {}
 })();
 
+async function getAuthorAccessTokenSafe() {
+  if (!isAuthorAuthenticated) return '';
+  const client = typeof ensureSupabaseClient === 'function' ? ensureSupabaseClient() : null;
+  if (!client) return '';
+  try {
+    const { data } = await client.auth.getSession();
+    return (data && data.session && data.session.access_token) ? data.session.access_token : '';
+  } catch (_e) {
+    return '';
+  }
+}
+
 async function fetchProfileHeatmapMomentsIndex(forceRefresh = false) {
   if (hasStartedHeatmapIndexFetch && !forceRefresh) return;
   hasStartedHeatmapIndexFetch = true;
   try {
+    const accessToken = await getAuthorAccessTokenSafe();
     const cutoffIso = new Date(Date.now() - 115 * 86400000).toISOString();
     const rows = await fetchSupabaseRestFast(
-      `moments?select=id,created_at,media_urls,media_type&created_at=gte.${encodeURIComponent(cutoffIso)}&order=created_at.desc`
+      `moments?select=id,created_at,media_urls,media_type&created_at=gte.${encodeURIComponent(cutoffIso)}&order=created_at.desc`,
+      accessToken
     );
     if (Array.isArray(rows)) {
       profileHeatmapMomentsIndex = rows
@@ -925,7 +939,8 @@ async function fetchProfileHeatmapMomentsIndex(forceRefresh = false) {
       let nextThumbs = extractMomentThumbnailsFromRawRows(rows, 3);
       if (nextThumbs.length === 0) {
         const recentMediaRows = await fetchSupabaseRestFast(
-          'moments?select=created_at,media_urls,media_type&order=created_at.desc&limit=12'
+          'moments?select=created_at,media_urls,media_type&order=created_at.desc&limit=12',
+          accessToken
         ).catch(() => null);
         if (Array.isArray(recentMediaRows)) {
           nextThumbs = extractMomentThumbnailsFromRawRows(recentMediaRows, 3);
@@ -1125,8 +1140,12 @@ async function handleAuthorLoginSubmit(event) {
       document.getElementById('author-password-input').value = '';
       closeAuthorLoginModal(false, true);
       await loadFeatureModule('moment').catch(() => {});
+      if (typeof fetchProfileHeatmapMomentsIndex === 'function') fetchProfileHeatmapMomentsIndex(true);
+      if (typeof fetchLiveMoments === 'function') await fetchLiveMoments();
       if (typeof fetchMomentComments === 'function') await fetchMomentComments();
       if (typeof fetchFriendsList === 'function') fetchFriendsList(true);
+      if (typeof wsFetchVaultFromR2 === 'function') wsFetchVaultFromR2(true);
+      if (typeof fetchArtVinylCatalog === 'function') fetchArtVinylCatalog(true);
       await switchChapterDirectly('moment');
     }
   } catch (err) {
@@ -1148,6 +1167,20 @@ async function handleAuthorLogout() {
   if (typeof selectedMomentFiles !== 'undefined') selectedMomentFiles = [];
   if (typeof revokeComposerPreviewUrls === 'function') revokeComposerPreviewUrls();
   if (typeof handleFriendsAuthLogout === 'function') handleFriendsAuthLogout();
+  // Reset admin-only filters and purge cached admin data from browser storage
+  if (typeof activeMomentHiddenOnly !== 'undefined') activeMomentHiddenOnly = false;
+  if (typeof artHiddenOnly !== 'undefined') artHiddenOnly = false;
+  if (typeof zkOpenDrawerId !== 'undefined' && zkOpenDrawerId === '__hidden__') zkOpenDrawerId = '__all__';
+  try { localStorage.removeItem(MOMENTS_CACHE_KEY); } catch (_e) {}
+  try {
+    const vaultKey = typeof WS_VAULT_STORAGE_KEY !== 'undefined' ? WS_VAULT_STORAGE_KEY : 'rudy_obsidian_vault_v2';
+    localStorage.removeItem(vaultKey);
+  } catch (_e) {}
+  if (typeof wsVault !== 'undefined') wsVault = null;
+  if (typeof fetchProfileHeatmapMomentsIndex === 'function') fetchProfileHeatmapMomentsIndex(true);
+  if (typeof fetchLiveMoments === 'function') await fetchLiveMoments();
+  if (typeof wsFetchVaultFromR2 === 'function') await wsFetchVaultFromR2(true);
+  if (typeof fetchArtVinylCatalog === 'function') await fetchArtVinylCatalog(true);
   if (typeof fetchMomentComments === 'function') await fetchMomentComments();
   if (currentView === 'chapter' && activeBookId) {
     renderChapterContent(activeBookId);
@@ -1169,8 +1202,12 @@ async function initSupabaseSession() {
     isAuthorAuthenticated = Boolean(data && data.session);
     if (typeof syncButterflyBubbleUi === 'function') syncButterflyBubbleUi();
     if (isAuthorAuthenticated) {
+      if (typeof fetchProfileHeatmapMomentsIndex === 'function') fetchProfileHeatmapMomentsIndex(true);
+      if (typeof hasStartedMomentsFetch !== 'undefined' && hasStartedMomentsFetch && typeof fetchLiveMoments === 'function') fetchLiveMoments();
       if (typeof fetchMomentComments === 'function') fetchMomentComments();
       if (typeof fetchFriendsList === 'function') fetchFriendsList(true);
+      if (typeof wsFetchVaultFromR2 === 'function') wsFetchVaultFromR2(true);
+      if (typeof fetchArtVinylCatalog === 'function') fetchArtVinylCatalog(true);
       if (currentView === 'chapter' && activeBookId) {
         renderChapterContent(activeBookId);
       }

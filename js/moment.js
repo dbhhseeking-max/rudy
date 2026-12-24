@@ -22,6 +22,8 @@ let compressMomentVideoDesktop = false;
 // Filter, Pagination, Draft, Note Embed & Deep-Link State
 let activeMomentTagFilter = 'ALL';
 let activeMomentPendingOnly = false;
+let activeMomentHiddenOnly = false;
+let composerMomentHidden = false;
 let momentVisibleLimit = MOMENT_PAGE_SIZE;
 let momentUnpinnedOffset = 0;
 let momentHasMoreOnServer = true;
@@ -157,10 +159,11 @@ function saveMomentComposerDraft(partial = null) {
       linkedNoteIds: Array.isArray(composerLinkedNoteIds) ? [...composerLinkedNoteIds] : [],
       linkedNoteId: composerLinkedNoteIds[0] || '',
       linkedTrackId: composerLinkedTrackId || '',
+      isHidden: Boolean(composerMomentHidden),
       storage: selectedMomentStorage,
       ghFolder: selectedMomentGhFolder
     };
-    if (!next.text.trim() && next.linkedNoteIds.length === 0 && !next.linkedTrackId && !(next.tag || '').trim()) {
+    if (!next.text.trim() && next.linkedNoteIds.length === 0 && !next.linkedTrackId && !(next.tag || '').trim() && !next.isHidden) {
       localStorage.removeItem(MOMENT_COMPOSER_DRAFT_KEY);
     } else {
       localStorage.setItem(MOMENT_COMPOSER_DRAFT_KEY, JSON.stringify(next));
@@ -182,6 +185,7 @@ function resetMomentComposerDraftUi() {
   composerLinkedTrackId = '';
   composerTrackPickerOpen = false;
   composerTrackSearch = '';
+  composerMomentHidden = false;
   const textEl = document.getElementById('new-moment-text');
   const tagEl = document.getElementById('new-moment-tag');
   if (textEl) textEl.value = '';
@@ -205,6 +209,7 @@ function applyComposerDraftIfNeeded() {
   if (!composerLinkedTrackId && draft.linkedTrackId) {
     composerLinkedTrackId = String(draft.linkedTrackId);
   }
+  composerMomentHidden = Boolean(draft.isHidden);
   if (draft.storage === 'github' || draft.storage === 'r2') {
     selectedMomentStorage = draft.storage;
   }
@@ -326,7 +331,8 @@ function sortMomentsPosts(posts) {
  * Returns cloud-synced Supabase moments (pinned first, then newest first).
  */
 function getAllMomentsPosts() {
-  return sortMomentsPosts([...liveMomentsPosts, ...MOMENTS_POSTS]);
+  const combined = sortMomentsPosts([...liveMomentsPosts, ...MOMENTS_POSTS]);
+  return isAuthorAuthenticated ? combined : combined.filter(p => !p.isHidden);
 }
 
 /**
@@ -519,9 +525,30 @@ function toggleMomentPendingFilter() {
   activeMomentPendingOnly = !activeMomentPendingOnly;
   if (activeMomentPendingOnly) {
     activeMomentTagFilter = 'ALL';
+    activeMomentHiddenOnly = false;
     momentViewMode = 'timeline';
   }
   momentVisibleLimit = MOMENT_PAGE_SIZE;
+  renderChapterContent('moment');
+  setTimeout(() => syncButterflyToCloseButton(false), 60);
+}
+
+function toggleMomentHiddenFilter() {
+  if (!isAuthorAuthenticated) return;
+  activeMomentHiddenOnly = !activeMomentHiddenOnly;
+  if (activeMomentHiddenOnly) {
+    activeMomentPendingOnly = false;
+    activeMomentTagFilter = 'ALL';
+    momentViewMode = 'timeline';
+  }
+  momentVisibleLimit = MOMENT_PAGE_SIZE;
+  renderChapterContent('moment');
+  setTimeout(() => syncButterflyToCloseButton(false), 60);
+}
+
+function toggleComposerMomentHidden() {
+  composerMomentHidden = !composerMomentHidden;
+  saveMomentComposerDraft();
   renderChapterContent('moment');
   setTimeout(() => syncButterflyToCloseButton(false), 60);
 }
@@ -533,8 +560,10 @@ async function loadMoreMoments() {
     momentIsFetchingMore = true;
     renderChapterContent('moment');
     try {
+      const accessToken = typeof getAuthorAccessTokenSafe === 'function' ? await getAuthorAccessTokenSafe() : '';
       const moreRows = await fetchSupabaseRestFast(
-        `moments?select=*&or=(is_pinned.is.null,is_pinned.eq.false)&order=created_at.desc&limit=${MOMENT_PAGE_SIZE}&offset=${momentUnpinnedOffset}`
+        `moments?select=*&or=(is_pinned.is.null,is_pinned.eq.false)&order=created_at.desc&limit=${MOMENT_PAGE_SIZE}&offset=${momentUnpinnedOffset}`,
+        accessToken
       );
       if (Array.isArray(moreRows)) {
         momentUnpinnedOffset += moreRows.length;
@@ -562,7 +591,8 @@ async function fetchAllRemainingMomentsHistory() {
   momentIsFetchingMore = true;
   renderChapterContent('moment');
   try {
-    const allRows = await fetchSupabaseRestFast('moments?select=*&order=created_at.desc');
+    const accessToken = typeof getAuthorAccessTokenSafe === 'function' ? await getAuthorAccessTokenSafe() : '';
+    const allRows = await fetchSupabaseRestFast('moments?select=*&order=created_at.desc', accessToken);
     if (Array.isArray(allRows)) {
       liveMomentsPosts = mapMomentRows(allRows);
       momentHasMoreOnServer = false;
@@ -900,7 +930,8 @@ function getMomentVaultNoteById(noteId) {
   const note = vault.notes.find(n => String(n.id) === String(noteId));
   if (!note) return null;
   const canSeeDrafts = typeof isAuthorAuthenticated !== 'undefined' && Boolean(isAuthorAuthenticated);
-  if (note.isDraft && !canSeeDrafts) return null;
+  const isHiddenNote = typeof wsIsNoteHidden === 'function' ? wsIsNoteHidden(note, vault) : Boolean(note.hidden || note.isDraft);
+  if (isHiddenNote && !canSeeDrafts) return null;
   const folder = Array.isArray(vault.folders) && note.folderId
     ? vault.folders.find(f => String(f.id) === String(note.folderId))
     : null;
@@ -914,7 +945,7 @@ function isMomentNoteHiddenDraft(noteId) {
   const vault = wsLoadVault();
   if (!vault || !Array.isArray(vault.notes)) return false;
   const note = vault.notes.find(n => String(n.id) === String(noteId));
-  return Boolean(note && note.isDraft);
+  return Boolean(note && (typeof wsIsNoteHidden === 'function' ? wsIsNoteHidden(note, vault) : (note.hidden || note.isDraft)));
 }
 
 function getMomentNoteExcerptMarkdown(mdContent, isExpanded) {
@@ -934,6 +965,7 @@ function buildMomentLinkedNoteCardHtml(noteId, momentKey, context = 'feed') {
   if (!match) {
     if (isMomentNoteHiddenDraft(noteId)) return '';
     const stillLoading = typeof wsHasFetchedCloudVault !== 'undefined' && !wsHasFetchedCloudVault;
+    if (!stillLoading && !isAuthorAuthenticated) return '';
     return `
       <div
         data-moment-note-slot="${safeNoteId}"
@@ -959,6 +991,7 @@ function buildMomentLinkedNoteCardHtml(noteId, momentKey, context = 'feed') {
     ? `openMomentDetailWithExpandedNote('${escapeHtmlSafely(momentKey)}', '${escapeHtmlSafely(note.id)}', event)`
     : `toggleMomentNoteExpand('${escapeHtmlSafely(expandKey)}')`;
 
+  const isLinkedNoteHidden = typeof wsIsNoteHidden === 'function' ? wsIsNoteHidden(note) : Boolean(note.hidden || note.isDraft);
   return `
     <div
       data-moment-note-slot="${safeNoteId}"
@@ -969,6 +1002,7 @@ function buildMomentLinkedNoteCardHtml(noteId, momentKey, context = 'feed') {
         <div class="min-w-0 flex items-center gap-2">
           <span class="text-[#0a84ff] text-xs shrink-0" aria-hidden="true">📒</span>
           <span class="font-serif-editorial text-base text-[#f3f1ec] truncate">${escapeHtmlSafely(note.title || 'Untitled Note')}</span>
+          ${isLinkedNoteHidden && isAuthorAuthenticated ? `<span class="rudy-hidden-badge shrink-0">🔒 Hidden</span>` : ''}
         </div>
         ${folderName ? `<span class="px-2 py-0.5 rounded-md bg-white/[0.06] border border-white/12 font-mono-code text-[10px] text-white/75 shrink-0">📁 ${escapeHtmlSafely(folderName)}</span>` : ''}
       </div>
@@ -1055,7 +1089,12 @@ function getPostLinkedNoteIds(post) {
 }
 
 function buildMomentLinkedNotesBlockHtml(noteIds, momentKey, context = 'feed') {
-  const ids = parseLinkedNoteIds(noteIds).filter(nid => !isMomentNoteHiddenDraft(nid));
+  const stillLoading = typeof wsHasFetchedCloudVault !== 'undefined' && !wsHasFetchedCloudVault;
+  const ids = parseLinkedNoteIds(noteIds).filter(nid => {
+    if (isMomentNoteHiddenDraft(nid)) return false;
+    if (!isAuthorAuthenticated && !stillLoading && !getMomentVaultNoteById(nid)) return false;
+    return true;
+  });
   if (ids.length === 0) return '';
   if (ids.length === 1) {
     const singleHtml = buildMomentLinkedNoteCardHtml(ids[0], momentKey, context);
@@ -1084,7 +1123,6 @@ function buildMomentLinkedNotesBlockHtml(noteIds, momentKey, context = 'feed') {
   const maxVisible = 4;
   const visibleIds = ids.slice(0, maxVisible);
   const hiddenCount = Math.max(0, ids.length - maxVisible);
-  const stillLoading = typeof wsHasFetchedCloudVault !== 'undefined' && !wsHasFetchedCloudVault;
 
   const cardsHtml = visibleIds.map((nid, idx) => {
     const match = getMomentVaultNoteById(nid);
@@ -1426,6 +1464,7 @@ function buildMomentLinkedTrackCardHtml(trackId, momentKey) {
   if (!track) {
     const stillLoading = typeof hasFetchedArtCatalog !== 'undefined' && !hasFetchedArtCatalog;
     if (stillLoading) ensureArtCatalogForMoments();
+    if (!stillLoading && !isAuthorAuthenticated) return '';
     return `
       <div
         data-moment-track-slot="${safeTrackId}"
@@ -1438,6 +1477,7 @@ function buildMomentLinkedTrackCardHtml(trackId, momentKey) {
       </div>
     `;
   }
+  if (track.hidden && !isAuthorAuthenticated) return '';
 
   const isInPlayer = typeof extractedVinylId !== 'undefined' && String(extractedVinylId) === String(track.id);
   const isThisPlaying = isInPlayer && typeof isVinylPlaying !== 'undefined' && Boolean(isVinylPlaying);
@@ -1480,6 +1520,7 @@ function buildMomentLinkedTrackCardHtml(trackId, momentKey) {
               : `<span class="text-[#0a84ff] text-xs shrink-0" aria-hidden="true">♪</span>`
             }
             <span class="font-serif-editorial text-[15px] text-[#f3f1ec] truncate">${safeTitle}</span>
+            ${track.hidden && isAuthorAuthenticated ? `<span class="rudy-hidden-badge shrink-0">🔒 Hidden</span>` : ''}
           </div>
           <div class="flex items-center gap-1.5 text-[11px] text-white/55 truncate mt-0.5">
             <span class="font-serif-editorial italic truncate">${safeArtist}</span>
@@ -1848,8 +1889,10 @@ async function openMomentDetail(momentId, event = null, options = {}) {
   const found = allPosts.some(p => String(p.dbId || '') === targetId);
   if (!found && !options.alreadyFetched) {
     try {
+      const accessToken = typeof getAuthorAccessTokenSafe === 'function' ? await getAuthorAccessTokenSafe() : '';
       const singleRows = await fetchSupabaseRestFast(
-        `moments?select=*&id=eq.${encodeURIComponent(targetId)}&limit=1`
+        `moments?select=*&id=eq.${encodeURIComponent(targetId)}&limit=1`,
+        accessToken
       );
       if (Array.isArray(singleRows) && singleRows.length > 0) {
         const mapped = mapMomentRows(singleRows);
@@ -1931,8 +1974,10 @@ async function focusMomentCardById(momentId, options = {}) {
   let targetIdx = allPosts.findIndex(p => String(p.dbId) === targetId);
   if (targetIdx === -1 && momentHasMoreOnServer) {
     try {
+      const accessToken = typeof getAuthorAccessTokenSafe === 'function' ? await getAuthorAccessTokenSafe() : '';
       const singleRows = await fetchSupabaseRestFast(
-        `moments?select=*&id=eq.${encodeURIComponent(targetId)}&limit=1`
+        `moments?select=*&id=eq.${encodeURIComponent(targetId)}&limit=1`,
+        accessToken
       );
       if (Array.isArray(singleRows) && singleRows.length > 0) {
         const mapped = mapMomentRows(singleRows);
@@ -2136,7 +2181,7 @@ async function cleanupMomentRemoteMedia(mediaUrls) {
 
 function formatSupabaseMomentMutationError(err) {
   const msg = String((err && (err.message || err.details || err.hint)) || 'Please check network.');
-  if (/is_pinned|pinned_at|linked_note_id|linked_track_id|column .* does not exist/i.test(msg)) {
+  if (/is_pinned|pinned_at|is_hidden|linked_note_id|linked_track_id|column .* does not exist/i.test(msg)) {
     return '数据库缺少新字段，请先在 Supabase SQL Editor 运行我发你的升级 SQL。';
   }
   if (/row-level security|permission denied|42501/i.test(msg)) {
@@ -2431,6 +2476,7 @@ function buildMomentDetailPageHtml(momentId, allPosts, canonicalTagMap) {
            class="js-moment-card-menu moment-card-menu ios-glass hidden absolute right-0 top-8 z-20 rounded-xl border border-white/15 p-1.5 shadow-2xl space-y-0.5"
          >
            <button type="button" onclick="togglePinMoment('${escapeHtmlSafely(post.dbId)}', this)" class="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-white/[0.07] font-mono-code text-[11px] text-[#0a84ff] transition cursor-pointer">${post.isPinned ? '📌 Unpin' : '📌 Pin to Top'}</button>
+           <button type="button" onclick="toggleHideMoment('${escapeHtmlSafely(post.dbId)}', this)" class="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-white/[0.07] font-mono-code text-[11px] text-amber-300 transition cursor-pointer">${post.isHidden ? '👁 Unhide (Public)' : '🔒 Hide (Only Me)'}</button>
            ${detailPinReorderHtml}
            <button type="button" onclick="distillMomentToNote('${escapeHtmlSafely(post.dbId)}')" class="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-white/[0.07] font-mono-code text-[11px] text-[#5ac8fa] transition cursor-pointer">↗ Distill to Note</button>
            <button type="button" onclick="startEditMoment('${escapeHtmlSafely(post.dbId)}')" class="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-white/[0.07] font-mono-code text-[11px] text-white/85 transition cursor-pointer">✎ Edit Moment</button>
@@ -2519,7 +2565,7 @@ function buildMomentDetailPageHtml(momentId, allPosts, canonicalTagMap) {
   return `
     <div class="moment-detail-shell space-y-5">
       ${backHeaderHtml}
-      <article class="moment-editorial-card moment-detail-card ${post.isPinned ? 'is-pinned-card' : ''} space-y-4">
+      <article class="moment-editorial-card moment-detail-card ${post.isPinned ? 'is-pinned-card' : ''} ${post.isHidden ? 'is-moment-hidden' : ''} space-y-4">
         <div class="flex items-center justify-between gap-2">
           <div class="flex flex-wrap items-center gap-2">
             <span class="moment-date-stamp">
@@ -2527,6 +2573,7 @@ function buildMomentDetailPageHtml(momentId, allPosts, canonicalTagMap) {
               <span>${post.date}</span>
             </span>
             ${post.isPinned ? `<span class="px-2 py-0.5 rounded-full bg-[#0a84ff]/15 border border-[#0a84ff]/40 font-mono-code text-[9px] tracking-wider uppercase text-[#0a84ff]">📌 Pinned</span>` : ''}
+            ${post.isHidden && isAuthorAuthenticated ? `<span class="rudy-hidden-badge">🔒 Hidden</span>` : ''}
           </div>
           ${authorMenuHtml}
         </div>
@@ -2701,6 +2748,17 @@ function buildMomentsFeedHtml() {
               placeholder="#Tag (optional)"
               class="w-40 rounded-lg bg-black/35 border border-white/10 px-2.5 py-1.5 font-mono-code text-xs text-[#0a84ff] placeholder-white/30 focus:outline-none focus:border-[#0a84ff]"
             />
+
+            <button
+              type="button"
+              onclick="toggleComposerMomentHidden()"
+              title="Only Me moments are hidden from visitors at the database level"
+              class="px-2.5 py-1.5 rounded-lg border font-mono-code text-[11px] transition cursor-pointer shrink-0 ${
+                composerMomentHidden
+                  ? 'border-amber-400/60 bg-amber-500/18 text-amber-300'
+                  : 'border-white/12 bg-black/25 text-white/60 hover:text-white'
+              }"
+            >${composerMomentHidden ? '🔒 Only Me' : '👁 Public'}</button>
           </div>
 
           <button
@@ -2767,9 +2825,12 @@ function buildMomentsFeedHtml() {
     `
     : '';
 
-  // Apply optional Tag or Pending filter early so Photo Wall count reflects active filter
+  // Apply optional Tag, Pending, or Hidden filter early so Photo Wall count reflects active filter
+  const hiddenMomentsCount = isAuthorAuthenticated ? allPosts.filter(p => p.isHidden).length : 0;
   let filteredPosts = allPosts;
-  if (activeMomentPendingOnly && isAuthorAuthenticated) {
+  if (activeMomentHiddenOnly && isAuthorAuthenticated) {
+    filteredPosts = filteredPosts.filter(p => p.isHidden);
+  } else if (activeMomentPendingOnly && isAuthorAuthenticated) {
     filteredPosts = filteredPosts.filter((post, idx) => {
       const mKey = post.dbId ? String(post.dbId) : `static-${idx}`;
       return (momentCommentsMap[mKey] || []).some(c => c.status === 'pending');
@@ -2824,20 +2885,34 @@ function buildMomentsFeedHtml() {
     `
     : '';
 
+  const hiddenFilterBtnHtml = (isAuthorAuthenticated && (hiddenMomentsCount > 0 || activeMomentHiddenOnly))
+    ? `<button
+         type="button"
+         onclick="toggleMomentHiddenFilter()"
+         class="ios-glass-pill px-3 py-1 rounded-full border font-mono-code text-[11px] transition cursor-pointer shrink-0 ${
+           activeMomentHiddenOnly
+             ? 'is-hidden-filter-active'
+             : 'border-white/15 text-amber-300/85 hover:text-amber-200'
+         }"
+       >🔒 Hidden (${hiddenMomentsCount})</button>`
+    : '';
+
   // Optional Tag Filter Bar + Timeline/Photos Switcher (Collapsed by default so feed opens cleanly)
   let tagBarHtml = '';
   if (allPosts.length > 0 && tagStats.length === 0) {
     tagBarHtml = `
       <div class="moment-tag-bar" style="padding-right: 46px;">
         ${viewToggleHtml}
+        ${hiddenFilterBtnHtml}
       </div>
     `;
   } else if (allPosts.length > 0 && tagStats.length > 0) {
     if (!momentTagsExpanded) {
-      const hasActiveTag = activeMomentTagFilter !== 'ALL' && !activeMomentPendingOnly;
+      const hasActiveTag = activeMomentTagFilter !== 'ALL' && !activeMomentPendingOnly && !activeMomentHiddenOnly;
       tagBarHtml = `
         <div class="moment-tag-bar" style="padding-right: 46px;">
           ${viewToggleHtml}
+          ${hiddenFilterBtnHtml}
           ${hasActiveTag ? `
             <button
               type="button"
@@ -2911,6 +2986,7 @@ function buildMomentsFeedHtml() {
       tagBarHtml = `
         <div class="moment-tag-bar" style="padding-right: 46px;">
           ${viewToggleHtml}
+          ${hiddenFilterBtnHtml}
           <button
             type="button"
             onclick="toggleMomentTagBarExpand()"
@@ -2920,7 +2996,7 @@ function buildMomentsFeedHtml() {
             type="button"
             onclick="setMomentTagFilter('ALL')"
             class="px-2.5 py-1 rounded-full border font-mono-code text-[11px] transition cursor-pointer shrink-0 ${
-              activeMomentTagFilter === 'ALL' && !activeMomentPendingOnly
+              activeMomentTagFilter === 'ALL' && !activeMomentPendingOnly && !activeMomentHiddenOnly
                 ? 'border-[#0a84ff]/65 bg-[#0a84ff]/18 text-[#0a84ff]'
                 : 'border-white/10 bg-white/[0.02] text-white/55 hover:text-white hover:border-white/25'
             }"
@@ -3288,6 +3364,11 @@ function buildMomentsFeedHtml() {
                    onclick="togglePinMoment('${escapeHtmlSafely(post.dbId)}', this)"
                    class="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-white/[0.07] font-mono-code text-[11px] text-[#0a84ff] transition cursor-pointer"
                  >${post.isPinned ? '📌 Unpin' : '📌 Pin to Top'}</button>
+                 <button
+                   type="button"
+                   onclick="toggleHideMoment('${escapeHtmlSafely(post.dbId)}', this)"
+                   class="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-white/[0.07] font-mono-code text-[11px] text-amber-300 transition cursor-pointer"
+                 >${post.isHidden ? '👁 Unhide (Public)' : '🔒 Hide (Only Me)'}</button>
                  ${feedPinReorderHtml}
                  <button
                    type="button"
@@ -3418,7 +3499,7 @@ function buildMomentsFeedHtml() {
           <article
             data-moment-id="${escapeHtmlSafely(post.dbId || momentKey)}"
             onclick="handleMomentCardClick(event, '${escapeHtmlSafely(post.dbId || momentKey)}')"
-            class="moment-editorial-card ${!isEditingThis ? 'is-clickable-moment' : ''} ${post.isPinned ? 'is-pinned-card' : ''} space-y-3"
+            class="moment-editorial-card ${!isEditingThis ? 'is-clickable-moment' : ''} ${post.isPinned ? 'is-pinned-card' : ''} ${post.isHidden ? 'is-moment-hidden' : ''} space-y-3"
           >
             <div class="flex items-center justify-between gap-2">
               <div class="flex flex-wrap items-center gap-2">
@@ -3427,6 +3508,7 @@ function buildMomentsFeedHtml() {
                   <span>${post.date}</span>
                 </span>
                 ${post.isPinned ? `<span class="px-2 py-0.5 rounded-full bg-[#0a84ff]/15 border border-[#0a84ff]/40 font-mono-code text-[9px] tracking-wider uppercase text-[#0a84ff]">📌 Pinned</span>` : ''}
+                ${post.isHidden && isAuthorAuthenticated ? `<span class="rudy-hidden-badge">🔒 Hidden</span>` : ''}
               </div>
               ${authorMenuHtml}
             </div>
@@ -3690,6 +3772,7 @@ function mapMomentRows(rows) {
     tag: escapeHtmlSafely(String(row.location || '').trim()),
     likes: Math.min(8, Math.max(0, Number(row.likes_count) || 0)),
     isPinned: Boolean(row.is_pinned),
+    isHidden: Boolean(row.is_hidden),
     pinnedAt: row.pinned_at || null,
     pinnedAtTs: row.pinned_at ? new Date(row.pinned_at).getTime() : 0,
     linkedNoteIds: parseLinkedNoteIds(row.linked_note_id),
@@ -3724,11 +3807,12 @@ async function fetchLiveMoments() {
   momentUnpinnedOffset = 0;
   momentHasMoreOnServer = true;
   try {
+    const accessToken = typeof getAuthorAccessTokenSafe === 'function' ? await getAuthorAccessTokenSafe() : '';
     let pinnedRows = [];
     let unpinnedRows = [];
     const [pinnedRes, batchRes] = await Promise.allSettled([
-      fetchSupabaseRestFast('moments?select=*&is_pinned=eq.true&order=pinned_at.desc.nullslast,created_at.desc'),
-      fetchSupabaseRestFast(`moments?select=*&or=(is_pinned.is.null,is_pinned.eq.false)&order=created_at.desc&limit=${MOMENT_PAGE_SIZE}&offset=0`)
+      fetchSupabaseRestFast('moments?select=*&is_pinned=eq.true&order=pinned_at.desc.nullslast,created_at.desc', accessToken),
+      fetchSupabaseRestFast(`moments?select=*&or=(is_pinned.is.null,is_pinned.eq.false)&order=created_at.desc&limit=${MOMENT_PAGE_SIZE}&offset=0`, accessToken)
     ]);
 
     if (pinnedRes.status === 'fulfilled' && Array.isArray(pinnedRes.value)) {
@@ -3740,7 +3824,7 @@ async function fetchLiveMoments() {
       momentHasMoreOnServer = unpinnedRows.length >= MOMENT_PAGE_SIZE;
     } else if (pinnedRes.status !== 'fulfilled') {
       // Fallback for older schemas missing is_pinned/pinned_at columns
-      const fallbackRows = await fetchSupabaseRestFast(`moments?select=*&order=created_at.desc&limit=${MOMENT_PAGE_SIZE}`);
+      const fallbackRows = await fetchSupabaseRestFast(`moments?select=*&order=created_at.desc&limit=${MOMENT_PAGE_SIZE}`, accessToken);
       if (Array.isArray(fallbackRows)) {
         unpinnedRows = fallbackRows;
         momentUnpinnedOffset = fallbackRows.length;
@@ -3755,7 +3839,8 @@ async function fetchLiveMoments() {
     const combinedRows = Array.from(mergedMap.values());
     liveMomentsPosts = mapMomentRows(combinedRows);
     try {
-      localStorage.setItem(MOMENTS_CACHE_KEY, JSON.stringify([...pinnedRows, ...unpinnedRows.slice(0, MOMENT_PAGE_SIZE)]));
+      const publicCacheRows = [...pinnedRows, ...unpinnedRows.slice(0, MOMENT_PAGE_SIZE)].filter(r => r && !r.is_hidden);
+      localStorage.setItem(MOMENTS_CACHE_KEY, JSON.stringify(publicCacheRows));
     } catch (_e) {}
 
     if (liveMomentsPosts.length > 0 || isAuthorAuthenticated) {
@@ -3904,6 +3989,9 @@ async function publishNewMoment() {
     if (composerLinkedTrackId) {
       rowPayload.linked_track_id = composerLinkedTrackId;
     }
+    if (composerMomentHidden) {
+      rowPayload.is_hidden = true;
+    }
 
     const { error: insertError } = await client.from('moments').insert([rowPayload]);
     if (insertError) throw insertError;
@@ -3915,9 +4003,13 @@ async function publishNewMoment() {
     composerLinkedTrackId = '';
     composerTrackPickerOpen = false;
     composerTrackSearch = '';
+    composerMomentHidden = false;
     revokeComposerPreviewUrls();
     clearMomentComposerDraft();
     await fetchLiveMoments();
+    if (typeof fetchProfileHeatmapMomentsIndex === 'function') {
+      fetchProfileHeatmapMomentsIndex(true);
+    }
     renderChapterContent('moment');
     setTimeout(() => syncButterflyToCloseButton(false), 60);
   } catch (err) {
@@ -4198,6 +4290,48 @@ async function togglePinMoment(dbId, btnEl) {
     if (btnEl) {
       btnEl.disabled = false;
       btnEl.textContent = targetPost.isPinned ? 'Unpin' : 'Pin';
+    }
+  }
+}
+
+async function toggleHideMoment(dbId, btnEl) {
+  const client = ensureSupabaseClient();
+  if (!client || !isAuthorAuthenticated || !dbId) return;
+  const targetPost = liveMomentsPosts.find(p => String(p.dbId) === String(dbId));
+  if (!targetPost) return;
+
+  const nextHidden = !Boolean(targetPost.isHidden);
+  if (btnEl) {
+    btnEl.disabled = true;
+    btnEl.textContent = nextHidden ? 'Hiding...' : 'Showing...';
+  }
+
+  try {
+    const { error } = await client
+      .from('moments')
+      .update({ is_hidden: nextHidden })
+      .eq('id', dbId);
+
+    if (error) throw error;
+    await fetchLiveMoments();
+    if (typeof fetchProfileHeatmapMomentsIndex === 'function') {
+      fetchProfileHeatmapMomentsIndex(true);
+    }
+    if (activeMomentHiddenOnly && !liveMomentsPosts.some(p => p.isHidden)) {
+      activeMomentHiddenOnly = false;
+    }
+    renderChapterContent('moment');
+    setTimeout(() => syncButterflyToCloseButton(false), 60);
+  } catch (err) {
+    const statusEl = document.getElementById('composer-status');
+    if (statusEl) {
+      statusEl.textContent = `Visibility update failed: ${formatSupabaseMomentMutationError(err)}`;
+      statusEl.className = 'font-mono-code text-[11px] text-rose-400';
+      statusEl.classList.remove('hidden');
+    }
+    if (btnEl) {
+      btnEl.disabled = false;
+      btnEl.textContent = targetPost.isHidden ? '👁 Unhide (Public)' : '🔒 Hide (Only Me)';
     }
   }
 }

@@ -58,6 +58,25 @@ body {
     radial-gradient(circle at 82% 85%, rgba(90, 200, 250, 0.045) 0%, transparent 50%);
 }
 
+@media (min-width: 768px) {
+  html {
+    overflow-y: scroll;
+    scrollbar-gutter: stable;
+  }
+}
+
+@media (max-width: 767px) {
+  html,
+  body {
+    scrollbar-width: none;
+  }
+  html::-webkit-scrollbar,
+  body::-webkit-scrollbar {
+    width: 0;
+    height: 0;
+  }
+}
+
 html.theme-light body {
   background-image:
     radial-gradient(circle at 18% 8%, rgba(0, 122, 255, 0.05) 0%, transparent 48%),
@@ -3064,7 +3083,7 @@ body.is-work-wide .ws-obsidian-shell {
 @media (min-width: 768px) and (max-width: 1024px) {
   body.is-work-wide #main-stage {
     max-width: 97vw;
-    padding: 0.35rem 0.75rem 0.85rem;
+    padding: 0.08rem 0.75rem 0.85rem;
   }
   body.is-work-wide .ws-sidebar {
     flex-basis: 224px;
@@ -3123,13 +3142,14 @@ body.ws-fullscreen-lock {
 @media (max-width: 767px) {
   body.is-work-wide #main-stage {
     max-width: 100vw;
-    padding: 0.25rem 0.4rem 0.65rem;
+    padding: 0.08rem 0.4rem 0.65rem;
   }
 
   .chapter-topbar-nav {
-    padding-top: 0.65rem;
-    margin-bottom: 0.5rem;
-    padding-bottom: 0.45rem;
+    padding-top: 0.2rem;
+    padding-bottom: 0.4rem;
+    margin-bottom: 0.2rem;
+    min-height: 38px;
     gap: 0.4rem;
   }
 
@@ -3328,36 +3348,66 @@ html.theme-light .profile-tag-label {
   margin-top: 2px;
 }
 
-/* Desktop One-Screen Zero-Scroll Fit for Profile */
+/* Unified One-Screen Stage Folio Box for Profile, Art & Note (Cabinet); Moments untouched */
 @media (min-width: 768px) {
-  body.is-profile-view #main-stage {
-    padding-top: 0.65rem;
+  body.is-profile-view #main-stage,
+  body.is-art-stage-view #main-stage,
+  body.is-note-stage-view #main-stage {
     padding-bottom: 0.65rem;
   }
-  body.is-profile-view #chapter-page-view {
-    gap: 0.65rem;
+
+  body.is-profile-view #reader-folio,
+  body.is-art-stage-view #reader-folio,
+  body.is-note-stage-view #reader-folio {
+    --stage-wheel-height: clamp(430px, 66dvh, 570px);
+    --stage-folio-height: clamp(536px, calc(66dvh + 106px), 676px);
+    min-height: var(--stage-folio-height);
+    display: flex;
+    flex-direction: column;
+    padding: 1.15rem 1.65rem 1rem !important;
   }
-  body.is-profile-view #reader-folio {
-    padding: 1.55rem 2rem 1rem !important;
+
+  body.is-profile-view #reader-content,
+  body.is-art-stage-view #reader-content,
+  body.is-note-stage-view #reader-content,
+  body.is-profile-view #reader-content > .folio-body-wrap,
+  body.is-art-stage-view #reader-content > .folio-body-wrap,
+  body.is-note-stage-view #reader-content > .folio-body-wrap {
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
   }
-  body.is-profile-view #folio-footer {
-    margin-top: 0.9rem !important;
-    padding-top: 0.55rem !important;
+
+  body.is-profile-view .profile-bento-shell {
+    flex: 1 1 auto;
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 1.45rem;
+  }
+
+  body.is-profile-view #folio-footer,
+  body.is-art-stage-view #folio-footer,
+  body.is-note-stage-view #folio-footer {
+    margin-top: auto !important;
+    padding-top: 0.65rem !important;
     border-top-color: transparent !important;
+    flex-shrink: 0;
   }
 }
 
-@media (min-width: 768px) and (max-height: 840px) {
+@media (min-width: 768px) and (max-height: 700px) {
   body.is-profile-view #main-stage {
-    padding-top: 0.4rem;
     padding-bottom: 0.4rem;
   }
-  body.is-profile-view #reader-folio {
-    padding: 1.15rem 1.75rem 0.75rem !important;
+  body.is-profile-view .profile-bento-shell {
+    gap: 0.85rem;
   }
   body.is-profile-view .profile-hero-clean {
     gap: 7px;
-    padding-bottom: 6px;
+    padding-bottom: 4px;
   }
   body.is-profile-view .profile-avatar-clean {
     width: 76px;
@@ -3372,15 +3422,38 @@ html.theme-light .profile-tag-label {
     line-height: 1.5;
   }
   body.is-profile-view .profile-bento-grid {
-    padding-top: 0.35rem;
+    padding-top: 0.25rem;
   }
   body.is-profile-view .profile-moments-expanded {
     padding: 0.75rem 0.9rem;
     gap: 0.55rem;
   }
-  body.is-profile-view #folio-footer {
-    margin-top: 0.55rem !important;
-    padding-top: 0.35rem !important;
+}
+
+@media (max-width: 767px) {
+  body.is-profile-view #reader-folio {
+    display: flex;
+    flex-direction: column;
+    min-height: calc(100dvh - 113px);
+  }
+  body.is-profile-view #reader-content,
+  body.is-profile-view #reader-content > .folio-body-wrap {
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+  }
+  body.is-profile-view .profile-bento-shell {
+    flex: 1 1 auto;
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+  }
+  body.is-profile-view #folio-footer,
+  body.is-note-stage-view #folio-footer {
+    margin-top: auto !important;
+    padding-top: 0.55rem !important;
+    border-top-color: transparent !important;
   }
 }
 
@@ -8200,7 +8273,7 @@ html.theme-light .ws-obsidian-shell.is-zk-mode,
 .zk-shell {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 0.85rem;
   width: 100%;
 }
 
@@ -8378,7 +8451,7 @@ html:not(.theme-light) #chapter-page-view input.zk-search-pill {
 .zk-wheel-stage {
   position: relative;
   width: 100%;
-  height: clamp(390px, 56dvh, 490px);
+  height: var(--stage-wheel-height, clamp(430px, 66dvh, 570px));
   overflow: hidden;
   border-radius: 18px;
   overscroll-behavior: contain;
@@ -9476,21 +9549,6 @@ body.is-art-stage-view #reader-folio {
   overflow: visible;
 }
 
-@media (min-width: 768px) {
-  body.is-art-stage-view #main-stage {
-    padding-top: 0.65rem;
-    padding-bottom: 0.65rem;
-  }
-  body.is-art-stage-view #reader-folio {
-    padding: 1.15rem 1.65rem 1rem !important;
-  }
-  body.is-art-stage-view #folio-footer {
-    margin-top: 0.55rem !important;
-    padding-top: 0.45rem !important;
-    border-top-color: transparent !important;
-  }
-}
-
 .art-stage-shell {
   display: flex;
   flex-direction: column;
@@ -9875,7 +9933,7 @@ body.is-art-stage-view #reader-folio {
 .art-wheel-stage {
   position: relative;
   width: 100%;
-  height: clamp(430px, 66dvh, 570px);
+  height: var(--stage-wheel-height, clamp(430px, 66dvh, 570px));
   display: flex;
   align-items: center;
   overflow: hidden;
@@ -10176,7 +10234,7 @@ body.is-art-stage-view #reader-folio {
   flex-direction: column;
   align-items: center;
   gap: 0.9rem;
-  min-height: clamp(430px, 64dvh, 550px);
+  min-height: var(--stage-wheel-height, clamp(430px, 66dvh, 570px));
   justify-content: center;
 }
 
@@ -10895,10 +10953,6 @@ html.theme-light .art-sleeve-fallback span {
 
   body.is-wheel-screen-lock #chapter-topbar {
     flex-shrink: 0;
-    padding-top: 0.1rem;
-    padding-bottom: 0.35rem;
-    margin-bottom: 0.15rem;
-    min-height: 36px;
   }
 
   body.is-wheel-screen-lock #reader-folio {
@@ -10964,4 +11018,119 @@ html.theme-light .art-sleeve-fallback span {
     min-height: 0;
     justify-content: center;
   }
+}
+
+/* ==========================================================================
+   CONTENT VISIBILITY BADGES, HIDDEN FILTERS & FOLDER LOCK CONTROLS
+   ========================================================================== */
+.rudy-hidden-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 9999px;
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  font-size: 9px;
+  font-weight: 500;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(251, 191, 36, 0.42);
+  white-space: nowrap;
+}
+
+html.theme-light .rudy-hidden-badge {
+  color: #b45309;
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(180, 83, 9, 0.35);
+}
+
+.is-hidden-filter-active {
+  color: #fcd34d !important;
+  background: rgba(245, 158, 11, 0.22) !important;
+  border-color: rgba(251, 191, 36, 0.65) !important;
+}
+
+html.theme-light .is-hidden-filter-active {
+  color: #92400e !important;
+  background: rgba(245, 158, 11, 0.20) !important;
+  border-color: rgba(180, 83, 9, 0.50) !important;
+}
+
+.moment-editorial-card.is-moment-hidden {
+  border-style: dashed !important;
+  border-color: rgba(251, 191, 36, 0.42) !important;
+  opacity: 0.88;
+}
+
+html.theme-light .moment-editorial-card.is-moment-hidden {
+  border-color: rgba(180, 83, 9, 0.38) !important;
+}
+
+.art-wheel-card.is-art-hidden,
+.art-cf-card.is-art-hidden .art-cf-sleeve {
+  border-style: dashed !important;
+  border-color: rgba(251, 191, 36, 0.48) !important;
+}
+
+.ws-tree-item.is-tree-hidden {
+  opacity: 0.68;
+}
+
+.zk-folder-pill-group {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  overflow: hidden;
+  border: 1px solid var(--zk-border);
+  background: var(--zk-surface-soft);
+}
+
+.zk-folder-pill-group .zk-drawer-pill {
+  border: none !important;
+  background: transparent !important;
+  border-radius: 0 !important;
+}
+
+.zk-folder-pill-group.is-folder-hidden {
+  border-style: dashed;
+  border-color: rgba(251, 191, 36, 0.5);
+}
+
+.zk-folder-pill-group.is-active {
+  border-color: var(--zk-blue);
+  background: var(--zk-blue-soft);
+}
+
+.zk-folder-lock-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 5px 8px 5px 5px;
+  border: none;
+  border-left: 1px solid rgba(255, 255, 255, 0.1);
+  background: transparent;
+  font-size: 10px;
+  line-height: 1;
+  color: var(--zk-muted);
+  cursor: pointer;
+  transition: color 150ms ease, background-color 150ms ease;
+}
+
+html.theme-light .zk-folder-lock-btn {
+  border-left-color: rgba(15, 23, 42, 0.12);
+}
+
+.zk-folder-lock-btn:hover {
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.12);
+}
+
+.zk-folder-lock-btn.is-locked {
+  color: #fbbf24;
+}
+
+html.theme-light .zk-folder-lock-btn.is-locked {
+  color: #b45309;
 }

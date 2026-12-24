@@ -286,6 +286,10 @@ async function applyRouteFromHash(route, isInitialLoad = false) {
 function applyWorkWideLayout(isWork) {
   document.body.classList.toggle('is-chapter-view', currentView === 'chapter');
   document.body.classList.toggle('is-work-wide', Boolean(isWork));
+  document.body.classList.toggle(
+    'is-note-stage-view',
+    currentView === 'chapter' && activeBookId === 'work' && !isWork
+  );
   if (chapterPageViewEl) {
     chapterPageViewEl.classList.toggle('max-w-6xl', Boolean(isWork));
     chapterPageViewEl.classList.toggle('max-w-3xl', !isWork);
@@ -2851,7 +2855,8 @@ function handleGlobalSearchInput(rawQuery) {
       const canSeeDrafts = typeof isAuthorAuthenticated !== 'undefined' && Boolean(isAuthorAuthenticated);
       let nCount = 0;
       for (const n of (vault && Array.isArray(vault.notes) ? vault.notes : [])) {
-        if (n.isDraft && !canSeeDrafts) continue;
+        const isNoteHidden = typeof wsIsNoteHidden === 'function' ? wsIsNoteHidden(n, vault) : Boolean(n.hidden || n.isDraft);
+        if (isNoteHidden && !canSeeDrafts) continue;
         const title = String(n.title || '');
         const zid = String(n.zettelId || '').trim();
         const src = String(n.source || '').trim();
@@ -2865,8 +2870,8 @@ function handleGlobalSearchInput(rawQuery) {
           hits.push({
             kind: 'work',
             group: 'Notes',
-            badge: n.isDraft ? 'Y · DRAFT' : (n.zettelType === 'hub' ? 'Y · HUB' : 'Y · NOTE'),
-            badgeClass: n.isDraft
+            badge: isNoteHidden ? '🔒 HIDDEN' : (n.zettelType === 'hub' ? 'Y · HUB' : 'Y · NOTE'),
+            badgeClass: isNoteHidden
               ? 'text-amber-300 border-amber-400/35 bg-amber-500/12'
               : 'text-[#0a84ff] border-[#0a84ff]/35 bg-[#0a84ff]/12',
             id: n.id,
@@ -2889,14 +2894,17 @@ function handleGlobalSearchInput(rawQuery) {
       const posts = getAllMomentsPosts();
       let mCount = 0;
       for (const p of posts) {
+        if (p.isHidden && !isAuthorAuthenticated) continue;
         const text = decodeEntities(p.text);
         const tag = decodeEntities(p.tag);
         if (text.toLowerCase().includes(q) || tag.toLowerCase().includes(q)) {
           hits.push({
             kind: 'moment',
             group: 'Moments',
-            badge: 'U · MOMENT',
-            badgeClass: 'text-[#5ac8fa] border-[#5ac8fa]/35 bg-[#5ac8fa]/12',
+            badge: p.isHidden ? '🔒 MOMENT' : 'U · MOMENT',
+            badgeClass: p.isHidden
+              ? 'text-amber-300 border-amber-400/35 bg-amber-500/12'
+              : 'text-[#5ac8fa] border-[#5ac8fa]/35 bg-[#5ac8fa]/12',
             id: String(p.dbId || ''),
             title: `${p.date || 'Moment'} · ${tag}`,
             snippet: text.slice(0, 90)
@@ -2910,13 +2918,16 @@ function handleGlobalSearchInput(rawQuery) {
     if (typeof artVinylTracks !== 'undefined' && Array.isArray(artVinylTracks)) {
       let aCount = 0;
       for (const t of artVinylTracks) {
+        if (t.hidden && !isAuthorAuthenticated) continue;
         const hay = `${t.title || ''} ${t.artist || ''} ${t.mood || ''} ${t.review || ''}`.toLowerCase();
         if (hay.includes(q)) {
           hits.push({
             kind: 'art',
             group: 'Vinyl Archive',
-            badge: 'D · VINYL',
-            badgeClass: 'text-[#ff375f] border-[#ff375f]/35 bg-[#ff375f]/12',
+            badge: t.hidden ? '🔒 VINYL' : 'D · VINYL',
+            badgeClass: t.hidden
+              ? 'text-amber-300 border-amber-400/35 bg-amber-500/12'
+              : 'text-[#ff375f] border-[#ff375f]/35 bg-[#ff375f]/12',
             id: t.id,
             title: `${t.title || 'Untitled'} — ${t.artist || 'Rudy'}`,
             snippet: String(t.review || t.mood || '').slice(0, 90)
