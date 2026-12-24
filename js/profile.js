@@ -653,6 +653,7 @@ function renderAdminSettingsModalBody() {
   const currentDefaultBook = sanitizeDefaultBookId(siteConfig && siteConfig.defaultBookId, 'profile');
   const isSendMessageEnabled = !(siteConfig && siteConfig.showSendMessage === false);
   const isWinterSnowOn = Boolean(siteConfig && siteConfig.winterSnowEnabled);
+  const isNoteLockedOn = Boolean(siteConfig && siteConfig.noteSectionLocked);
   const unifiedBubbleText = typeof siteConfig.butterflyBubbleText === 'string' ? siteConfig.butterflyBubbleText : '';
   const shelfQuoteText = typeof siteConfig.shelfQuoteText === 'string' ? siteConfig.shelfQuoteText : '';
   const midnightQuoteText = typeof siteConfig.midnightQuoteText === 'string' ? siteConfig.midnightQuoteText : '';
@@ -766,6 +767,29 @@ function renderAdminSettingsModalBody() {
               class="admin-ios-switch ${isWinterSnowOn ? 'is-on' : ''}"
               aria-label="Toggle Winter Snow"
             ><span class="admin-ios-switch-thumb"></span></button>
+          </div>
+
+          <div class="admin-group-row">
+            <div class="min-w-0">
+              <span class="admin-row-title">Lock Note Section 🔒</span>
+              <span class="admin-row-sub">${isNoteLockedOn ? 'Hidden from visitors &amp; API · clicking book Y burns it' : 'Visible to visitors as normal'}</span>
+            </div>
+            <div class="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onclick="handlePreviewBookBurnFromSettings()"
+                class="admin-pill-btn is-subtle"
+                title="Preview the hidden flame-burn easter egg on the bookshelf"
+              >Preview 🔥</button>
+              <button
+                type="button"
+                role="switch"
+                aria-checked="${isNoteLockedOn ? 'true' : 'false'}"
+                onclick="handleToggleNoteSectionLocked()"
+                class="admin-ios-switch ${isNoteLockedOn ? 'is-on' : ''}"
+                aria-label="Toggle Lock Note Section"
+              ><span class="admin-ios-switch-thumb"></span></button>
+            </div>
           </div>
         </div>
       </div>
@@ -1549,6 +1573,32 @@ async function handleToggleWinterSnow() {
     { winterSnowEnabled: nextVal },
     nextVal ? 'Winter Snow ON' : 'Winter Snow OFF'
   );
+}
+
+async function handleToggleNoteSectionLocked() {
+  if (!isAuthorAuthenticated) return;
+  const nextVal = !(siteConfig && siteConfig.noteSectionLocked);
+  await persistProfileConfigChange(
+    { noteSectionLocked: nextVal },
+    nextVal ? 'Note Locked (Visitors Hidden)' : 'Note Unlocked (Public)'
+  );
+  if (typeof syncNoteLockStateUi === 'function') syncNoteLockStateUi();
+  if (typeof activeBookId !== 'undefined' && activeBookId === 'work' && typeof wsRenderWorkspace === 'function') {
+    wsRenderWorkspace();
+  }
+}
+
+function handlePreviewBookBurnFromSettings() {
+  if (!isAuthorAuthenticated) return;
+  closeAdminSettingsModal();
+  if (typeof returnToBookshelf === 'function') {
+    returnToBookshelf();
+  }
+  setTimeout(() => {
+    if (typeof triggerLockedBookBurnEasterEgg === 'function') {
+      triggerLockedBookBurnEasterEgg({ previewOnly: true });
+    }
+  }, 420);
 }
 
 let backupIncludePhotos = false;

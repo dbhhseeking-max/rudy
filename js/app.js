@@ -212,6 +212,9 @@ async function applyRouteFromHash(route, isInitialLoad = false) {
     }
 
     if (route.view === 'chapter' && route.bookId) {
+      if (route.bookId === 'work' && typeof isNoteSectionLockedForCurrentUser === 'function' && isNoteSectionLockedForCurrentUser()) {
+        route = { view: 'chapter', bookId: 'profile', noteId: null };
+      }
       if (typeof ensureBookModulesLoaded === 'function') {
         await ensureBookModulesLoaded(route.bookId);
       }
@@ -310,9 +313,12 @@ function syncMobileWheelScreenLock() {
     } else if (activeBookId === 'work') {
       const canEdit = typeof wsCanEditVault === 'function' && wsCanEditVault();
       const inCabinet = !canEdit || (typeof wsViewSurface === 'undefined' || wsViewSurface === 'cabinet');
+      const isWheelView = typeof zkViewMode === 'undefined' || zkViewMode === 'wheel';
       shouldLock =
         inCabinet &&
+        isWheelView &&
         !(typeof zkActiveCardId !== 'undefined' && zkActiveCardId) &&
+        !(typeof zkAllTagsOpen !== 'undefined' && zkAllTagsOpen) &&
         !(typeof zkDrawerMenuOpen !== 'undefined' && zkDrawerMenuOpen) &&
         !(typeof zkTagIndexOpen !== 'undefined' && zkTagIndexOpen);
     }
@@ -1060,10 +1066,32 @@ function handleButterflyClick() {
 /* ========================================================================
    NAVIGATION INDICATORS & EDITORIAL CONTENT RENDERING
    ======================================================================== */
+function getVisibleBooksData() {
+  const hideWork = typeof isNoteSectionLockedForCurrentUser === 'function' && isNoteSectionLockedForCurrentUser();
+  return hideWork ? BOOKS_DATA.filter(b => b.id !== 'work') : BOOKS_DATA;
+}
+
+function syncNoteLockStateUi() {
+  const lockedForVisitor = typeof isNoteSectionLockedForCurrentUser === 'function' && isNoteSectionLockedForCurrentUser();
+  renderNavigationIndicators();
+  if (!lockedForVisitor) {
+    const workSlot = document.getElementById('book-work');
+    if (workSlot) {
+      workSlot.classList.remove('is-book-burning', 'is-book-burned', 'is-book-burn-collapsed');
+      const spine = workSlot.querySelector('.book-spine');
+      if (spine) spine.style.opacity = '1';
+    }
+  }
+  if (lockedForVisitor && currentView === 'chapter' && activeBookId === 'work') {
+    switchChapterDirectly('profile');
+  }
+}
+
 function renderNavigationIndicators() {
+  const visibleBooks = getVisibleBooksData();
   // 1. Floating Serif Title Row above the 3D Bookshelf
   if (shelfTitlesBarEl) {
-    shelfTitlesBarEl.innerHTML = BOOKS_DATA.map((book) => {
+    shelfTitlesBarEl.innerHTML = visibleBooks.map((book) => {
       const isSelected = activeBookId === book.id;
       return `
         <button
@@ -1081,7 +1109,7 @@ function renderNavigationIndicators() {
     }).join('');
   }
 
-  // 2. Unified Interactive Sliding Apple iOS Segmented Pill Navigation (Profile · Moments · Art · Note)
+  // 2. Unified Interactive Sliding Apple iOS Segmented Pill Navigation (Profile · Moments · Art [· Note])
   if (chapterTabsEl) {
     const cleanLabels = {
       profile: 'Profile',
@@ -1090,13 +1118,13 @@ function renderNavigationIndicators() {
       work: 'Note'
     };
     const existingTabs = chapterTabsEl.querySelectorAll('[data-chapter-tab]');
-    const hasSameOrder = existingTabs.length === BOOKS_DATA.length &&
-      BOOKS_DATA.every((b, i) => existingTabs[i].getAttribute('data-chapter-tab') === b.id);
+    const hasSameOrder = existingTabs.length === visibleBooks.length &&
+      visibleBooks.every((b, i) => existingTabs[i].getAttribute('data-chapter-tab') === b.id);
 
     if (!hasSameOrder || !chapterTabsEl.querySelector('#ios-seg-slider')) {
       chapterTabsEl.innerHTML = `
         <span id="ios-seg-slider" class="ios-seg-slider" aria-hidden="true"></span>
-        ${BOOKS_DATA.map((book) => {
+        ${visibleBooks.map((book) => {
           const isSelected = activeBookId === book.id;
           const label = cleanLabels[book.id] || book.shortLabel;
           return `
@@ -1124,7 +1152,7 @@ function renderNavigationIndicators() {
 
   // 3. Bottom Dot Indicators inside the Dedicated Reading View
   if (folioDotsEl) {
-    folioDotsEl.innerHTML = BOOKS_DATA.map((book) => {
+    folioDotsEl.innerHTML = visibleBooks.map((book) => {
       const isSelected = activeBookId === book.id;
       return `
         <button
@@ -1934,7 +1962,443 @@ function clearAllOpenBooks() {
  * Unfolds the chosen book naturally on the 3D bookshelf, then enters
  * its dedicated full reading page quickly without jarring cut-in effects.
  */
+/* ========================================================================
+   LOCKED NOTE BOOK 4 ('Y') HIDDEN EASTER EGG: PER-PIXEL FBM FLAME BURN
+   (Zero text hints on the book spine; remaining R·U·D smoothly center!)
+   ======================================================================== */
+let bookBurnRafId = null;
+let bookBurnActive = false;
+
+function burnHash2D(ix, iy, seed) {
+  const n = Math.sin(ix * 127.1 + iy * 311.7 + seed * 74.7) * 43758.5453123;
+  return n - Math.floor(n);
+}
+
+function burnValueNoise(x, y, seed) {
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const fx = x - ix;
+  const fy = y - iy;
+  const ux = fx * fx * (3 - 2 * fx);
+  const uy = fy * fy * (3 - 2 * fy);
+  const a = burnHash2D(ix, iy, seed);
+  const b = burnHash2D(ix + 1, iy, seed);
+  const c = burnHash2D(ix, iy + 1, seed);
+  const d = burnHash2D(ix + 1, iy + 1, seed);
+  return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+}
+
+function burnFbm(x, y, seed) {
+  let v = 0;
+  let amp = 0.52;
+  let freq = 1;
+  for (let i = 0; i < 3; i++) {
+    v += amp * burnValueNoise(x * freq, y * freq, seed + i * 19.3);
+    freq *= 2.08;
+    amp *= 0.48;
+  }
+  return v;
+}
+
+function playBookBurnCrackleAudio() {
+  try {
+    const ctx = typeof ensureSharedWheelAudioContext === 'function' ? ensureSharedWheelAudioContext() : null;
+    if (!ctx || ctx.state !== 'running') return;
+    const now = ctx.currentTime;
+    const dur = 3.2;
+    const len = Math.floor(ctx.sampleRate * dur);
+    const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    const d = buf.getChannelData(0);
+    let draft = 0;
+    for (let i = 0; i < len; i++) {
+      const t = i / ctx.sampleRate;
+      const white = Math.random() * 2 - 1;
+      draft = (draft + 0.025 * white) / 1.025;
+      const prob = t < 2.25 ? 0.0014 : 0.0004;
+      const snap = Math.random() < prob ? (Math.random() > 0.5 ? 1 : -1) * (0.45 + Math.random() * 0.55) : 0;
+      d[i] = draft * 1.45 + snap;
+    }
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(620, now);
+    bp.frequency.linearRampToValueAtTime(1100, now + 0.6);
+    bp.frequency.exponentialRampToValueAtTime(360, now + dur);
+    bp.Q.setValueAtTime(0.75, now);
+    const g = ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.15, now + 0.2);
+    g.gain.setValueAtTime(0.12, now + 1.9);
+    g.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    src.connect(bp);
+    bp.connect(g);
+    g.connect(ctx.destination);
+    src.start(now);
+  } catch (_e) {}
+}
+
+function buildBook4BurnTexture(bw, bh) {
+  const texW = Math.max(48, Math.round(bw * 1.4));
+  const texH = Math.max(160, Math.round(bh * 1.4));
+  const off = document.createElement('canvas');
+  off.width = texW;
+  off.height = texH;
+  const octx = off.getContext('2d');
+
+  octx.fillStyle = '#215273';
+  octx.fillRect(0, 0, texW, texH);
+
+  const lg = octx.createLinearGradient(0, 0, texW, 0);
+  lg.addColorStop(0.0, 'rgba(255,255,255,0.22)');
+  lg.addColorStop(0.14, 'rgba(255,255,255,0.06)');
+  lg.addColorStop(0.55, 'rgba(0,0,0,0.04)');
+  lg.addColorStop(0.92, 'rgba(0,0,0,0.28)');
+  lg.addColorStop(1.0, 'rgba(0,0,0,0.48)');
+  octx.fillStyle = lg;
+  octx.fillRect(0, 0, texW, texH);
+
+  octx.fillStyle = 'rgba(255,255,255,0.025)';
+  for (let x = 2; x < texW; x += 4) octx.fillRect(x, 0, 1, texH);
+
+  octx.fillStyle = 'rgba(244,239,230,0.80)';
+  octx.font = `500 ${Math.round(texW * 0.145)}px "JetBrains Mono", ui-monospace, monospace`;
+  octx.textAlign = 'center';
+  octx.textBaseline = 'top';
+  octx.fillText('VOL.04', texW / 2, Math.round(texH * 0.06));
+
+  octx.save();
+  octx.translate(texW / 2, texH * 0.50);
+  octx.rotate(Math.PI / 2);
+  octx.fillStyle = '#f4efe6';
+  octx.font = `400 ${Math.round(texW * 0.25)}px Newsreader, Georgia, serif`;
+  octx.textAlign = 'center';
+  octx.textBaseline = 'middle';
+  octx.fillText('Yield of Notes', 0, 0);
+  octx.restore();
+
+  const boxS = Math.round(texW * 0.34);
+  const bx = Math.round((texW - boxS) / 2);
+  const by = Math.round(texH * 0.87);
+  octx.strokeStyle = 'rgba(244,239,230,0.42)';
+  octx.lineWidth = Math.max(1.2, texW * 0.018);
+  octx.strokeRect(bx, by, boxS, boxS);
+  octx.fillStyle = '#f4efe6';
+  octx.font = `italic ${Math.round(boxS * 0.55)}px Newsreader, Georgia, serif`;
+  octx.textAlign = 'center';
+  octx.textBaseline = 'middle';
+  octx.fillText('Y', texW / 2, by + boxS / 2 + 1);
+
+  const srcData = octx.getImageData(0, 0, texW, texH);
+  const workData = octx.createImageData(texW, texH);
+  const seed = Math.random() * 100;
+  const burnMap = new Float32Array(texW * texH);
+  for (let y = 0; y < texH; y++) {
+    const yn = 1 - y / texH;
+    for (let x = 0; x < texW; x++) {
+      const xn = x / texW;
+      const edgeBias = (1 - Math.abs(xn - 0.5) * 2) * 0.11;
+      const n = burnFbm(x * 0.052, y * 0.044, seed);
+      burnMap[y * texW + x] = yn * 0.72 + n * 0.34 + edgeBias;
+    }
+  }
+  return { off, octx, texW, texH, srcPixels: srcData.data, workData, burnMap };
+}
+
+function triggerLockedBookBurnEasterEgg(options = {}) {
+  const previewOnly = Boolean(options && options.previewOnly);
+  if (bookBurnActive) return;
+  const shelfView = document.getElementById('bookshelf-view');
+  const workSlot = document.getElementById('book-work');
+  if (!shelfView || !workSlot || workSlot.classList.contains('is-book-burn-collapsed')) return;
+
+  const spine = workSlot.querySelector('.book-spine');
+  const artSlot = document.getElementById('book-art');
+  const artSpine = artSlot ? artSlot.querySelector('.book-spine') : null;
+  const ledge = shelfView.querySelector('.shelf-glass-ledge');
+  if (!spine) return;
+
+  bookBurnActive = true;
+  if (butterflyEl && butterflyBubbleEl) {
+    butterflyBubbleEl.classList.remove('is-visible');
+  }
+  playBookBurnCrackleAudio();
+
+  const canvas = document.createElement('canvas');
+  canvas.className = 'book-burn-vfx-canvas';
+  canvas.setAttribute('aria-hidden', 'true');
+  shelfView.style.position = 'relative';
+  shelfView.appendChild(canvas);
+
+  const sRect = shelfView.getBoundingClientRect();
+  const bRect = spine.getBoundingClientRect();
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = Math.max(1, Math.round(sRect.width * dpr));
+  canvas.height = Math.max(1, Math.round(sRect.height * dpr));
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+  const bx = bRect.left - sRect.left;
+  const by = bRect.top - sRect.top;
+  const bw = bRect.width;
+  const bh = bRect.height;
+
+  const tex = buildBook4BurnTexture(bw, bh);
+  const { off, octx, texW, texH, srcPixels, workData, burnMap } = tex;
+  const wp = workData.data;
+
+  workSlot.classList.add('is-book-burning');
+  spine.style.opacity = '0';
+
+  const burnDuration = 2350;
+  const startTime = performance.now();
+  let lastFrame = startTime;
+  let spawnedPostEmbers = false;
+  const flames = [];
+  const sparks = [];
+  const ashes = [];
+  const smokeWisps = [];
+
+  const tick = (now) => {
+    const dt = Math.min(0.05, Math.max(0.008, (now - lastFrame) / 1000));
+    lastFrame = now;
+    const elapsed = now - startTime;
+    const rawT = Math.min(1, elapsed / burnDuration);
+    const progress = rawT < 0.14
+      ? (rawT / 0.14) * 0.10
+      : 0.10 + Math.pow((rawT - 0.14) / 0.86, 0.94) * 1.10;
+
+    ctx.clearRect(0, 0, sRect.width, sRect.height);
+
+    const seamSamples = [];
+    let activePixels = 0;
+
+    if (progress < 1.20) {
+      const timeFlicker = now * 0.011;
+      for (let i = 0; i < burnMap.length; i++) {
+        const p = i * 4;
+        const d = burnMap[i] - progress;
+        if (d > 0.105) {
+          wp[p] = srcPixels[p];
+          wp[p + 1] = srcPixels[p + 1];
+          wp[p + 2] = srcPixels[p + 2];
+          wp[p + 3] = srcPixels[p + 3];
+          activePixels++;
+        } else if (d > 0.048) {
+          const k = (d - 0.048) / 0.057;
+          wp[p] = Math.round(48 + (srcPixels[p] - 48) * k);
+          wp[p + 1] = Math.round(22 + (srcPixels[p + 1] - 22) * k);
+          wp[p + 2] = Math.round(12 + (srcPixels[p + 2] - 12) * k);
+          wp[p + 3] = 255;
+          activePixels++;
+        } else if (d > 0.020) {
+          const grain = ((i * 73) % 13) - 6;
+          wp[p] = Math.max(0, 20 + grain);
+          wp[p + 1] = Math.max(0, 15 + grain);
+          wp[p + 2] = Math.max(0, 15 + grain);
+          wp[p + 3] = 255;
+          activePixels++;
+        } else if (d > 0.002) {
+          const k = 1 - (d - 0.002) / 0.018;
+          const flick = 0.78 + 0.22 * Math.sin(timeFlicker + (i % texW) * 0.41 + Math.floor(i / texW) * 0.19);
+          const heat = Math.min(1, k * flick);
+          wp[p] = Math.min(255, Math.round(180 + heat * 75));
+          wp[p + 1] = Math.min(255, Math.round(heat > 0.65 ? 160 + (heat - 0.65) * 265 : heat * 200));
+          wp[p + 2] = Math.min(255, Math.round(heat > 0.78 ? (heat - 0.78) * 780 : heat * 26));
+          wp[p + 3] = 255;
+          activePixels++;
+          if (Math.random() < 0.014) {
+            seamSamples.push({ x: bx + ((i % texW) / texW) * bw, y: by + (Math.floor(i / texW) / texH) * bh });
+          }
+        } else if (d > -0.038) {
+          const keep = burnHash2D(i % texW, Math.floor(i / texW), 9.1);
+          const fade = (d + 0.038) / 0.04;
+          if (keep < fade * 0.85) {
+            const hotVein = keep < 0.16 * fade;
+            wp[p] = hotVein ? 210 : 18;
+            wp[p + 1] = hotVein ? 62 : 14;
+            wp[p + 2] = hotVein ? 10 : 14;
+            wp[p + 3] = Math.round(fade * 230);
+            activePixels++;
+          } else {
+            wp[p + 3] = 0;
+          }
+        } else {
+          wp[p + 3] = 0;
+        }
+      }
+
+      octx.putImageData(workData, 0, 0);
+      ctx.drawImage(off, bx, by, bw, bh);
+
+      const maxSpawns = Math.min(seamSamples.length, 5);
+      for (let s = 0; s < maxSpawns; s++) {
+        const pt = seamSamples[s];
+        if (Math.random() < 0.55) {
+          flames.push({ x: pt.x, y: pt.y, vx: (Math.random() - 0.5) * 14, vy: -(34 + Math.random() * 44), w: 3.5 + Math.random() * 4.5, h: 13 + Math.random() * 20, life: 1, decay: 2.9 + Math.random() * 1.4, swayPhase: Math.random() * Math.PI * 2 });
+        }
+        if (Math.random() < 0.62) {
+          sparks.push({ x: pt.x, y: pt.y, px: pt.x, py: pt.y, vx: (Math.random() - 0.5) * 52, vy: -(48 + Math.random() * 98), size: 0.9 + Math.random() * 1.6, life: 1, decay: 0.62 + Math.random() * 0.65, twinkle: Math.random() * Math.PI * 2 });
+        }
+        if (Math.random() < 0.34) {
+          ashes.push({ x: pt.x, y: pt.y, vx: (Math.random() - 0.5) * 34, vy: -(16 + Math.random() * 34), rot: Math.random() * Math.PI * 2, vrot: (Math.random() - 0.5) * 3.8, size: 2.2 + Math.random() * 3.6, glowEdge: Math.random() < 0.45 ? 1 : 0, life: 1, decay: 0.45 + Math.random() * 0.32 });
+        }
+        if (Math.random() < 0.18 && smokeWisps.length < 18) {
+          smokeWisps.push({ x: pt.x, y: pt.y - 6, vx: (Math.random() - 0.5) * 14, vy: -(24 + Math.random() * 22), len: 28 + Math.random() * 34, amp: 6 + Math.random() * 8, phase: Math.random() * Math.PI * 2, life: 1, decay: 0.50 + Math.random() * 0.25 });
+        }
+      }
+
+      const heatFactor = activePixels > 0 ? Math.min(1, 0.35 + Math.sin(now * 0.021) * 0.08 + Math.sin(now * 0.009) * 0.06) : 0;
+      if (ledge) ledge.style.boxShadow = `0 0 32px rgba(255, 96, 18, ${(heatFactor * 0.56).toFixed(2)})`;
+      if (artSpine) artSpine.style.boxShadow = `inset -10px 0 24px rgba(255, 118, 28, ${(heatFactor * 0.52).toFixed(2)}), 4px 12px 24px rgba(0, 0, 0, 0.55)`;
+    }
+
+    if ((progress >= 1.18 || activePixels === 0) && !spawnedPostEmbers) {
+      spawnedPostEmbers = true;
+      workSlot.classList.remove('is-book-burning');
+      workSlot.classList.add('is-book-burned');
+      if (ledge) ledge.style.boxShadow = '';
+      if (artSpine) artSpine.style.boxShadow = '';
+
+      for (let i = 0; i < 38; i++) {
+        const ex = bx + bw * (0.12 + Math.random() * 0.76);
+        const ey = by + bh * (0.04 + Math.random() * 0.88);
+        sparks.push({ x: ex, y: ey, px: ex, py: ey, vx: (Math.random() - 0.5) * 26, vy: -(18 + Math.random() * 42), size: 1.0 + Math.random() * 1.9, life: 1.0, decay: 0.36 + Math.random() * 0.30, twinkle: Math.random() * Math.PI * 2 });
+      }
+      for (let i = 0; i < 16; i++) {
+        ashes.push({ x: bx + bw * (0.1 + Math.random() * 0.8), y: by + bh * (0.08 + Math.random() * 0.75), vx: (Math.random() - 0.5) * 22, vy: -(8 + Math.random() * 20), rot: Math.random() * Math.PI * 2, vrot: (Math.random() - 0.5) * 2.5, size: 2.0 + Math.random() * 3.8, glowEdge: Math.random() < 0.7 ? 1 : 0, life: 1.0, decay: 0.34 + Math.random() * 0.24 });
+      }
+      setTimeout(() => {
+        workSlot.classList.add('is-book-burn-collapsed');
+      }, 680);
+    }
+
+    const isLight = document.documentElement.classList.contains('theme-light');
+    for (let i = smokeWisps.length - 1; i >= 0; i--) {
+      const w = smokeWisps[i];
+      w.life -= w.decay * dt;
+      if (w.life <= 0) { smokeWisps.splice(i, 1); continue; }
+      w.x += (w.vx + Math.sin(now * 0.002 + w.phase) * 9) * dt;
+      w.y += w.vy * dt;
+      w.len *= 1.008;
+      ctx.save();
+      const rgb = isLight ? '90, 96, 108' : '210, 214, 222';
+      ctx.strokeStyle = `rgba(${rgb}, ${(w.life * 0.075).toFixed(3)})`;
+      ctx.lineWidth = 1.6 + (1 - w.life) * 2.4;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      const sway = Math.sin(now * 0.004 + w.phase) * w.amp;
+      ctx.moveTo(w.x, w.y);
+      ctx.bezierCurveTo(w.x + sway, w.y - w.len * 0.35, w.x - sway, w.y - w.len * 0.7, w.x + sway * 0.4, w.y - w.len);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    for (let i = flames.length - 1; i >= 0; i--) {
+      const f = flames[i];
+      f.life -= f.decay * dt;
+      if (f.life <= 0) { flames.splice(i, 1); continue; }
+      f.x += (f.vx + Math.sin(now * 0.014 + f.swayPhase) * 16) * dt;
+      f.y += f.vy * dt;
+      const curH = f.h * f.life;
+      const curW = f.w * (0.35 + f.life * 0.65);
+      const tipShift = Math.sin(now * 0.02 + f.swayPhase) * 3.5;
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      const fg = ctx.createLinearGradient(f.x, f.y, f.x + tipShift, f.y - curH);
+      fg.addColorStop(0, `rgba(255, 245, 195, ${(f.life * 0.85).toFixed(3)})`);
+      fg.addColorStop(0.32, `rgba(255, 148, 28, ${(f.life * 0.68).toFixed(3)})`);
+      fg.addColorStop(0.75, `rgba(220, 48, 6, ${(f.life * 0.34).toFixed(3)})`);
+      fg.addColorStop(1, 'rgba(180, 20, 0, 0)');
+      ctx.fillStyle = fg;
+      ctx.beginPath();
+      ctx.moveTo(f.x, f.y + 2);
+      ctx.quadraticCurveTo(f.x - curW, f.y - curH * 0.38, f.x + tipShift, f.y - curH);
+      ctx.quadraticCurveTo(f.x + curW, f.y - curH * 0.38, f.x, f.y + 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    for (let i = ashes.length - 1; i >= 0; i--) {
+      const a = ashes[i];
+      a.life -= a.decay * dt;
+      if (a.life <= 0) { ashes.splice(i, 1); continue; }
+      a.x += (a.vx + Math.sin(now * 0.004 + i) * 14) * dt;
+      a.y += a.vy * dt;
+      a.rot += a.vrot * dt;
+      ctx.save();
+      ctx.translate(a.x, a.y);
+      ctx.rotate(a.rot);
+      ctx.fillStyle = `rgba(28, 24, 24, ${(a.life * 0.82).toFixed(3)})`;
+      ctx.beginPath();
+      ctx.moveTo(-a.size * 0.6, -a.size * 0.25);
+      ctx.lineTo(a.size * 0.45, -a.size * 0.4);
+      ctx.lineTo(a.size * 0.65, a.size * 0.3);
+      ctx.lineTo(-a.size * 0.35, a.size * 0.45);
+      ctx.closePath();
+      ctx.fill();
+      if (a.glowEdge && a.life > 0.22) {
+        ctx.strokeStyle = `rgba(255, 110, 24, ${(a.life * 0.85).toFixed(3)})`;
+        ctx.lineWidth = 0.8;
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    for (let i = sparks.length - 1; i >= 0; i--) {
+      const sp = sparks[i];
+      sp.life -= sp.decay * dt;
+      if (sp.life <= 0) { sparks.splice(i, 1); continue; }
+      sp.px = sp.x;
+      sp.py = sp.y;
+      sp.x += (sp.vx + Math.sin(now * 0.006 + sp.twinkle) * 18) * dt;
+      sp.y += sp.vy * dt;
+      sp.vy *= 0.992;
+      const twinkle = 0.65 + 0.35 * Math.sin(now * 0.025 + sp.twinkle);
+      const alpha = Math.min(1, sp.life * twinkle * 1.15);
+      const gVal = Math.round(sp.life > 0.62 ? 235 : (sp.life > 0.3 ? 115 + (sp.life - 0.3) * 360 : sp.life * 320));
+      const bVal = Math.round(sp.life > 0.72 ? (sp.life - 0.72) * 520 : 12);
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.strokeStyle = `rgba(255, ${gVal}, ${bVal}, ${(alpha * 0.75).toFixed(3)})`;
+      ctx.lineWidth = sp.size * (0.55 + sp.life * 0.45);
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(sp.px, sp.py);
+      ctx.lineTo(sp.x, sp.y);
+      ctx.stroke();
+      ctx.fillStyle = `rgba(255, ${Math.min(255, gVal + 35)}, ${Math.min(255, bVal + 45)}, ${alpha.toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(sp.x, sp.y, sp.size * 0.62, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    if (progress < 1.20 || flames.length > 0 || sparks.length > 0 || ashes.length > 0 || smokeWisps.length > 0) {
+      bookBurnRafId = requestAnimationFrame(tick);
+    } else {
+      canvas.remove();
+      bookBurnRafId = null;
+      bookBurnActive = false;
+      if (previewOnly) {
+        setTimeout(() => {
+          workSlot.classList.remove('is-book-burning', 'is-book-burned', 'is-book-burn-collapsed');
+          spine.style.opacity = '1';
+        }, 1200);
+      }
+    }
+  };
+  bookBurnRafId = requestAnimationFrame(tick);
+}
+
 function selectBookFromShelf(bookId, skipButterflyFlight = false, isAutoLanding = false) {
+  if (bookId === 'work' && typeof isNoteSectionLockedForCurrentUser === 'function' && isNoteSectionLockedForCurrentUser()) {
+    if (!isAutoLanding) {
+      triggerLockedBookBurnEasterEgg({ previewOnly: false });
+      return;
+    }
+    bookId = 'profile';
+  }
   if (isTransitioning) return;
   isTransitioning = true;
 
@@ -2036,6 +2500,9 @@ async function enterChapterPage(bookId, transitionOpts = {}) {
  * Switches directly between chapters while already inside the Chapter Page view.
  */
 async function switchChapterDirectly(bookId) {
+  if (bookId === 'work' && typeof isNoteSectionLockedForCurrentUser === 'function' && isNoteSectionLockedForCurrentUser()) {
+    bookId = 'profile';
+  }
   if (currentView !== 'chapter') {
     selectBookFromShelf(bookId);
     return;
@@ -2171,6 +2638,14 @@ function returnToBookshelf() {
     renderNavigationIndicators();
 
     bookshelfViewEl.classList.remove('hidden');
+    if (!(typeof isNoteSectionLockedForCurrentUser === 'function' && isNoteSectionLockedForCurrentUser())) {
+      const workSlot = document.getElementById('book-work');
+      if (workSlot) {
+        workSlot.classList.remove('is-book-burning', 'is-book-burned', 'is-book-burn-collapsed');
+        const spine = workSlot.querySelector('.book-spine');
+        if (spine) spine.style.opacity = '1';
+      }
+    }
     void bookshelfViewEl.offsetWidth;
     bookshelfViewEl.style.opacity = '1';
     bookshelfViewEl.style.transform = 'scale(1)';
@@ -2483,9 +2958,12 @@ function bootstrapApp() {
     initSupabaseSession();
 
     const initialRoute = parseRouteFromHash();
-    const configuredDefault = (typeof siteConfig !== 'undefined' && siteConfig && typeof sanitizeDefaultBookId === 'function')
+    const rawConfiguredDefault = (typeof siteConfig !== 'undefined' && siteConfig && typeof sanitizeDefaultBookId === 'function')
       ? sanitizeDefaultBookId(siteConfig.defaultBookId, 'profile')
       : 'profile';
+    const configuredDefault = (rawConfiguredDefault === 'work' && typeof isNoteSectionLockedForCurrentUser === 'function' && isNoteSectionLockedForCurrentUser())
+      ? 'profile'
+      : rawConfiguredDefault;
     const targetInitialBook = (initialRoute && initialRoute.view === 'chapter' && initialRoute.bookId)
       ? initialRoute.bookId
       : ((!initialRoute && configuredDefault !== 'shelf') ? configuredDefault : 'shelf');
@@ -2577,16 +3055,16 @@ function getSpotlightQuickCommands() {
       badgeClass: 'text-[#ff375f] border-[#ff375f]/35 bg-[#ff375f]/12',
       run: () => switchChapterDirectly('art')
     },
-    {
+    ...(!(typeof isNoteSectionLockedForCurrentUser === 'function' && isNoteSectionLockedForCurrentUser()) ? [{
       kind: 'cmd',
       id: 'nav-work',
       title: 'Open Yield of Notes',
-      snippet: 'Markdown vault & knowledge graph',
+      snippet: 'Markdown vault & knowledge grove',
       keywords: 'note notes work study obsidian 笔记',
       badge: 'Y · VOL',
       badgeClass: 'text-[#0a84ff] border-[#0a84ff]/35 bg-[#0a84ff]/12',
       run: () => switchChapterDirectly('work')
-    },
+    }] : []),
     {
       kind: 'cmd',
       id: 'toggle-theme',
@@ -2850,7 +3328,8 @@ function handleGlobalSearchInput(rawQuery) {
   }
 
   if (!cmdOnly) {
-    if (typeof wsLoadVault === 'function') {
+    const noteLockedOut = typeof isNoteSectionLockedForCurrentUser === 'function' && isNoteSectionLockedForCurrentUser();
+    if (!noteLockedOut && typeof wsLoadVault === 'function') {
       const vault = wsLoadVault();
       const canSeeDrafts = typeof isAuthorAuthenticated !== 'undefined' && Boolean(isAuthorAuthenticated);
       let nCount = 0;

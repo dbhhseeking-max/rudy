@@ -61,7 +61,7 @@
   <link rel="preload" href="./fonts/inter-normal-300-1.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="stylesheet" href="./css/fonts.css?v=20261130-10" />
   <link rel="stylesheet" href="./css/tailwind.min.css?v=20261128" />
-  <link rel="stylesheet" href="./css/styles.css?v=20261224-3" />
+  <link rel="stylesheet" href="./css/styles.css?v=20261224-5" />
 </head>
 <body class="antialiased selection:bg-[#0a84ff]/25 selection:text-white">
   <div id="site-bg-wallpaper" aria-hidden="true"></div>
@@ -1029,15 +1029,29 @@
             <line x1="7.4" y1="8.1" x2="10.8" y2="15.8"></line>
             <line x1="16.6" y1="9.1" x2="13.2" y2="15.8"></line>
           </svg>
-          <span class="font-medium">Graph</span>
+          <span class="font-medium">Grove</span>
           <span class="opacity-35">·</span>
           <span id="ws-graph-stats" class="ws-graph-stats-text"></span>
         </div>
-        <div id="ws-graph-legend" class="ws-graph-legend" aria-label="Filter graph by topic"></div>
+        <div id="ws-graph-legend" class="ws-graph-legend" aria-label="Filter grove by tag"></div>
       </div>
 
-      <!-- Top-Right Floating Glass HUD: Admin Link + Zoom / Reset / Close -->
+      <!-- Top-Right Floating Glass HUD: Admin Link + Focus / Sprout / Zoom / Reset / Close -->
       <div class="ws-graph-hud-right">
+        <button
+          id="ws-graph-focus-btn"
+          type="button"
+          onclick="wsToggleGraphFocusBranch()"
+          title="Focus on active card's growth lineage"
+          class="ws-graph-pill ws-graph-pill-btn"
+        >Focus</button>
+        <button
+          type="button"
+          onclick="wsReplayGraphSprout()"
+          title="Replay bottom-up sprouting animation"
+          aria-label="Replay sprouting"
+          class="ws-graph-pill ws-graph-pill-btn"
+        >↺</button>
         <button
           id="ws-graph-link-mode-btn"
           type="button"
@@ -1110,6 +1124,7 @@
         </div>
         <p id="ws-graph-card-excerpt" class="ws-graph-card-excerpt"></p>
         <div id="ws-graph-card-links" class="flex flex-wrap gap-1.5 pt-0.5"></div>
+        <div id="ws-graph-card-stage-bar" class="hidden ws-graph-stage-bar" aria-label="Admin growth stage controls"></div>
         <div class="pt-1.5 flex items-center justify-between gap-2 border-t ws-graph-card-foot-border">
           <span id="ws-graph-card-degree" class="ws-graph-card-degree"></span>
           <button
@@ -1513,9 +1528,9 @@
   <!-- ========================================================================
        MODULAR APPLICATION SCRIPTS (LOAD ORDER PRESERVES SHARED STATE & AUDIO)
        ======================================================================== -->
-  <script defer src="./js/core.js?v=20261224-3"></script>
-  <script defer src="./js/profile.js?v=20261224-3"></script>
-  <script defer src="./js/app.js?v=20261224-3"></script>
+  <script defer src="./js/core.js?v=20261224-5"></script>
+  <script defer src="./js/profile.js?v=20261224-5"></script>
+  <script defer src="./js/app.js?v=20261224-5"></script>
   <script>
     if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
       window.addEventListener('load', function () {

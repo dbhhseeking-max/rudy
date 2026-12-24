@@ -214,6 +214,7 @@ function syncArtRulerAccentColor(track) {
     document.documentElement.style.setProperty('--art-ruler-rgb', boosted);
     const shell = document.getElementById('art-stage-shell');
     if (shell) shell.style.setProperty('--art-ruler-rgb', boosted);
+    if (typeof syncNoteAstrolabeAccentColor === 'function') syncNoteAstrolabeAccentColor();
   });
 }
 
@@ -1928,6 +1929,12 @@ function startArtRulerDecayToRest() {
   artRulerDecayRafId = requestAnimationFrame(step);
 }
 
+function ensureAcousticVisualizerForNoteWheel() {
+  if (typeof isVinylPlaying !== 'undefined' && isVinylPlaying && typeof vinylAudio !== 'undefined' && vinylAudio && !vinylAudio.paused && typeof vinylVisualizer !== 'undefined' && vinylVisualizer && !vinylVisualizer.rafId) {
+    vinylVisualizer.attach(vinylVisualizer.activeCanvas || null);
+  }
+}
+
 /* ========================================================================
    YEARNING FOR ART: CLOUDFLARE R2 VINYL ARCHIVE & TOP DYNAMIC CAPSULE ENGINE
    ======================================================================== */
@@ -2225,6 +2232,7 @@ function syncTopCapsuleVisuals() {
   document.querySelectorAll('.js-play-btn').forEach(el => {
     el.innerHTML = getVinylPlaySvg(isVinylPlaying);
   });
+  if (typeof syncNoteAstrolabeAccentColor === 'function') syncNoteAstrolabeAccentColor();
 
   const orbDot = document.getElementById('top-orb-status-dot');
   if (orbDot) {
@@ -3308,7 +3316,8 @@ class CapsuleHaloEngine {
 
   attach(canvasEl) {
     const isArtWheelLive = currentView === 'chapter' && activeBookId === 'art' && getEffectiveArtLayoutMode() === 'wheel';
-    if (!canvasEl && !isArtWheelLive) {
+    const isNoteWheelLive = currentView === 'chapter' && activeBookId === 'work' && typeof isNoteWheelAcousticRulerLive === 'function' && isNoteWheelAcousticRulerLive();
+    if (!canvasEl && !isArtWheelLive && !isNoteWheelLive) {
       this.stop();
       return;
     }
@@ -3361,11 +3370,13 @@ class CapsuleHaloEngine {
       if (wctx) wctx.clearRect(0, 0, waveCanvas.width, waveCanvas.height);
     }
     startArtRulerDecayToRest();
+    if (typeof startNoteRulerDecayToRest === 'function') startNoteRulerDecayToRest();
   }
 
   render() {
     const isArtWheelLive = currentView === 'chapter' && activeBookId === 'art' && getEffectiveArtLayoutMode() === 'wheel';
-    if ((!this.activeCanvas && !isArtWheelLive) || !this.audio || this.audio.paused) {
+    const isNoteWheelLive = currentView === 'chapter' && activeBookId === 'work' && typeof isNoteWheelAcousticRulerLive === 'function' && isNoteWheelAcousticRulerLive();
+    if ((!this.activeCanvas && !isArtWheelLive && !isNoteWheelLive) || !this.audio || this.audio.paused) {
       this.stop();
       return;
     }
@@ -3429,6 +3440,9 @@ class CapsuleHaloEngine {
     // Drive Plan A right-edge acoustic ruler smoothly in real time
     if (isArtWheelLive) {
       paintArtAcousticRuler(useLiveFft ? this.dataArray : null, now, bassAvg);
+    }
+    if (isNoteWheelLive && typeof paintNoteAcousticRuler === 'function') {
+      paintNoteAcousticRuler(useLiveFft ? this.dataArray : null, now, bassAvg);
     }
 
     // Modulate champagne-gold border & aura on the top capsule pill + audio-reactive breathing butterfly

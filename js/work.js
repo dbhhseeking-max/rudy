@@ -73,31 +73,60 @@ let wsGraphCam = { x: 0, y: 0, scale: 1 };
 let wsGraphHoverId = null;
 let wsGraphSelectedId = null;
 let wsGraphDragNode = null;
+let wsGraphDragTargetTier = null;
 let wsGraphPanning = false;
 let wsGraphPanStart = { x: 0, y: 0, camX: 0, camY: 0 };
+let zkRulerSmoothed = new Array(32).fill(0);
+let zkRulerDecayRafId = null;
+let zkRulerCachedEl = null;
+let zkRulerCachedTicks = [];
 let wsGraphLinkMode = false;
 let wsGraphLinkSourceId = null;
 let wsGraphMovedDuringDrag = false;
 let wsGraphEventsBound = false;
 let wsGraphActiveTopic = null;
 let wsGraphTopics = [];
+let wsGraphFocusBranch = false;
+let wsGraphSproutStart = 0;
+let wsGraphButterfly = { x: 0, y: 0 };
+let wsGraphTargetCam = null;
 let wsGlobalEventsBound = false;
 let wsMobileMoreOpen = false;
 
-// Zettelkasten Smoked-Glass Slip-Box Reader State (default landing view for both visitors & admin)
+// Zettelkasten Astrolabe X/Y Reader State (default landing view for both visitors & admin)
+const ZK_VIEW_MODE_KEY = 'rudy_zk_view_mode_v1';
 let wsViewSurface = 'cabinet'; // 'cabinet' | 'obsidian'
-let zkOpenDrawerId = null; // null (auto-select first drawer) | '__all__' | '__starred__' | '__inbox__' | 'tag:#xxx' | folder.id
+let zkViewMode = (() => {
+  try {
+    const saved = localStorage.getItem(ZK_VIEW_MODE_KEY);
+    return saved === 'list' ? 'list' : 'wheel';
+  } catch (_e) {
+    return 'wheel';
+  }
+})(); // 'wheel' (default) | 'list'
+let zkOpenDrawerId = '__all__'; // '__all__' | '__starred__' | '__hidden__' | 'tag:#xxx'
 let zkActiveCardId = null; // null | note.id
 let zkPeekedCardId = null; // currently focused card ID in the iOS Glass Wheel
 let zkSearchQuery = '';
 let zkDrawerAnimateIn = false;
 let zkDrawerMenuOpen = false;
 let zkTagIndexOpen = false;
+let zkAllTagsOpen = false;
+let zkAllTagsFilter = '';
 let zkOutlineOpen = false;
 let zkThoughtTrail = []; // array of note IDs visited in this session
 let zkScrollListenerBound = false;
 let zkScrollRafPending = false;
 let zkMomentRefFetchStarted = false;
+let zkXIdx = 0;
+let zkXPos = 0;
+let zkXSpringRaf = null;
+let zkXLastDetent = 0;
+let zkXDir = 0;
+let zkXPulseTimer = null;
+let zkYPulseTimer = null;
+let zkUnlockPending = false;
+const ZK_X_SPACING = 114;
 
 // iOS Glass Focus Wheel State & Hand-Cranked Music / Haptic Engine
 const ZK_WHEEL_SOUND_KEY = 'rudy_zk_wheel_sound_v1';
@@ -292,6 +321,77 @@ function wsNormalizeZettelType(raw) {
   return 'permanent';
 }
 
+const WS_GROWTH_STAGE_KEYS = ['seed', 'sprout', 'branch', 'canopy'];
+const WS_GROWTH_STAGE_LABELS = ['Seed', 'Sprout', 'Branch', 'Canopy'];
+
+function wsNormalizeGrowthStage(raw) {
+  const v = String(raw || '').trim().toLowerCase();
+  if (v === 'seed' || v === 'sprout' || v === 'branch' || v === 'canopy') return v;
+  return '';
+}
+
+function wsComputeVaultInDegreeMap(notes) {
+  const list = Array.isArray(notes) ? notes : [];
+  const titleToId = new Map();
+  list.forEach(n => {
+    if (n && n.id) titleToId.set(wsNormalizeTitleKey(n.title), n.id);
+  });
+  const inDegreeMap = new Map();
+  list.forEach(n => {
+    if (!n) return;
+    const linkedTitles = wsExtractWikilinkTitles(n.content);
+    linkedTitles.forEach(lt => {
+      const targetId = titleToId.get(wsNormalizeTitleKey(lt));
+      if (targetId && targetId !== n.id) {
+        inDegreeMap.set(targetId, (inDegreeMap.get(targetId) || 0) + 1);
+      }
+    });
+  });
+  return inDegreeMap;
+}
+
+function wsResolveNoteGrowthTier(note, allNotes = [], inDegreeMap = null) {
+  if (!note) return 1;
+  const manual = wsNormalizeGrowthStage(note.growthStage);
+  if (manual) {
+    const manualIdx = WS_GROWTH_STAGE_KEYS.indexOf(manual);
+    if (manualIdx >= 0) return manualIdx;
+  }
+  const zType = wsNormalizeZettelType(note.zettelType);
+  const isMomentSrc = String(note.source || '').toLowerCase().startsWith('moment');
+  const degMap = inDegreeMap || wsComputeVaultInDegreeMap(allNotes);
+  const inDeg = degMap.get(note.id) || 0;
+  const depth = zkGetBranchDepth(note, allNotes);
+  if (zType === 'hub' || inDeg >= 3) return 3;
+  if (zType === 'literature' || isMomentSrc) return 0;
+  if (depth >= 1) return 2;
+  if (inDeg === 0 && !zkNormalizeZettelId(note.zettelId)) return 0;
+  return 1;
+}
+
+function zkBuildGrowthStageBadgeHtml(note, allNotes = [], inDegreeMap = null, context = 'wheel') {
+  if (!note) return '';
+  const tier = wsResolveNoteGrowthTier(note, allNotes, inDegreeMap);
+  const label = WS_GROWTH_STAGE_LABELS[tier] || 'Sprout';
+  return `<span class="zk-stage-badge is-tier-${tier} ${context === 'reader' ? 'is-reader' : ''}" title="Growth Stage: ${label}">${label}</span>`;
+}
+
+function wsUpdateNoteGrowthStage(noteId, rawStage) {
+  if (!wsCanEditVault()) return;
+  const vault = wsLoadVault();
+  const note = vault.notes.find(n => String(n.id) === String(noteId));
+  if (!note) return;
+  note.growthStage = wsNormalizeGrowthStage(rawStage);
+  note.updatedAt = Date.now();
+  wsSaveVault(true);
+  if (wsGraphOpen && typeof wsSmoothSyncGroveLayoutAfterStageChange === 'function') {
+    wsSmoothSyncGroveLayoutAfterStageChange(note.id);
+    wsRenderWorkspace();
+  } else {
+    wsRenderWorkspace();
+  }
+}
+
 function wsIsFolderHidden(folderId, vault = wsLoadVault()) {
   if (!folderId || !vault || !Array.isArray(vault.folders)) return false;
   const folder = vault.folders.find(f => String(f.id) === String(folderId));
@@ -425,6 +525,7 @@ function wsCreateNoteFromMoment(momentPost) {
     id: `ws-n-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     zettelId: '',
     zettelType: 'permanent',
+    growthStage: '',
     source: momentPost.date ? `Moment · ${momentPost.date}` : 'Moment',
     hidden: true,
     isDraft: true,
@@ -459,6 +560,7 @@ function wsCreateBranchSubCard(parentNoteId) {
     id: `ws-n-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     zettelId: nextId,
     zettelType: 'permanent',
+    growthStage: '',
     source: '',
     hidden: Boolean(parent.hidden || parent.isDraft),
     isDraft: Boolean(parent.hidden || parent.isDraft),
@@ -612,6 +714,7 @@ function zkOpenCard(noteId, preferredDrawerId = null) {
     vault.openTabIds.push(note.id);
   }
   zkEnsureMomentsLoadedForBackrefs();
+  if (typeof startNoteRulerDecayToRest === 'function') startNoteRulerDecayToRest();
   wsRenderWorkspace({ resetContentScroll: true });
   if (typeof syncRouteHash === 'function') syncRouteHash(true);
   if (typeof updateDocumentTitle === 'function') updateDocumentTitle();
@@ -655,10 +758,16 @@ function zkHandleSearchInput(val) {
   zkWheelPos = 0;
   zkWheelTarget = 0;
   zkWheelLastDetentIdx = 0;
-  const bodyEl = document.getElementById('zk-dynamic-body');
-  if (bodyEl) {
-    bodyEl.innerHTML = zkBuildDynamicBodyHtml(wsLoadVault(), wsCanEditVault());
-    zkMountWheelViewport();
+  const vault = wsLoadVault();
+  const canEdit = wsCanEditVault();
+  const host = document.getElementById('zk-y-axis-host');
+  if (host) {
+    host.innerHTML = zkBuildYAxisAreaHtml(vault, canEdit, 0);
+    if (zkViewMode === 'wheel') zkMountWheelViewport();
+    const stops = zkBuildXAxisStops(vault, canEdit);
+    const activeStop = stops[Math.max(0, Math.min(stops.length - 1, zkXIdx))] || { short: 'All' };
+    const resolved = zkResolveActiveDrawer(vault, canEdit);
+    zkUpdateCoordPill(activeStop, zkFilterNotesBySearch(resolved.notes));
   } else {
     wsRenderWorkspace();
   }
@@ -680,7 +789,7 @@ function zkGetSiteWheelSoundConfig() {
   if (typeof siteConfig !== 'undefined' && siteConfig && siteConfig.wheelSoundConfig) {
     const raw = siteConfig.wheelSoundConfig;
     return {
-      defaultMode: ['tick', 'music', 'mute'].includes(raw.defaultMode) ? raw.defaultMode : 'tick',
+      defaultMode: ['tick', 'vault', 'music', 'mute'].includes(raw.defaultMode) ? raw.defaultMode : 'tick',
       artMode: ['tick', 'mute'].includes(raw.artMode) ? raw.artMode : 'tick',
       instrument: ['musicbox', 'piano'].includes(raw.instrument) ? raw.instrument : 'musicbox',
       activeMelodyId: String(raw.activeMelodyId || 'canon-d'),
@@ -723,7 +832,7 @@ function zkGetEffectiveWheelAudio() {
   const all = zkGetAllMelodies();
   const isAdmin = wsCanEditVault();
   const local = isAdmin ? zkLoadVisitorAudioPref() : null;
-  const mode = (local && ['tick', 'music', 'mute'].includes(local.mode)) ? local.mode : siteCfg.defaultMode;
+  const mode = (local && ['tick', 'vault', 'music', 'mute'].includes(local.mode)) ? local.mode : siteCfg.defaultMode;
   const artMode = (local && ['tick', 'mute'].includes(local.artMode)) ? local.artMode : siteCfg.artMode;
   const instrument = (local && ['musicbox', 'piano'].includes(local.instrument)) ? local.instrument : siteCfg.instrument;
   const reqMelodyId = (local && local.melodyId) ? local.melodyId : siteCfg.activeMelodyId;
@@ -909,11 +1018,40 @@ function zkSelectWheelAudioMode(mode, instrument = null) {
   zkSaveVisitorAudioPref(nextPref);
   zkWheelSoundEnabled = mode !== 'mute';
   zkSoundSaveState = '';
-  if (mode === 'tick') {
-    zkTriggerWheelDetentFeedback(true);
+  if (mode === 'tick' || mode === 'vault') {
+    zkTriggerWheelDetentFeedback(true, 'x');
   } else if (mode === 'music') {
     zkPreviewMelodyNotes(cur.melody, nextPref.instrument, 8);
   }
+  wsRenderWorkspace();
+}
+
+async function zkAdminSelectNoteAccent(presetKey) {
+  if (!wsCanEditVault()) return;
+  if (typeof saveSiteConfigToR2 === 'function') {
+    await saveSiteConfigToR2({ noteAccentPreset: presetKey });
+  }
+  if (typeof syncNoteAstrolabeAccentColor === 'function') syncNoteAstrolabeAccentColor();
+  wsRenderWorkspace();
+}
+
+async function zkAdminToggleFollowArtColor() {
+  if (!wsCanEditVault()) return;
+  const nextVal = Boolean(siteConfig && siteConfig.noteFollowArtColor === false);
+  if (typeof saveSiteConfigToR2 === 'function') {
+    await saveSiteConfigToR2({ noteFollowArtColor: nextVal });
+  }
+  if (typeof syncNoteAstrolabeAccentColor === 'function') syncNoteAstrolabeAccentColor();
+  wsRenderWorkspace();
+}
+
+async function zkAdminToggleLockNoteSection() {
+  if (!wsCanEditVault()) return;
+  const nextVal = !(siteConfig && siteConfig.noteSectionLocked);
+  if (typeof saveSiteConfigToR2 === 'function') {
+    await saveSiteConfigToR2({ noteSectionLocked: nextVal });
+  }
+  if (typeof syncNoteLockStateUi === 'function') syncNoteLockStateUi();
   wsRenderWorkspace();
 }
 
@@ -1224,7 +1362,48 @@ function zkPlayMusicalNote(midiNote, bassMidi = null, instrument = 'musicbox') {
   zkPlayMusicalStep(list, instrument);
 }
 
-function zkTriggerWheelDetentFeedback(forceAudio = false) {
+/* Exact v1 Mechanical Vault Lock Dial & Two-Stage Safe Unlock Sound */
+function zkPlayVaultDialSound(axis = 'y') {
+  const ctx = zkEnsureWheelAudioContext();
+  if (!ctx || ctx.state !== 'running') return;
+  const volScale = (typeof isVinylPlaying !== 'undefined' && isVinylPlaying) ? 0.55 : 1.0;
+  try {
+    const now = ctx.currentTime;
+    const bufSize = Math.floor(ctx.sampleRate * 0.032);
+    const buf = ctx.createBuffer(1, bufSize, ctx.sampleRate);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < bufSize; i++) {
+      data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (ctx.sampleRate * 0.0055));
+    }
+    const noise = ctx.createBufferSource();
+    noise.buffer = buf;
+    const bp = ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(axis === 'x' ? 1650 : 2450, now);
+    bp.Q.setValueAtTime(axis === 'x' ? 3.2 : 4.2, now);
+    const nGain = ctx.createGain();
+    nGain.gain.setValueAtTime((axis === 'x' ? 0.16 : 0.11) * volScale, now);
+    nGain.gain.exponentialRampToValueAtTime(0.001, now + 0.028);
+    noise.connect(bp);
+    bp.connect(nGain);
+    nGain.connect(ctx.destination);
+    noise.start(now);
+
+    const osc = ctx.createOscillator();
+    const oGain = ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(axis === 'x' ? 420 : 610, now);
+    osc.frequency.exponentialRampToValueAtTime(axis === 'x' ? 130 : 210, now + 0.03);
+    oGain.gain.setValueAtTime((axis === 'x' ? 0.09 : 0.055) * volScale, now);
+    oGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.034);
+    osc.connect(oGain);
+    oGain.connect(ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.038);
+  } catch (_e) {}
+}
+
+function zkTriggerWheelDetentFeedback(forceAudio = false, axis = 'y') {
   const now = performance.now ? performance.now() : Date.now();
   if (!forceAudio && now - zkWheelLastTickAt < 38) return;
   zkWheelLastTickAt = now;
@@ -1232,12 +1411,16 @@ function zkTriggerWheelDetentFeedback(forceAudio = false) {
   const audio = zkGetEffectiveWheelAudio();
   if (audio.mode === 'mute') return;
 
-  // Android haptic micro-pulse (ignored cleanly on iOS Safari)
   try {
     if (navigator && typeof navigator.vibrate === 'function') {
-      navigator.vibrate(audio.mode === 'tick' ? 8 : 5);
+      navigator.vibrate(audio.mode === 'vault' ? (axis === 'x' ? 10 : 6) : (audio.mode === 'tick' ? 8 : 5));
     }
   } catch (_e) {}
+
+  if (audio.mode === 'vault') {
+    zkPlayVaultDialSound(axis);
+    return;
+  }
 
   if (audio.mode === 'music') {
     const steps = zkParseMelodySteps(audio.melody && audio.melody.notes);
@@ -1256,15 +1439,297 @@ function zkTriggerWheelDetentFeedback(forceAudio = false) {
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
     osc.type = 'sine';
-    osc.frequency.setValueAtTime(1480, t0);
-    osc.frequency.exponentialRampToValueAtTime(520, t0 + 0.015);
-    gain.gain.setValueAtTime(0.055, t0);
+    const isPlayingMusic = typeof isVinylPlaying !== 'undefined' && Boolean(isVinylPlaying);
+    osc.frequency.setValueAtTime(axis === 'x' ? 1680 : 1480, t0);
+    osc.frequency.exponentialRampToValueAtTime(axis === 'x' ? 620 : 520, t0 + 0.015);
+    gain.gain.setValueAtTime(isPlayingMusic ? 0.028 : 0.055, t0);
     gain.gain.exponentialRampToValueAtTime(0.0008, t0 + 0.018);
     osc.connect(gain);
     gain.connect(ctx.destination);
     osc.start(t0);
     osc.stop(t0 + 0.02);
   } catch (_e) {}
+}
+
+function zkSetViewMode(mode) {
+  const clean = mode === 'list' ? 'list' : 'wheel';
+  if (zkViewMode === clean) return;
+  zkViewMode = clean;
+  try { localStorage.setItem(ZK_VIEW_MODE_KEY, clean); } catch (_e) {}
+  zkAllTagsOpen = false;
+  if (clean === 'list' && typeof startNoteRulerDecayToRest === 'function') {
+    startNoteRulerDecayToRest();
+  }
+  if (typeof syncMobileWheelScreenLock === 'function') syncMobileWheelScreenLock();
+  wsRenderWorkspace();
+}
+
+function zkToggleAllTagsPopover(evt) {
+  if (evt && typeof evt.stopPropagation === 'function') evt.stopPropagation();
+  zkAllTagsOpen = !zkAllTagsOpen;
+  zkAllTagsFilter = '';
+  if (zkAllTagsOpen) zkSoundMenuOpen = false;
+  if (typeof syncMobileWheelScreenLock === 'function') syncMobileWheelScreenLock();
+  wsRenderWorkspace();
+}
+
+function zkOnAllTagsFilterInput(val) {
+  zkAllTagsFilter = String(val || '');
+  const inp = document.getElementById('zk-all-tags-filter-input');
+  const pos = inp ? inp.selectionStart : null;
+  const host = document.getElementById('zk-all-tags-popover-host');
+  if (host) {
+    host.innerHTML = zkBuildAllTagsPopoverHtml(wsLoadVault(), wsCanEditVault());
+    const next = document.getElementById('zk-all-tags-filter-input');
+    if (next) {
+      next.focus();
+      if (pos !== null) {
+        try { next.setSelectionRange(pos, pos); } catch (_e) {}
+      }
+    }
+  }
+}
+
+function zkOpenCardWithCeremony(noteId, preferredDrawerId = null) {
+  if (zkUnlockPending) return;
+  const star = document.getElementById('zk-astro-star');
+  if (!star) {
+    zkOpenCard(noteId, preferredDrawerId);
+    return;
+  }
+  zkUnlockPending = true;
+  star.classList.remove('is-unlock-flash');
+  void star.offsetWidth;
+  star.classList.add('is-unlock-flash');
+  setTimeout(() => {
+    zkUnlockPending = false;
+    zkOpenCard(noteId, preferredDrawerId);
+  }, 85);
+}
+
+function zkBuildXAxisStops(vault, canEdit = wsCanEditVault()) {
+  const visibleNotes = wsGetVisibleNotes(vault, canEdit);
+  const tagMap = new Map();
+  for (const n of visibleNotes) {
+    for (const tag of zkExtractNoteTags(n.content)) {
+      const key = tag.toLowerCase();
+      if (!tagMap.has(key)) {
+        tagMap.set(key, { key, label: tag, count: 0 });
+      }
+      tagMap.get(key).count += 1;
+    }
+  }
+  const tagStops = Array.from(tagMap.values())
+    .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
+    .map(item => ({
+      id: `tag:${item.label}`,
+      label: item.label,
+      short: item.label,
+      kind: 'tag',
+      count: item.count
+    }));
+
+  const starredCount = visibleNotes.filter(n => n.bookmarked).length;
+  const hiddenCount = canEdit ? visibleNotes.filter(n => wsIsNoteHidden(n, vault)).length : 0;
+
+  const stops = [{ id: '__all__', label: 'All', short: 'All', kind: 'all', count: visibleNotes.length }];
+  if (starredCount > 0) {
+    stops.push({ id: '__starred__', label: '★ Starred', short: '★ Starred', kind: 'starred', count: starredCount });
+  }
+  if (canEdit && hiddenCount > 0) {
+    stops.push({ id: '__hidden__', label: '🔒 Hidden', short: '🔒 Hidden', kind: 'hidden', count: hiddenCount });
+  }
+  stops.push(...tagStops);
+  return stops;
+}
+
+function zkJumpToTag(rawTag) {
+  const clean = String(rawTag || '').trim();
+  if (!clean) return;
+  const normalized = clean.startsWith('#') ? clean : `#${clean}`;
+  const vault = wsLoadVault();
+  const canEdit = wsCanEditVault();
+  const stops = zkBuildXAxisStops(vault, canEdit);
+  const targetIdx = stops.findIndex(s => s.kind === 'tag' && s.label.toLowerCase() === normalized.toLowerCase());
+  zkAllTagsOpen = false;
+  zkActiveCardId = null;
+  zkOutlineOpen = false;
+  if (targetIdx >= 0) {
+    zkOpenDrawerId = stops[targetIdx].id;
+    zkXDir = targetIdx >= zkXIdx ? 1 : -1;
+    zkXIdx = targetIdx;
+    zkXPos = targetIdx;
+    zkXLastDetent = targetIdx;
+  } else {
+    zkOpenDrawerId = `tag:${normalized}`;
+  }
+  zkWheelPos = 0;
+  zkWheelTarget = 0;
+  zkWheelLastDetentIdx = 0;
+  zkPeekedCardId = null;
+  wsRenderWorkspace({ resetContentScroll: true });
+  zkTriggerXPulse();
+  if (typeof syncRouteHash === 'function') syncRouteHash(false);
+}
+
+function zkJumpToTagFromReader(rawTag) {
+  zkJumpToTag(rawTag);
+}
+
+function zkTriggerXPulse() {
+  const stage = document.getElementById('zk-xy-free-stage');
+  if (stage) {
+    stage.classList.add('is-x-pulsing');
+    clearTimeout(zkXPulseTimer);
+    zkXPulseTimer = setTimeout(() => stage.classList.remove('is-x-pulsing'), 420);
+  }
+  const coord = document.getElementById('zk-live-coord-pill');
+  if (coord) {
+    coord.classList.add('is-pulsing');
+    setTimeout(() => coord.classList.remove('is-pulsing'), 220);
+  }
+}
+
+function zkTriggerYPulse() {
+  const stage = document.getElementById('zk-xy-free-stage');
+  if (stage) {
+    stage.classList.add('is-y-pulsing');
+    clearTimeout(zkYPulseTimer);
+    zkYPulseTimer = setTimeout(() => stage.classList.remove('is-y-pulsing'), 420);
+  }
+}
+
+function zkUpdateCoordPill(activeStop, notesList) {
+  const el = document.getElementById('zk-live-coord-pill');
+  if (!el) return;
+  const label = activeStop ? activeStop.short : 'All';
+  const total = Array.isArray(notesList) ? notesList.length : zkWheelTotalCount;
+  const yNum = total > 0 ? Math.min(total, Math.max(1, Math.round(zkWheelPos) + 1)) : 0;
+  el.textContent = `X ${label} · Y ${String(yNum).padStart(2, '0')}/${String(total).padStart(2, '0')}`;
+}
+
+function zkApplyXDialTransforms(triggerDetent = true) {
+  const shell = document.getElementById('zk-x-dial-shell');
+  if (!shell) return;
+  const items = shell.querySelectorAll('.zk-x-tag-item[data-xidx]');
+  const total = items.length;
+  if (!total) return;
+  const centerIdx = Math.max(0, Math.min(total - 1, Math.round(zkXPos)));
+  if (triggerDetent && zkXLastDetent !== -1 && centerIdx !== zkXLastDetent) {
+    zkTriggerWheelDetentFeedback(false, 'x');
+    zkXLastDetent = centerIdx;
+  }
+
+  items.forEach(el => {
+    const idx = Number(el.getAttribute('data-xidx'));
+    const d = idx - zkXPos;
+    const absD = Math.abs(d);
+    if (absD > 4.2) {
+      el.style.opacity = '0';
+      el.style.visibility = 'hidden';
+      el.style.pointerEvents = 'none';
+      return;
+    }
+    const tx = d * ZK_X_SPACING;
+    const ty = absD * absD * 3.1;
+    const rot = d * 2.2;
+    const scale = Math.max(0.76, 1 - absD * 0.085);
+    const op = absD < 0.35 ? 1 : Math.max(0.16, 0.86 - absD * 0.22);
+    el.style.visibility = 'visible';
+    el.style.pointerEvents = 'auto';
+    el.style.opacity = op.toFixed(3);
+    el.style.transform = `translate3d(calc(-50% + ${tx.toFixed(1)}px), calc(-50% + ${ty.toFixed(1)}px), 0) rotate(${rot.toFixed(1)}deg) scale(${scale.toFixed(3)})`;
+    el.classList.toggle('is-center', idx === centerIdx);
+  });
+
+  shell.querySelectorAll('.zk-x-ruler-tick[data-tickpos]').forEach(tk => {
+    const p = Number(tk.getAttribute('data-tickpos'));
+    const d = p - zkXPos;
+    const absD = Math.abs(d);
+    if (absD > 4.6) {
+      tk.style.opacity = '0';
+      return;
+    }
+    const isAct = Math.abs(p - centerIdx) < 0.01;
+    const baseOp = tk.classList.contains('is-major') ? 0.72 : 0.32;
+    tk.style.opacity = isAct ? '1' : Math.max(0.08, baseOp - absD * 0.12).toFixed(2);
+    tk.style.transform = `translate3d(calc(-50% + ${(d * ZK_X_SPACING).toFixed(1)}px), 0, 0)`;
+    tk.classList.toggle('is-active', isAct);
+  });
+}
+
+function zkStartXSpring() {
+  if (zkXSpringRaf) return;
+  const step = () => {
+    const diff = zkXIdx - zkXPos;
+    if (Math.abs(diff) < 0.006) {
+      zkXPos = zkXIdx;
+      zkApplyXDialTransforms(true);
+      zkXSpringRaf = null;
+      return;
+    }
+    zkXPos += diff * 0.28;
+    zkApplyXDialTransforms(true);
+    zkXSpringRaf = requestAnimationFrame(step);
+  };
+  zkXSpringRaf = requestAnimationFrame(step);
+}
+
+function zkRollXToStop(targetIdx) {
+  const vault = wsLoadVault();
+  const canEdit = wsCanEditVault();
+  const stops = zkBuildXAxisStops(vault, canEdit);
+  if (!stops.length) return;
+  const clamped = Math.max(0, Math.min(stops.length - 1, Math.round(targetIdx)));
+  const prevIdx = zkXIdx;
+  const changed = clamped !== prevIdx || zkOpenDrawerId !== stops[clamped].id;
+  zkXDir = clamped > prevIdx ? 1 : (clamped < prevIdx ? -1 : 0);
+  zkXIdx = clamped;
+  zkOpenDrawerId = stops[clamped].id;
+  zkAllTagsOpen = false;
+  if (changed) {
+    zkWheelPos = 0;
+    zkWheelTarget = 0;
+    zkWheelLastDetentIdx = 0;
+    zkPeekedCardId = null;
+    const host = document.getElementById('zk-y-axis-host');
+    if (host) {
+      host.innerHTML = zkBuildYAxisAreaHtml(vault, canEdit, zkXDir);
+      if (zkViewMode === 'wheel') zkMountWheelViewport();
+    }
+    const popHost = document.getElementById('zk-all-tags-popover-host');
+    if (popHost) popHost.innerHTML = '';
+    const allTagsBtn = document.getElementById('zk-btn-all-tags');
+    if (allTagsBtn) allTagsBtn.classList.remove('is-active');
+    const resolved = zkResolveActiveDrawer(vault, canEdit);
+    const filteredNotes = zkFilterNotesBySearch(resolved.notes);
+    zkUpdateCoordPill(stops[clamped], filteredNotes);
+    zkTriggerXPulse();
+  }
+  zkEnsureWheelAudioContext();
+  zkStartXSpring();
+}
+
+function zkFilterNotesBySearch(notesList) {
+  const q = String(zkSearchQuery || '').trim().toLowerCase();
+  if (!q) return notesList || [];
+  return (notesList || []).filter(n => {
+    const hay = `${n.title || ''} ${n.zettelId || ''} ${n.source || ''} ${n.content || ''}`.toLowerCase();
+    return hay.includes(q);
+  });
+}
+
+function zkShowYRulerTooltip(idx, titleText, btnEl) {
+  const tip = document.getElementById('zk-wheel-ruler-tooltip');
+  if (!tip || !btnEl) return;
+  tip.textContent = `${String(idx + 1).padStart(2, '0')} · ${titleText || 'Card'}`;
+  tip.style.top = `${btnEl.offsetTop - 8}px`;
+  tip.classList.add('is-visible');
+}
+
+function zkHideYRulerTooltip() {
+  const tip = document.getElementById('zk-wheel-ruler-tooltip');
+  if (tip) tip.classList.remove('is-visible');
 }
 
 function zkApplyWheelTransforms(triggerDetent = true) {
@@ -1277,7 +1742,8 @@ function zkApplyWheelTransforms(triggerDetent = true) {
 
   const activeIdx = Math.max(0, Math.min(total - 1, Math.round(zkWheelPos)));
   if (triggerDetent && zkWheelLastDetentIdx !== -1 && activeIdx !== zkWheelLastDetentIdx) {
-    zkTriggerWheelDetentFeedback(false);
+    zkTriggerWheelDetentFeedback(false, 'y');
+    zkTriggerYPulse();
   }
   zkWheelLastDetentIdx = activeIdx;
 
@@ -1285,7 +1751,7 @@ function zkApplyWheelTransforms(triggerDetent = true) {
     const idx = Number(el.getAttribute('data-wheel-idx'));
     const d = idx - zkWheelPos;
     const absD = Math.abs(d);
-    if (absD > 4.2) {
+    if (absD > 3.8) {
       el.style.opacity = '0';
       el.style.visibility = 'hidden';
       el.style.pointerEvents = 'none';
@@ -1294,9 +1760,9 @@ function zkApplyWheelTransforms(triggerDetent = true) {
     }
     const sign = d < 0 ? -1 : 1;
     const y = absD <= 1 ? d * 94 : sign * (94 + (absD - 1) * 50);
-    const scale = Math.max(0.76, 1.0 - absD * 0.072);
-    const rotateX = absD < 0.08 ? 0 : Math.max(-34, Math.min(34, -d * 11));
-    const opacity = absD < 0.42 ? 1 : Math.max(0.06, 0.72 - absD * 0.2);
+    const scale = Math.max(0.84, 1.0 - absD * 0.055);
+    const rotateX = absD < 0.08 ? 0 : Math.max(-18, Math.min(18, -d * 6.5));
+    const opacity = absD < 0.42 ? 1 : Math.max(0.24, 0.84 - absD * 0.22);
     const zIndex = 60 - Math.round(absD * 10);
     const isCenter = idx === activeIdx;
 
@@ -1311,17 +1777,35 @@ function zkApplyWheelTransforms(triggerDetent = true) {
     }
   });
 
-  // Update right-edge minimal tick ruler & counter
-  const ticks = document.querySelectorAll('.zk-wheel-tick[data-tick-idx]');
+  // Update proportional right-edge tick ruler & counters
+  const ticks = document.querySelectorAll('.zk-wheel-tick[data-card-idx]');
+  let bestTick = null;
+  let bestDist = Infinity;
   ticks.forEach((tk) => {
-    const tIdx = Number(tk.getAttribute('data-tick-idx'));
+    const tIdx = Number(tk.getAttribute('data-card-idx'));
     const dist = Math.abs(tIdx - activeIdx);
-    tk.classList.toggle('is-active', dist === 0);
-    tk.classList.toggle('is-near', dist === 1);
+    tk.classList.remove('is-active', 'is-near');
+    if (dist < bestDist) {
+      bestDist = dist;
+      bestTick = tk;
+    }
   });
+  if (bestTick) {
+    bestTick.classList.add('is-active');
+    if (bestTick.previousElementSibling) bestTick.previousElementSibling.classList.add('is-near');
+    if (bestTick.nextElementSibling) bestTick.nextElementSibling.classList.add('is-near');
+  }
   const counterEl = document.getElementById('zk-wheel-counter');
   if (counterEl) {
     counterEl.textContent = `${String(activeIdx + 1).padStart(2, '0')} / ${String(total).padStart(2, '0')}`;
+  }
+  const vault = wsLoadVault();
+  const canEdit = wsCanEditVault();
+  const stops = zkBuildXAxisStops(vault, canEdit);
+  const activeStop = stops[Math.max(0, Math.min(stops.length - 1, zkXIdx))] || { short: 'All' };
+  const coordEl = document.getElementById('zk-live-coord-pill');
+  if (coordEl) {
+    coordEl.textContent = `X ${activeStop.short} · Y ${String(activeIdx + 1).padStart(2, '0')}/${String(total).padStart(2, '0')}`;
   }
 }
 
@@ -1367,10 +1851,296 @@ function zkHandleWheelCardClick(idx, noteId, drawerCtxId) {
   zkEnsureWheelAudioContext();
   const activeIdx = Math.round(zkWheelPos);
   if (activeIdx === idx) {
-    zkOpenCard(noteId, drawerCtxId);
+    zkOpenCardWithCeremony(noteId, drawerCtxId);
   } else {
     zkRollWheelTo(idx);
   }
+}
+
+function zkMountFreeXYStage() {
+  const stage = document.getElementById('zk-xy-free-stage');
+  if (!stage || stage.dataset.xyBound === '1') return;
+  stage.dataset.xyBound = '1';
+
+  let lastXWheelAt = 0;
+  let lastYWheelAt = 0;
+
+  stage.addEventListener('wheel', (e) => {
+    const now = Date.now();
+    const absX = Math.abs(e.deltaX || 0);
+    const absY = Math.abs(e.deltaY || 0);
+    const inXDial = Boolean(e.target && e.target.closest && e.target.closest('#zk-x-dial-shell'));
+
+    if (e.shiftKey || (absX > absY * 1.15 && absX > 6) || inXDial) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (now - lastXWheelAt < 155) return;
+      const delta = (absX >= absY && absX > 2) ? e.deltaX : e.deltaY;
+      if (Math.abs(delta) < 5) return;
+      lastXWheelAt = now;
+      zkRollXToStop(zkXIdx + (delta > 0 ? 1 : -1));
+      return;
+    }
+
+    if (zkViewMode === 'wheel' && absY > 6) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (now - lastYWheelAt < 120) return;
+      lastYWheelAt = now;
+      zkMovePeekByDelta(e.deltaY > 0 ? 1 : -1);
+    }
+  }, { passive: false });
+
+  // Mobile Touch Swipe Anywhere (8px axis lock)
+  let tStartX = null;
+  let tStartY = null;
+  let tAxis = null;
+  let tStartXPos = 0;
+  let tStartYPos = 0;
+  let tMoved = false;
+
+  stage.addEventListener('touchstart', (e) => {
+    if (!e.touches || e.touches.length !== 1) return;
+    if (e.target && e.target.closest && e.target.closest('.zk-wheel-ruler')) return;
+    zkEnsureWheelAudioContext();
+    if (zkXSpringRaf) { cancelAnimationFrame(zkXSpringRaf); zkXSpringRaf = null; }
+    if (zkWheelRafId) { cancelAnimationFrame(zkWheelRafId); zkWheelRafId = null; }
+    tStartX = e.touches[0].clientX;
+    tStartY = e.touches[0].clientY;
+    tAxis = null;
+    tMoved = false;
+    tStartXPos = zkXPos;
+    tStartYPos = zkWheelPos;
+  }, { passive: true });
+
+  stage.addEventListener('touchmove', (e) => {
+    if (tStartX === null || !e.touches || e.touches.length !== 1) return;
+    const dx = tStartX - e.touches[0].clientX;
+    const dy = tStartY - e.touches[0].clientY;
+    if (!tAxis && (Math.abs(dx) > 8 || Math.abs(dy) > 8)) {
+      tAxis = Math.abs(dx) >= Math.abs(dy) ? 'x' : 'y';
+      tMoved = true;
+    }
+    if (!tAxis) return;
+
+    if (tAxis === 'x') {
+      e.preventDefault();
+      e.stopPropagation();
+      const maxIdx = Math.max(0, document.querySelectorAll('#zk-x-dial-shell .zk-x-tag-item').length - 1);
+      const raw = tStartXPos + dx / ZK_X_SPACING;
+      zkXPos = raw < 0
+        ? Math.max(-0.28, raw * 0.35)
+        : (raw > maxIdx ? Math.min(maxIdx + 0.28, maxIdx + (raw - maxIdx) * 0.35) : raw);
+      zkApplyXDialTransforms(true);
+      stage.classList.add('is-x-pulsing');
+    } else if (tAxis === 'y' && zkViewMode === 'wheel') {
+      e.preventDefault();
+      e.stopPropagation();
+      const viewport = document.getElementById('zk-wheel-viewport');
+      const count = viewport ? viewport.querySelectorAll('.zk-wheel-card[data-wheel-idx]').length : 0;
+      if (count <= 1) return;
+      const rawY = tStartYPos + dy / 64;
+      zkWheelPos = rawY < 0
+        ? Math.max(-0.28, rawY * 0.35)
+        : (rawY > count - 1 ? Math.min(count - 1 + 0.28, count - 1 + (rawY - (count - 1)) * 0.35) : rawY);
+      zkWheelTarget = Math.max(0, Math.min(count - 1, Math.round(zkWheelPos)));
+      zkApplyWheelTransforms(true);
+      stage.classList.add('is-y-pulsing');
+    }
+  }, { passive: false });
+
+  const finishTouch = () => {
+    if (tMoved) zkWheelSuppressClickUntil = Date.now() + 280;
+    if (tAxis === 'x') {
+      stage.classList.remove('is-x-pulsing');
+      zkRollXToStop(Math.round(zkXPos));
+    } else if (tAxis === 'y' && zkViewMode === 'wheel') {
+      stage.classList.remove('is-y-pulsing');
+      zkRollWheelTo(Math.round(zkWheelPos));
+    }
+    tStartX = null;
+    tStartY = null;
+    tAxis = null;
+    tMoved = false;
+  };
+  stage.addEventListener('touchend', finishTouch, { passive: true });
+  stage.addEventListener('touchcancel', finishTouch, { passive: true });
+
+  // Desktop Mouse Drag Anywhere
+  stage.addEventListener('pointerdown', (e) => {
+    if (e.pointerType !== 'mouse' || e.button !== 0) return;
+    if (e.target && e.target.closest && e.target.closest('input, textarea, .zk-wheel-ruler')) return;
+    zkEnsureWheelAudioContext();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const startXPos = zkXPos;
+    const startYPos = zkWheelPos;
+    let axis = null;
+    let dragged = false;
+
+    const onMove = (ev) => {
+      const dx = startX - ev.clientX;
+      const dy = startY - ev.clientY;
+      if (!axis && (Math.abs(dx) > 7 || Math.abs(dy) > 7)) {
+        axis = Math.abs(dx) >= Math.abs(dy) ? 'x' : 'y';
+        dragged = true;
+      }
+      if (!axis) return;
+      if (axis === 'x') {
+        if (zkXSpringRaf) { cancelAnimationFrame(zkXSpringRaf); zkXSpringRaf = null; }
+        const maxIdx = Math.max(0, document.querySelectorAll('#zk-x-dial-shell .zk-x-tag-item').length - 1);
+        const raw = startXPos + dx / ZK_X_SPACING;
+        zkXPos = raw < 0
+          ? Math.max(-0.28, raw * 0.35)
+          : (raw > maxIdx ? Math.min(maxIdx + 0.28, maxIdx + (raw - maxIdx) * 0.35) : raw);
+        zkApplyXDialTransforms(true);
+        stage.classList.add('is-x-pulsing');
+      } else if (axis === 'y' && zkViewMode === 'wheel') {
+        if (zkWheelRafId) { cancelAnimationFrame(zkWheelRafId); zkWheelRafId = null; }
+        const viewport = document.getElementById('zk-wheel-viewport');
+        const count = viewport ? viewport.querySelectorAll('.zk-wheel-card[data-wheel-idx]').length : 0;
+        if (count <= 1) return;
+        const rawY = startYPos + dy / 64;
+        zkWheelPos = rawY < 0
+          ? Math.max(-0.28, rawY * 0.35)
+          : (rawY > count - 1 ? Math.min(count - 1 + 0.28, count - 1 + (rawY - (count - 1)) * 0.35) : rawY);
+        zkWheelTarget = Math.max(0, Math.min(count - 1, Math.round(zkWheelPos)));
+        zkApplyWheelTransforms(true);
+        stage.classList.add('is-y-pulsing');
+      }
+    };
+    const onEnd = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onEnd);
+      window.removeEventListener('pointercancel', onEnd);
+      if (dragged) {
+        zkWheelSuppressClickUntil = Date.now() + 280;
+        if (axis === 'x') {
+          stage.classList.remove('is-x-pulsing');
+          zkRollXToStop(Math.round(zkXPos));
+        } else if (axis === 'y' && zkViewMode === 'wheel') {
+          stage.classList.remove('is-y-pulsing');
+          zkRollWheelTo(Math.round(zkWheelPos));
+        }
+      }
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onEnd);
+    window.addEventListener('pointercancel', onEnd);
+  });
+}
+
+function isNoteWheelAcousticRulerLive() {
+  return Boolean(
+    zkViewMode === 'wheel' &&
+    !zkActiveCardId &&
+    !wsGraphOpen &&
+    wsViewSurface !== 'obsidian' &&
+    document.querySelector('#zk-xy-free-stage .zk-wheel-ruler')
+  );
+}
+
+function paintNoteAcousticRuler(fftData, now, bassAvg) {
+  if (zkRulerDecayRafId) {
+    cancelAnimationFrame(zkRulerDecayRafId);
+    zkRulerDecayRafId = null;
+  }
+  const ruler = document.querySelector('#zk-xy-free-stage .zk-wheel-ruler');
+  if (!ruler) return;
+  if (zkRulerCachedEl !== ruler) {
+    zkRulerCachedEl = ruler;
+    zkRulerCachedTicks = Array.from(ruler.querySelectorAll('.zk-wheel-tick'));
+    zkRulerSmoothed = new Array(Math.max(32, zkRulerCachedTicks.length)).fill(0);
+  }
+  const ticks = zkRulerCachedTicks;
+  if (!ticks.length) return;
+
+  ruler.classList.add('is-wave-active');
+  const activeCardIdx = Math.max(0, Math.round(zkWheelPos));
+  let centerTick = 0;
+  let bestDist = Infinity;
+  for (let i = 0; i < ticks.length; i++) {
+    const tIdx = Number(ticks[i].getAttribute('data-card-idx'));
+    const d = Math.abs(tIdx - activeCardIdx);
+    if (d < bestDist) {
+      bestDist = d;
+      centerTick = i;
+    }
+  }
+  const scrubDamp = ruler.classList.contains('is-ruler-scrubbing') ? 0.25 : 1;
+
+  for (let i = 0; i < ticks.length; i++) {
+    const dist = Math.abs(i - centerTick);
+    const distNorm = dist / (Math.max(4, ticks.length) * 0.55);
+    const env = 0.24 + 0.76 * Math.exp(-distNorm * distNorm * 2.1);
+
+    let raw = 0;
+    if (fftData && fftData.length) {
+      const bin = 1 + Math.min(fftData.length - 2, Math.floor((dist / Math.max(1, ticks.length - 1)) * 34));
+      const asymmetry = (i % 2 === 0 ? 1.0 : 0.86);
+      raw = ((fftData[bin] || 0) / 255) * asymmetry;
+      if (raw < 0.08) raw = 0.08 + bassAvg * 0.16;
+    } else {
+      raw = 0.22 + 0.42 * Math.abs(Math.sin(now * 2.1 + i * 0.34)) + 0.18 * Math.cos(now * 3.6 - i * 0.21) + bassAvg * 0.25;
+    }
+
+    const target = Math.min(1, raw * env * scrubDamp);
+    const prev = zkRulerSmoothed[i] || 0;
+    const smoothed = prev * 0.58 + target * 0.42;
+    zkRulerSmoothed[i] = smoothed;
+
+    const isCenter = dist === 0;
+    const scaleX = 1 + smoothed * (isCenter ? 1.6 : 2.9);
+    const glowAlpha = (0.34 + smoothed * 0.66).toFixed(2);
+    const tk = ticks[i];
+    tk.style.transform = `scaleX(${scaleX.toFixed(3)})`;
+    tk.style.opacity = isCenter ? '1' : glowAlpha;
+    if (dist <= 6 || smoothed > 0.22) {
+      tk.style.backgroundColor = `rgba(var(--zk-accent-rgb, 228, 212, 167), ${glowAlpha})`;
+    } else {
+      tk.style.backgroundColor = '';
+    }
+  }
+}
+
+function startNoteRulerDecayToRest() {
+  const ruler = zkRulerCachedEl && document.body.contains(zkRulerCachedEl)
+    ? zkRulerCachedEl
+    : document.querySelector('#zk-xy-free-stage .zk-wheel-ruler');
+  if (!ruler) {
+    zkRulerSmoothed.fill(0);
+    zkRulerCachedEl = null;
+    zkRulerCachedTicks = [];
+    if (zkRulerDecayRafId) {
+      cancelAnimationFrame(zkRulerDecayRafId);
+      zkRulerDecayRafId = null;
+    }
+    return;
+  }
+  if (zkRulerDecayRafId) return;
+  const ticks = zkRulerCachedEl === ruler ? zkRulerCachedTicks : Array.from(ruler.querySelectorAll('.zk-wheel-tick'));
+  const step = () => {
+    let maxVal = 0;
+    for (let i = 0; i < ticks.length; i++) {
+      zkRulerSmoothed[i] = (zkRulerSmoothed[i] || 0) * 0.82;
+      if (zkRulerSmoothed[i] > maxVal) maxVal = zkRulerSmoothed[i];
+      const scaleX = 1 + zkRulerSmoothed[i] * 2.4;
+      ticks[i].style.transform = `scaleX(${scaleX.toFixed(3)})`;
+    }
+    if (maxVal > 0.008 && document.body.contains(ruler)) {
+      zkRulerDecayRafId = requestAnimationFrame(step);
+    } else {
+      zkRulerSmoothed.fill(0);
+      zkRulerDecayRafId = null;
+      ruler.classList.remove('is-wave-active');
+      for (let i = 0; i < ticks.length; i++) {
+        ticks[i].style.transform = '';
+        ticks[i].style.opacity = '';
+        ticks[i].style.backgroundColor = '';
+      }
+    }
+  };
+  zkRulerDecayRafId = requestAnimationFrame(step);
 }
 
 function zkMountWheelViewport() {
@@ -1391,6 +2161,9 @@ function zkMountWheelViewport() {
   zkWheelTarget = startIdx;
   zkWheelLastDetentIdx = startIdx;
   zkApplyWheelTransforms(false);
+  if (typeof ensureAcousticVisualizerForNoteWheel === 'function') {
+    ensureAcousticVisualizerForNoteWheel();
+  }
 
   if (viewport.dataset.wheelBound === '1') return;
   viewport.dataset.wheelBound = '1';
@@ -1513,15 +2286,29 @@ function zkMountWheelViewport() {
       if (idx !== Math.round(zkWheelTarget)) {
         zkRollWheelTo(idx);
       }
+      const targetCard = viewport.querySelector(`.zk-wheel-card[data-wheel-idx="${idx}"]`);
+      const titleEl = targetCard ? targetCard.querySelector('.zk-wheel-card-title') : null;
+      const tickBtns = Array.from(ruler.querySelectorAll('.zk-wheel-tick'));
+      let nearTick = tickBtns[0];
+      let bestDist = Infinity;
+      tickBtns.forEach(tb => {
+        const d = Math.abs(Number(tb.getAttribute('data-card-idx')) - idx);
+        if (d < bestDist) { bestDist = d; nearTick = tb; }
+      });
+      if (nearTick && titleEl) {
+        zkShowYRulerTooltip(idx, titleEl.textContent, nearTick);
+      }
     };
     ruler.addEventListener('pointerdown', (e) => {
       if (e.button !== 0 && e.pointerType === 'mouse') return;
+      e.stopPropagation();
       zkEnsureWheelAudioContext();
       ruler.classList.add('is-ruler-scrubbing');
       scrubToClientY(e.clientY);
       const onMove = (ev) => scrubToClientY(ev.clientY);
       const onEnd = () => {
         ruler.classList.remove('is-ruler-scrubbing');
+        zkHideYRulerTooltip();
         window.removeEventListener('pointermove', onMove);
         window.removeEventListener('pointerup', onEnd);
         window.removeEventListener('pointercancel', onEnd);
@@ -1674,14 +2461,12 @@ function zkGetDrawersList(vault, canEdit = wsCanEditVault()) {
 }
 
 function zkResolveActiveDrawer(vault, canEdit = wsCanEditVault()) {
-  const drawers = zkGetDrawersList(vault, canEdit);
   const visibleNotes = wsGetVisibleNotes(vault, canEdit);
   const allSorted = zkSortCardsWithLuhmann(visibleNotes);
   const starredNotes = zkSortCardsWithLuhmann(visibleNotes.filter(n => n.bookmarked));
-  const hubNotes = zkSortCardsWithLuhmann(visibleNotes.filter(n => wsNormalizeZettelType(n.zettelType) === 'hub'));
   const hiddenNotes = canEdit ? zkSortCardsWithLuhmann(visibleNotes.filter(n => wsIsNoteHidden(n, vault))) : [];
 
-  // Plan B: Pure Zettelkasten single living card flow defaults to ALL cards
+  // Pure #Tag & Astrolabe X-axis coordinate resolver (ZERO Obsidian folder exposure!)
   if (!zkOpenDrawerId || zkOpenDrawerId === '__all__') {
     zkOpenDrawerId = '__all__';
     return { id: '__all__', name: 'All', kind: 'all', notes: allSorted };
@@ -1691,13 +2476,10 @@ function zkResolveActiveDrawer(vault, canEdit = wsCanEditVault()) {
       zkOpenDrawerId = '__all__';
       return { id: '__all__', name: 'All', kind: 'all', notes: allSorted };
     }
-    return { id: '__hidden__', name: 'Hidden', kind: 'hidden', notes: hiddenNotes };
+    return { id: '__hidden__', name: '🔒 Hidden', kind: 'hidden', notes: hiddenNotes };
   }
   if (zkOpenDrawerId === '__starred__') {
-    return { id: '__starred__', name: 'Starred', kind: 'starred', notes: starredNotes };
-  }
-  if (zkOpenDrawerId === '__hubs__') {
-    return { id: '__hubs__', name: 'Hubs', kind: 'hubs', notes: hubNotes };
+    return { id: '__starred__', name: '★ Starred', kind: 'starred', notes: starredNotes };
   }
   if (typeof zkOpenDrawerId === 'string' && zkOpenDrawerId.startsWith('tag:')) {
     const targetTag = zkOpenDrawerId.slice(4);
@@ -1705,23 +2487,25 @@ function zkResolveActiveDrawer(vault, canEdit = wsCanEditVault()) {
     const matched = allSorted.filter(n => zkExtractNoteTags(n.content).some(t => t.toLowerCase() === lowTarget));
     return { id: zkOpenDrawerId, name: targetTag, kind: 'tag', notes: matched };
   }
-  return drawers.find(d => d.id === zkOpenDrawerId) || { id: '__all__', name: 'All', kind: 'all', notes: allSorted };
+  zkOpenDrawerId = '__all__';
+  return { id: '__all__', name: 'All', kind: 'all', notes: allSorted };
 }
 
 /* ========================================================================
-   RENDERERS: iOS GLASS FOCUS WHEEL & CLEAN GLASS CARD READER
+   RENDERERS: ASTROLABE X/Y DIAL, WHEEL / LIST & CALM ENGLISH READER
    ======================================================================== */
-function zkBuildWheelCardHtml(note, idx, poolNotes, drawerCtxId, showFolderBadge = false) {
+function zkBuildWheelCardHtml(note, idx, poolNotes, drawerCtxId, allVisibleNotes = null, stageInDegMap = null) {
   const zid = zkNormalizeZettelId(note.zettelId);
   const depth = zkGetBranchDepth(note, poolNotes);
   const excerpt = zkExtractPlainExcerpt(note.content, 118);
   const tags = zkExtractNoteTags(note.content).slice(0, 3);
   const stats = wsComputeReadingStats(note.content);
-  const folderName = note.folderId ? zkCleanFolderDisplayName(wsGetFolderName(note.folderId)) : '';
   const momentRefs = zkGetMomentsReferencingNote(note.id);
   const typeBadgesHtml = wsGetZettelTypeBadgeHtml(note, 'wheel');
+  const stageBadgeHtml = zkBuildGrowthStageBadgeHtml(note, allVisibleNotes || poolNotes, stageInDegMap, 'wheel');
   const safeId = wsEscapeAttr(note.id);
   const safeDrawerArg = drawerCtxId ? `'${wsEscapeAttr(drawerCtxId)}'` : 'null';
+  const activeTagKey = (typeof zkOpenDrawerId === 'string' && zkOpenDrawerId.startsWith('tag:')) ? zkOpenDrawerId.slice(4).toLowerCase() : '';
 
   return `
     <div
@@ -1730,7 +2514,7 @@ function zkBuildWheelCardHtml(note, idx, poolNotes, drawerCtxId, showFolderBadge
       data-wheel-idx="${idx}"
       data-card-id="${safeId}"
       onclick="zkHandleWheelCardClick(${idx}, '${safeId}', ${safeDrawerArg})"
-      onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();zkOpenCard('${safeId}', ${safeDrawerArg});}"
+      onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();zkOpenCardWithCeremony('${safeId}', ${safeDrawerArg});}"
       class="zk-wheel-card ${wsIsNoteHidden(note) ? 'is-wheel-draft' : ''}"
     >
       <div class="zk-wheel-card-head">
@@ -1741,24 +2525,228 @@ function zkBuildWheelCardHtml(note, idx, poolNotes, drawerCtxId, showFolderBadge
           ${note.bookmarked ? `<span class="zk-card-star shrink-0" title="Starred">★</span>` : ''}
           ${typeBadgesHtml}
         </div>
-        ${showFolderBadge && folderName ? `<span class="zk-wheel-folder hidden sm:inline-flex">${escapeHtmlSafely(folderName)}</span>` : ''}
+        <div class="flex items-center gap-1.5 shrink-0">
+          ${stageBadgeHtml}
+          ${stats.minutes > 0 ? `<span class="zk-card-meta shrink-0 hidden sm:inline">~${stats.minutes}m</span>` : ''}
+        </div>
       </div>
 
       <div class="zk-wheel-card-body">
         <p class="zk-wheel-excerpt">${escapeHtmlSafely(excerpt)}</p>
         <div class="zk-wheel-card-foot">
           <div class="flex flex-wrap items-center gap-1.5 min-w-0">
-            ${tags.map(t => `<button type="button" onclick="event.stopPropagation(); zkOpenDrawer('tag:${wsEscapeAttr(t)}')" class="zk-card-tag is-clickable">${escapeHtmlSafely(t)}</button>`).join('')}
+            ${tags.map(t => `<button type="button" onclick="event.stopPropagation(); zkJumpToTag('${wsEscapeAttr(t)}')" class="zk-card-tag is-clickable ${activeTagKey === t.toLowerCase() ? 'is-current-axis' : ''}">${escapeHtmlSafely(t)}</button>`).join('')}
             ${momentRefs.length > 0 ? `<span class="zk-moment-ref-badge">✦ ${momentRefs.length} Moment${momentRefs.length > 1 ? 's' : ''}</span>` : ''}
           </div>
           <div class="zk-card-meta shrink-0">
-            ${stats.minutes > 0 ? `<span>~${stats.minutes}m</span>` : ''}
             <span class="zk-wheel-open-cue">Open →</span>
           </div>
         </div>
       </div>
     </div>
   `;
+}
+
+function zkBuildListRowHtml(note, drawerCtxId, allVisibleNotes = null, stageInDegMap = null) {
+  const zid = zkNormalizeZettelId(note.zettelId);
+  const excerpt = zkExtractPlainExcerpt(note.content, 118);
+  const tags = zkExtractNoteTags(note.content).slice(0, 4);
+  const stats = wsComputeReadingStats(note.content);
+  const momentRefs = zkGetMomentsReferencingNote(note.id);
+  const typeBadgesHtml = wsGetZettelTypeBadgeHtml(note, 'wheel');
+  const stageBadgeHtml = zkBuildGrowthStageBadgeHtml(note, allVisibleNotes || [], stageInDegMap, 'wheel');
+  const safeId = wsEscapeAttr(note.id);
+  const safeDrawerArg = drawerCtxId ? `'${wsEscapeAttr(drawerCtxId)}'` : 'null';
+  const activeTagKey = (typeof zkOpenDrawerId === 'string' && zkOpenDrawerId.startsWith('tag:')) ? zkOpenDrawerId.slice(4).toLowerCase() : '';
+
+  return `
+    <div
+      role="button"
+      tabindex="0"
+      onclick="if(Date.now() > zkWheelSuppressClickUntil) zkOpenCardWithCeremony('${safeId}', ${safeDrawerArg})"
+      onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();zkOpenCardWithCeremony('${safeId}', ${safeDrawerArg});}"
+      class="zk-list-row ${wsIsNoteHidden(note) ? 'is-wheel-draft' : ''}"
+    >
+      <div class="flex items-center justify-between gap-2 min-w-0">
+        <div class="flex items-center gap-2 min-w-0">
+          ${zid ? `<span class="zk-wheel-zid shrink-0">${escapeHtmlSafely(zid)}</span>` : ''}
+          <span class="zk-list-row-title truncate">${escapeHtmlSafely(note.title || 'Untitled Note')}</span>
+          ${note.bookmarked ? `<span class="zk-card-star shrink-0">★</span>` : ''}
+          ${typeBadgesHtml}
+        </div>
+        <div class="flex items-center gap-1.5 shrink-0">
+          ${stageBadgeHtml}
+          ${stats.minutes > 0 ? `<span class="zk-card-meta shrink-0">~${stats.minutes}m</span>` : ''}
+        </div>
+      </div>
+      <p class="zk-list-row-excerpt">${escapeHtmlSafely(excerpt)}</p>
+      ${(tags.length > 0 || momentRefs.length > 0) ? `
+        <div class="flex flex-wrap items-center gap-1.5 pt-1">
+          ${tags.map(t => `<button type="button" onclick="event.stopPropagation(); zkJumpToTag('${wsEscapeAttr(t)}')" class="zk-card-tag is-clickable ${activeTagKey === t.toLowerCase() ? 'is-current-axis' : ''}">${escapeHtmlSafely(t)}</button>`).join('')}
+          ${momentRefs.length > 0 ? `<span class="zk-moment-ref-badge">✦ ${momentRefs.length} Moment${momentRefs.length > 1 ? 's' : ''}</span>` : ''}
+        </div>
+      ` : ''}
+    </div>
+  `;
+}
+
+function zkBuildAllTagsPopoverHtml(vault, canEdit) {
+  if (!zkAllTagsOpen) return '';
+  const stops = zkBuildXAxisStops(vault, canEdit);
+  const q = String(zkAllTagsFilter || '').trim().toLowerCase();
+  const filtered = stops.filter(s => !q || s.label.toLowerCase().includes(q));
+  return `
+    <div class="zk-all-tags-popover" aria-label="All tags index">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <span class="zk-topics-label">Tags (${Math.max(0, stops.filter(s => s.kind === 'tag').length)})</span>
+        <input
+          id="zk-all-tags-filter-input"
+          type="search"
+          value="${wsEscapeAttr(zkAllTagsFilter)}"
+          oninput="zkOnAllTagsFilterInput(this.value)"
+          placeholder="Filter tags..."
+          class="zk-mini-search"
+        />
+      </div>
+      <div class="flex flex-wrap gap-1.5">
+        ${filtered.length > 0
+          ? filtered.map(s => {
+              const origIdx = stops.findIndex(x => x.id === s.id);
+              const isAct = zkOpenDrawerId === s.id;
+              return `
+                <button
+                  type="button"
+                  onclick="zkRollXToStop(${origIdx})"
+                  class="zk-drawer-pill ${isAct ? 'is-active' : ''}"
+                >
+                  <span>${escapeHtmlSafely(s.label)}</span>
+                  <span class="zk-drawer-pill-count">${s.count}</span>
+                </button>
+              `;
+            }).join('')
+          : `<span class="zk-card-meta">No matching tags.</span>`
+        }
+      </div>
+    </div>
+  `;
+}
+
+function zkBuildXDialHtml(stops) {
+  const tickEls = [];
+  for (let i = 0; i < stops.length; i++) {
+    tickEls.push(`<span class="zk-x-ruler-tick is-major" data-tickpos="${i}"></span>`);
+    if (i < stops.length - 1) {
+      tickEls.push(`<span class="zk-x-ruler-tick is-minor" data-tickpos="${(i + 0.33).toFixed(2)}"></span>`);
+      tickEls.push(`<span class="zk-x-ruler-tick is-minor" data-tickpos="${(i + 0.66).toFixed(2)}"></span>`);
+    }
+  }
+  return `
+    <div id="zk-x-dial-shell" class="zk-x-dial-shell" role="tablist" aria-label="Tag coordinate dial">
+      <span id="zk-astro-star" class="zk-astro-star" aria-hidden="true">✦</span>
+      <div class="zk-x-dial-mask">
+        <div class="zk-x-tags-track">
+          ${stops.map((s, idx) => `
+            <button
+              type="button"
+              role="tab"
+              aria-selected="${idx === zkXIdx ? 'true' : 'false'}"
+              data-xidx="${idx}"
+              onclick="if(Date.now() > zkWheelSuppressClickUntil) zkRollXToStop(${idx})"
+              class="zk-x-tag-item ${idx === zkXIdx ? 'is-center' : ''}"
+            >
+              <span>${escapeHtmlSafely(s.label)}</span>
+              <span class="opacity-55 text-[10px]">${s.count}</span>
+            </button>
+          `).join('')}
+        </div>
+        <div class="zk-x-ruler-track" aria-hidden="true">
+          ${tickEls.join('')}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function zkBuildYAxisAreaHtml(vault, canEdit, slideDir = 0) {
+  const activeDrawer = zkResolveActiveDrawer(vault, canEdit);
+  const displayNotes = zkFilterNotesBySearch(activeDrawer.notes);
+  const slideClass = slideDir > 0 ? 'zk-track-slide-right' : (slideDir < 0 ? 'zk-track-slide-left' : '');
+
+  if (displayNotes.length === 0) {
+    return `<div class="zk-empty-state ${slideClass}">No cards match this coordinate.</div>`;
+  }
+
+  const allVisibleForStage = wsGetVisibleNotes(vault, canEdit);
+  const stageInDegMap = wsComputeVaultInDegreeMap(allVisibleForStage);
+
+  if (zkViewMode === 'list') {
+    return `
+      <div class="zk-list-area ${slideClass}">
+        ${displayNotes.map(n => zkBuildListRowHtml(n, activeDrawer.id, allVisibleForStage, stageInDegMap)).join('')}
+      </div>
+    `;
+  }
+
+  // Proportional tick cap (max 32 ticks) so 50+ notes never overflow vertically
+  const maxTicks = Math.min(displayNotes.length, 32);
+  const tickIndices = [];
+  if (displayNotes.length > 1) {
+    for (let i = 0; i < maxTicks; i++) {
+      tickIndices.push(Math.round((i / Math.max(1, maxTicks - 1)) * (displayNotes.length - 1)));
+    }
+  }
+  const rulerTicksHtml = displayNotes.length > 1
+    ? `
+      <div class="zk-wheel-ruler" onmouseleave="zkHideYRulerTooltip()" aria-hidden="true">
+        <div id="zk-wheel-ruler-tooltip" class="zk-ruler-tooltip"></div>
+        <div class="zk-wheel-ticks">
+          ${tickIndices.map(cardIdx => {
+            const noteTitle = (displayNotes[cardIdx] && displayNotes[cardIdx].title) ? displayNotes[cardIdx].title : 'Card';
+            return `
+              <button
+                type="button"
+                tabindex="-1"
+                data-card-idx="${cardIdx}"
+                onmouseenter="zkShowYRulerTooltip(${cardIdx}, '${wsEscapeAttr(noteTitle)}', this)"
+                onclick="event.stopPropagation(); zkRollWheelTo(${cardIdx})"
+                class="zk-wheel-tick"
+              ></button>
+            `;
+          }).join('')}
+        </div>
+        <span id="zk-wheel-counter" class="zk-wheel-counter">01 / ${String(displayNotes.length).padStart(2, '0')}</span>
+      </div>
+    `
+    : '';
+
+  return `
+    <div class="zk-wheel-area ${slideClass}">
+      <div class="zk-wheel-stage">
+        <div class="zk-wheel-spotlight" aria-hidden="true"></div>
+        <div id="zk-wheel-viewport" class="zk-wheel-viewport" role="listbox" aria-label="Note cards wheel">
+          ${displayNotes.map((n, i) => zkBuildWheelCardHtml(n, i, displayNotes, activeDrawer.id, allVisibleForStage, stageInDegMap)).join('')}
+        </div>
+        ${rulerTicksHtml}
+      </div>
+    </div>
+  `;
+}
+
+function zkStripDuplicateLeadingH1(mdText, noteTitle) {
+  const raw = String(mdText || '');
+  const cleanTitle = String(noteTitle || '').trim().toLowerCase();
+  if (!cleanTitle) return raw;
+  const lines = raw.replace(/\r\n/g, '\n').split('\n');
+  let firstIdx = 0;
+  while (firstIdx < lines.length && !lines[firstIdx].trim()) firstIdx += 1;
+  if (firstIdx < lines.length) {
+    const m = lines[firstIdx].trim().match(/^#\s+(.+)$/);
+    if (m && m[1].trim().toLowerCase() === cleanTitle) {
+      lines.splice(firstIdx, 1);
+      return lines.join('\n').replace(/^\s+/, '');
+    }
+  }
+  return raw;
 }
 
 function zkBuildDynamicBodyHtml(vault, canEdit) {
@@ -1797,8 +2785,9 @@ function zkBuildDynamicBodyHtml(vault, canEdit) {
       const backlinks = wsGetBacklinksForNote(activeNote).filter(bn => wsCanViewNote(bn, canEdit));
       const momentRefs = zkGetMomentsReferencingNote(activeNote.id);
       const stats = wsComputeReadingStats(activeNote.content);
-      const headings = wsExtractHeadings(activeNote.content);
-      const renderedMd = wsRenderMarkdown(activeNote.content);
+      const bodyMdClean = zkStripDuplicateLeadingH1(activeNote.content, activeNote.title);
+      const headings = wsExtractHeadings(bodyMdClean);
+      const renderedMd = wsRenderMarkdown(bodyMdClean);
       const readerTypeBadgesHtml = wsGetZettelTypeBadgeHtml(activeNote, 'reader');
       const sourceHtml = activeNote.source
         ? `<div class="zk-reader-source"><span class="zk-reader-source-label">Source</span><span class="opacity-45">·</span>${wsFormatSourceHtml(activeNote.source)}</div>`
@@ -1926,15 +2915,18 @@ function zkBuildDynamicBodyHtml(vault, canEdit) {
         `
         : '';
 
-      const activeTopicName = activeNote.folderId ? zkCleanFolderDisplayName(wsGetFolderName(activeNote.folderId)) : (activeDrawer ? activeDrawer.name : 'Note');
+      const activeTags = zkExtractNoteTags(activeNote.content);
+      const primaryTagLabel = activeTags.length > 0 ? activeTags[0] : 'Note';
+      const readerStageBadgeHtml = zkBuildGrowthStageBadgeHtml(activeNote, allNotes, wsComputeVaultInDegreeMap(allNotes), 'reader');
       return `
-        <article class="zk-card-reader">
+        <article class="zk-card-reader is-calm-reader">
           <div class="zk-card-reader-top">
             <div class="flex flex-wrap items-center gap-2 min-w-0">
               <span class="zk-topic-dot" aria-hidden="true"></span>
               ${zid ? `<span class="zk-reader-zid">${escapeHtmlSafely(zid)}</span>` : ''}
-              <span class="zk-reader-meta">${escapeHtmlSafely(activeTopicName)} · ${escapeHtmlSafely(stats.label)}</span>
+              <span class="zk-reader-meta">${escapeHtmlSafely(primaryTagLabel)} · ${escapeHtmlSafely(stats.label)}</span>
               ${activeNote.bookmarked ? `<span class="zk-card-star">★</span>` : ''}
+              ${readerStageBadgeHtml}
               ${readerTypeBadgesHtml}
             </div>
             <div class="flex items-center gap-2 shrink-0">
@@ -2003,109 +2995,19 @@ function zkBuildDynamicBodyHtml(vault, canEdit) {
     }
   }
 
-  const displayNotes = activeDrawer.notes;
-  const showFolderBadge = activeDrawer.kind === 'all' || activeDrawer.kind === 'starred' || activeDrawer.kind === 'hubs' || activeDrawer.kind === 'tag';
-
-  const topicsPanelHtml = zkDrawerMenuOpen
-    ? `
-      <div class="zk-topics-panel" aria-label="Filter by topic or keyword">
-        <div class="zk-topics-row">
-          <span class="zk-topics-label">Topics</span>
-          ${hubNotes.length > 0 ? `
-            <button
-              type="button"
-              onclick="zkOpenDrawer('__hubs__')"
-              class="zk-drawer-pill is-hub-pill ${activeDrawer.id === '__hubs__' ? 'is-active' : ''}"
-            >
-              <span>Hubs</span>
-              <span class="zk-drawer-pill-count">${hubNotes.length}</span>
-            </button>
-          ` : ''}
-          ${drawers.map(d => (canEdit && d.kind === 'folder') ? `
-            <span class="zk-folder-pill-group ${activeDrawer.id === d.id ? 'is-active' : ''} ${d.isHidden ? 'is-folder-hidden' : ''}">
-              <button
-                type="button"
-                onclick="zkOpenDrawer('${wsEscapeAttr(d.id)}')"
-                class="zk-drawer-pill ${activeDrawer.id === d.id ? 'is-active' : ''}"
-              >
-                <span>${d.isHidden ? '🔒 ' : ''}${escapeHtmlSafely(d.name)}</span>
-                <span class="zk-drawer-pill-count">${d.notes.length}</span>
-              </button>
-              <button
-                type="button"
-                onclick="event.stopPropagation(); wsToggleFolderHidden('${wsEscapeAttr(d.id)}')"
-                title="${d.isHidden ? 'Unhide entire folder' : 'Hide entire folder from visitors'}"
-                aria-label="${d.isHidden ? 'Unhide folder' : 'Hide folder'} ${wsEscapeAttr(d.name)}"
-                class="zk-folder-lock-btn ${d.isHidden ? 'is-locked' : ''}"
-              >${d.isHidden ? '👁' : '🔒'}</button>
-            </span>
-          ` : `
-            <button
-              type="button"
-              onclick="zkOpenDrawer('${wsEscapeAttr(d.id)}')"
-              class="zk-drawer-pill ${activeDrawer.id === d.id ? 'is-active' : ''}"
-            >
-              <span>${escapeHtmlSafely(d.name)}</span>
-              <span class="zk-drawer-pill-count">${d.notes.length}</span>
-            </button>
-          `).join('')}
-        </div>
-        ${keywordIndex.length > 0 ? `
-          <div class="zk-topics-row">
-            <span class="zk-topics-label">Tags</span>
-            ${keywordIndex.map(item => `
-              <button
-                type="button"
-                onclick="zkOpenDrawer('tag:${wsEscapeAttr(item.label)}')"
-                class="zk-index-tag ${activeDrawer.id === `tag:${item.label}` ? 'is-active' : ''}"
-              >
-                <span>${escapeHtmlSafely(item.label)}</span>
-                <span class="opacity-55">${item.count}</span>
-              </button>
-            `).join('')}
-          </div>
-        ` : ''}
-      </div>
-    `
-    : '';
-
-  const animClass = zkDrawerAnimateIn ? 'is-pulling-out' : '';
-  zkDrawerAnimateIn = false;
-  const rulerTicksHtml = displayNotes.length > 1
-    ? `
-      <div class="zk-wheel-ruler" aria-hidden="true">
-        <div class="zk-wheel-ticks">
-          ${displayNotes.map((n, i) => `
-            <button
-              type="button"
-              tabindex="-1"
-              data-tick-idx="${i}"
-              title="${wsEscapeAttr(n.title || 'Card')}"
-              onclick="zkRollWheelTo(${i})"
-              class="zk-wheel-tick"
-            ></button>
-          `).join('')}
-        </div>
-        <span id="zk-wheel-counter" class="zk-wheel-counter">01 / ${String(displayNotes.length).padStart(2, '0')}</span>
-      </div>
-    `
-    : '';
+  const stops = zkBuildXAxisStops(vault, canEdit);
+  let matchedStopIdx = stops.findIndex(s => s.id === zkOpenDrawerId);
+  if (matchedStopIdx < 0) matchedStopIdx = 0;
+  zkXIdx = matchedStopIdx;
+  zkXPos = matchedStopIdx;
+  zkXLastDetent = matchedStopIdx;
 
   return `
-    ${topicsPanelHtml}
-    <div class="zk-wheel-area ${animClass}">
-      ${displayNotes.length > 0
-        ? `
-          <div class="zk-wheel-stage">
-            <div class="zk-wheel-spotlight" aria-hidden="true"></div>
-            <div id="zk-wheel-viewport" class="zk-wheel-viewport" role="listbox" aria-label="Note cards wheel">
-              ${displayNotes.map((n, i) => zkBuildWheelCardHtml(n, i, displayNotes, activeDrawer.id, showFolderBadge)).join('')}
-            </div>
-            ${rulerTicksHtml}
-          </div>
-        `
-        : `<div class="zk-empty-state">No cards here yet.</div>`
-      }
+    <div id="zk-all-tags-popover-host">${zkBuildAllTagsPopoverHtml(vault, canEdit)}</div>
+    <div id="zk-xy-free-stage" class="zk-xy-free-stage ${zkViewMode === 'list' ? 'is-list-mode' : ''}">
+      <span class="zk-xy-beam-h" aria-hidden="true"></span>
+      ${zkBuildXDialHtml(stops)}
+      <div id="zk-y-axis-host">${zkBuildYAxisAreaHtml(vault, canEdit, 0)}</div>
     </div>
   `;
 }
@@ -2116,11 +3018,20 @@ function wsBuildZettelkastenHtml(vault, canEdit) {
   if (zkActiveCardId && !allNotes.some(n => String(n.id) === String(zkActiveCardId))) {
     zkActiveCardId = null;
   }
-  const starredCount = allNotes.filter(n => n.bookmarked).length;
-  const hiddenCount = canEdit ? allNotes.filter(n => wsIsNoteHidden(n, vault)).length : 0;
   const activeDrawer = zkResolveActiveDrawer(vault, canEdit);
+  const filteredNotes = zkFilterNotesBySearch(activeDrawer.notes);
   const activeCard = zkActiveCardId ? allNotes.find(n => String(n.id) === String(zkActiveCardId)) : null;
-  const isTopicFiltered = activeDrawer && (activeDrawer.kind === 'folder' || activeDrawer.kind === 'inbox' || activeDrawer.kind === 'hubs' || activeDrawer.kind === 'tag');
+  const isNoteLockedCfg = Boolean(typeof siteConfig !== 'undefined' && siteConfig && siteConfig.noteSectionLocked);
+  const stops = zkBuildXAxisStops(vault, canEdit);
+  const activeStop = stops.find(s => s.id === activeDrawer.id) || stops[0] || { short: 'All' };
+  const coordYText = filteredNotes.length > 0
+    ? `${String(Math.min(filteredNotes.length, Math.max(1, Math.round(zkWheelPos) + 1))).padStart(2, '0')}/${String(filteredNotes.length).padStart(2, '0')}`
+    : '00/00';
+  const curAccentPreset = (typeof sanitizeNoteAccentPreset === 'function' && typeof siteConfig !== 'undefined')
+    ? sanitizeNoteAccentPreset(siteConfig.noteAccentPreset, 'gold')
+    : 'gold';
+  const isFollowVinylOn = !(typeof siteConfig !== 'undefined' && siteConfig && siteConfig.noteFollowArtColor === false);
+  const paletteEntries = (typeof NOTE_ACCENT_PALETTES !== 'undefined') ? Object.entries(NOTE_ACCENT_PALETTES) : [];
 
   return `
     <div class="zk-shell">
@@ -2134,99 +3045,99 @@ function wsBuildZettelkastenHtml(vault, canEdit) {
             <span aria-hidden="true">←</span>
             <span>Back</span>
           </button>
+          <span class="zk-coord-pill">X ${escapeHtmlSafely(activeStop.short)}</span>
         ` : `
-          <div class="zk-seg-toggle" role="tablist" aria-label="Notes filter">
+          <div class="zk-seg-toggle" role="tablist" aria-label="Notes view mode">
             <button
               type="button"
               role="tab"
-              aria-selected="${activeDrawer.kind === 'all' ? 'true' : 'false'}"
-              onclick="zkOpenDrawer('__all__')"
-              class="zk-seg-btn ${activeDrawer.kind === 'all' ? 'is-active' : ''}"
-            >All</button>
-            ${starredCount > 0 ? `
-              <button
-                type="button"
-                role="tab"
-                aria-selected="${activeDrawer.kind === 'starred' ? 'true' : 'false'}"
-                onclick="zkOpenDrawer('__starred__')"
-                class="zk-seg-btn ${activeDrawer.kind === 'starred' ? 'is-active' : ''}"
-              >★ ${starredCount}</button>
-            ` : ''}
+              aria-selected="${zkViewMode === 'wheel' ? 'true' : 'false'}"
+              onclick="zkSetViewMode('wheel')"
+              class="zk-seg-btn ${zkViewMode === 'wheel' ? 'is-active' : ''}"
+            >◎ Wheel</button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected="${zkViewMode === 'list' ? 'true' : 'false'}"
+              onclick="zkSetViewMode('list')"
+              class="zk-seg-btn ${zkViewMode === 'list' ? 'is-active' : ''}"
+            >☰ List</button>
           </div>
 
-          ${isTopicFiltered ? `
-            <button
-              type="button"
-              onclick="zkOpenDrawer('__all__')"
-              title="Clear topic filter"
-              class="ios-glass-pill zk-pill-btn is-active"
-            >
-              <span class="truncate max-w-[140px]">${escapeHtmlSafely(activeDrawer.name)}</span>
-              <span>✕</span>
-            </button>
-          ` : ''}
-
-          ${canEdit && (hiddenCount > 0 || activeDrawer.kind === 'hidden') ? `
-            <button
-              type="button"
-              onclick="zkOpenDrawer('${activeDrawer.kind === 'hidden' ? '__all__' : '__hidden__'}')"
-              class="ios-glass-pill zk-pill-btn ${activeDrawer.kind === 'hidden' ? 'is-hidden-filter-active' : 'text-amber-300/85'}"
-            >
-              <span>🔒 Hidden (${hiddenCount})</span>
-            </button>
-          ` : ''}
+          <span id="zk-live-coord-pill" class="zk-coord-pill">X ${escapeHtmlSafely(activeStop.short)} · Y ${coordYText}</span>
 
           <button
+            id="zk-btn-all-tags"
             type="button"
-            onclick="zkToggleDrawerMenu()"
-            class="ios-glass-pill zk-pill-btn ${zkDrawerMenuOpen ? 'is-active' : ''}"
-            aria-expanded="${zkDrawerMenuOpen ? 'true' : 'false'}"
+            onclick="zkToggleAllTagsPopover(event)"
+            class="ios-glass-pill zk-pill-btn ${zkAllTagsOpen ? 'is-active' : ''}"
+            aria-expanded="${zkAllTagsOpen ? 'true' : 'false'}"
           >
-            <span>Topics</span>
-            <span class="opacity-60 text-[10px]" aria-hidden="true">${zkDrawerMenuOpen ? '▴' : '▾'}</span>
+            <span>⊞</span><span class="hidden sm:inline">Tags</span>
           </button>
+
+          <input
+            id="zk-search-input"
+            type="search"
+            value="${wsEscapeAttr(zkSearchQuery)}"
+            oninput="zkHandleSearchInput(this.value)"
+            placeholder="Search..."
+            aria-label="Search notes"
+            class="zk-search-pill"
+          />
         `}
 
         <button
           type="button"
           onclick="wsOpenGraphView()"
-          title="Open Butterfly Knowledge Graph"
+          title="Open Knowledge Grove"
           class="ios-glass-pill zk-pill-btn"
-        ><span>✦</span><span class="hidden sm:inline">Graph</span></button>
+        ><span>✦</span><span class="hidden sm:inline">Grove</span></button>
 
-        ${!activeCard ? (() => {
+        ${!activeCard && canEdit ? (() => {
           const eff = zkGetEffectiveWheelAudio();
-          const modeIcon = eff.mode === 'music'
-            ? `<span aria-hidden="true" class="text-[12px] leading-none">♪</span>`
-            : (eff.mode === 'tick'
-              ? `<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path></svg>`
-              : `<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon><line x1="23" y1="9" x2="17" y2="15"></line><line x1="17" y1="9" x2="23" y2="15"></line></svg>`);
-          // Public visitors: hide sound control completely (strictly follows Admin's cloud default)
-          if (!canEdit) {
-            return '';
-          }
-          // Admin: unified Note Wheel + Art Vinyl haptic/sound settings & Site Default
           const allMelodies = zkGetAllMelodies();
           const isMusicActive = eff.mode === 'music';
-          const shortLabel = isMusicActive ? (eff.instrument === 'piano' ? 'Piano' : 'Box') : '';
           return `
             <div class="zk-sound-wrap">
               <button
                 type="button"
                 onclick="zkToggleSoundMenu(event)"
-                title="Admin: Note & Art sound settings"
-                aria-label="Note and Art sound settings"
+                title="Admin: Note color, sound & lock settings"
+                aria-label="Note Admin settings"
                 aria-expanded="${zkSoundMenuOpen ? 'true' : 'false'}"
-                class="ios-glass-pill zk-pill-btn ${eff.mode === 'mute' && eff.artMode === 'mute' ? 'opacity-65' : ''} ${zkSoundMenuOpen ? 'is-active' : ''}"
+                class="ios-glass-pill zk-pill-btn ${zkSoundMenuOpen ? 'is-active' : ''} ${isNoteLockedCfg ? 'text-amber-300' : ''}"
               >
-                ${modeIcon}
-                ${shortLabel ? `<span class="hidden sm:inline">${shortLabel}</span>` : ''}
+                <span>${isNoteLockedCfg ? '🔒' : '⚙'}</span>
                 <span class="opacity-55 text-[9px]" aria-hidden="true">${zkSoundMenuOpen ? '▴' : '▾'}</span>
               </button>
               ${zkSoundMenuOpen ? `
-                <div class="zk-sound-popover" role="menu" aria-label="Note and Art sound settings">
-                  <div class="zk-sound-section-label">Note Wheel</div>
+                <div class="zk-sound-popover" role="menu" aria-label="Note Admin settings">
+                  <div class="zk-sound-section-label">Astrolabe Default Color</div>
+                  <div class="zk-color-swatch-grid">
+                    ${paletteEntries.map(([k, info]) => `
+                      <button
+                        type="button"
+                        onclick="zkAdminSelectNoteAccent('${k}')"
+                        class="zk-color-swatch-btn ${curAccentPreset === k ? 'is-active' : ''}"
+                      >
+                        <span class="zk-color-dot" style="background:${info.swatch};"></span>
+                        <span>${escapeHtmlSafely(info.label)}</span>
+                      </button>
+                    `).join('')}
+                  </div>
+                  <button type="button" onclick="zkAdminToggleFollowArtColor()" class="zk-sound-option ${isFollowVinylOn ? 'is-active' : ''}">
+                    <span>♪ Follow Vinyl Cover Color</span>
+                    <span class="zk-sound-default-tag">${isFollowVinylOn ? 'ON' : 'OFF'}</span>
+                  </button>
+
+                  <div class="zk-sound-divider"></div>
+                  <div class="zk-sound-section-label">Note Wheel Sound</div>
                   <div class="zk-sound-options">
+                    <button type="button" onclick="zkSelectWheelAudioMode('vault')" class="zk-sound-option ${eff.mode === 'vault' ? 'is-active' : ''}">
+                      <span>🔐 Vault Lock</span>
+                      ${eff.siteCfg.defaultMode === 'vault' ? `<span class="zk-sound-default-tag">Default</span>` : ''}
+                    </button>
                     <button type="button" onclick="zkSelectWheelAudioMode('tick')" class="zk-sound-option ${eff.mode === 'tick' ? 'is-active' : ''}">
                       <span>◉ Haptic Tick</span>
                       ${eff.siteCfg.defaultMode === 'tick' ? `<span class="zk-sound-default-tag">Default</span>` : ''}
@@ -2254,62 +3165,63 @@ function wsBuildZettelkastenHtml(vault, canEdit) {
                           <button type="button" onclick="zkSelectWheelMelody('${wsEscapeAttr(m.id)}')" class="zk-sound-melody-btn truncate">
                             <span>${escapeHtmlSafely(m.name)}</span>
                           </button>
-                          ${canEdit && !m.builtin ? `<button type="button" onclick="zkDeleteCustomMelody('${wsEscapeAttr(m.id)}', event)" title="Delete melody" class="zk-sound-melody-del">✕</button>` : ''}
+                          ${!m.builtin ? `<button type="button" onclick="zkDeleteCustomMelody('${wsEscapeAttr(m.id)}', event)" title="Delete melody" class="zk-sound-melody-del">✕</button>` : ''}
                         </div>
                       `).join('')}
                     </div>
                   ` : ''}
 
                   <div class="zk-sound-divider"></div>
-                  <div class="zk-sound-section-label">Art Vinyl</div>
+                  <div class="zk-sound-section-label">Art Vinyl &amp; Section Lock</div>
                   <div class="zk-sound-options">
                     <button type="button" onclick="zkSelectArtWheelMode('tick')" class="zk-sound-option ${eff.artMode === 'tick' ? 'is-active' : ''}">
-                      <span>◉ Haptic Tick</span>
+                      <span>◉ Art Haptic Tick</span>
                       ${eff.siteCfg.artMode === 'tick' ? `<span class="zk-sound-default-tag">Default</span>` : ''}
                     </button>
                     <button type="button" onclick="zkSelectArtWheelMode('mute')" class="zk-sound-option ${eff.artMode === 'mute' ? 'is-active' : ''}">
-                      <span>✕ Off</span>
+                      <span>✕ Art Haptic Off</span>
                       ${eff.siteCfg.artMode === 'mute' ? `<span class="zk-sound-default-tag">Default</span>` : ''}
+                    </button>
+                    <button type="button" onclick="zkAdminToggleLockNoteSection()" class="zk-sound-option ${isNoteLockedCfg ? 'is-active' : ''}">
+                      <span>${isNoteLockedCfg ? '🔒 Locked (Visitors Hidden)' : '👁 Public (Visible)'}</span>
                     </button>
                   </div>
 
-                  ${canEdit ? `
-                    <div class="zk-sound-divider"></div>
-                    <div class="zk-sound-admin-actions">
-                      <button type="button" onclick="zkSaveWheelAudioSiteDefault()" class="zk-sound-btn-primary">
-                        ${zkSoundSaveState || 'Save as Site Default'}
-                      </button>
-                      <button type="button" onclick="zkToggleAddMelodyForm()" class="zk-sound-btn-ghost">
-                        ${zkMelodyAddOpen ? 'Cancel' : '+ Add Melody'}
-                      </button>
-                    </div>
-                    ${zkMelodyAddOpen ? `
-                      <div class="zk-sound-admin-box">
-                        <input
-                          id="zk-melody-name-input"
-                          type="text"
-                          maxlength="48"
-                          value="${wsEscapeAttr(zkMelodyDraft.name)}"
-                          placeholder="Song title (e.g. Castle in the Sky)"
-                          class="zk-sound-form-input"
-                        />
-                        <label class="zk-sound-midi-label">
-                          <span>↑ Import .mid File</span>
-                          <input type="file" accept=".mid,.midi" onchange="zkHandleMidiFileImport(event)" class="hidden" />
-                        </label>
-                        <textarea
-                          id="zk-melody-notes-input"
-                          rows="3"
-                          placeholder="Or paste notes: F#5 E5 D5 C#5 B4 A4..."
-                          class="zk-sound-form-input"
-                        >${escapeHtmlSafely(zkMelodyDraft.notes)}</textarea>
-                        ${zkMelodyDraft.status ? `<div class="zk-sound-status">${escapeHtmlSafely(zkMelodyDraft.status)}</div>` : ''}
-                        <div class="flex items-center gap-1.5">
-                          <button type="button" onclick="zkPreviewDraftMelody()" class="zk-sound-btn-ghost flex-1">Preview</button>
-                          <button type="button" onclick="zkSaveCustomMelody()" class="zk-sound-btn-primary flex-1">Save Song</button>
-                        </div>
+                  <div class="zk-sound-divider"></div>
+                  <div class="zk-sound-admin-actions">
+                    <button type="button" onclick="zkSaveWheelAudioSiteDefault()" class="zk-sound-btn-primary">
+                      ${zkSoundSaveState || 'Save Sound as Site Default'}
+                    </button>
+                    <button type="button" onclick="zkToggleAddMelodyForm()" class="zk-sound-btn-ghost">
+                      ${zkMelodyAddOpen ? 'Cancel' : '+ Add Melody'}
+                    </button>
+                  </div>
+                  ${zkMelodyAddOpen ? `
+                    <div class="zk-sound-admin-box">
+                      <input
+                        id="zk-melody-name-input"
+                        type="text"
+                        maxlength="48"
+                        value="${wsEscapeAttr(zkMelodyDraft.name)}"
+                        placeholder="Song title (e.g. Castle in the Sky)"
+                        class="zk-sound-form-input"
+                      />
+                      <label class="zk-sound-midi-label">
+                        <span>↑ Import .mid File</span>
+                        <input type="file" accept=".mid,.midi" onchange="zkHandleMidiFileImport(event)" class="hidden" />
+                      </label>
+                      <textarea
+                        id="zk-melody-notes-input"
+                        rows="3"
+                        placeholder="Or paste notes: F#5 E5 D5 C#5 B4 A4..."
+                        class="zk-sound-form-input"
+                      >${escapeHtmlSafely(zkMelodyDraft.notes)}</textarea>
+                      ${zkMelodyDraft.status ? `<div class="zk-sound-status">${escapeHtmlSafely(zkMelodyDraft.status)}</div>` : ''}
+                      <div class="flex items-center gap-1.5">
+                        <button type="button" onclick="zkPreviewDraftMelody()" class="zk-sound-btn-ghost flex-1">Preview</button>
+                        <button type="button" onclick="zkSaveCustomMelody()" class="zk-sound-btn-primary flex-1">Save Song</button>
                       </div>
-                    ` : ''}
+                    </div>
                   ` : ''}
                 </div>
               ` : ''}
@@ -2430,6 +3342,7 @@ function wsLoadVault() {
           ...n,
           zettelId: typeof n.zettelId === 'string' ? n.zettelId.trim() : '',
           zettelType: wsNormalizeZettelType(n.zettelType),
+          growthStage: wsNormalizeGrowthStage(n.growthStage),
           source: typeof n.source === 'string' ? n.source.trim() : '',
           hidden: Boolean(n.hidden || n.isDraft),
           isDraft: Boolean(n.hidden || n.isDraft),
@@ -2567,6 +3480,7 @@ async function wsFetchVaultFromR2(force = false) {
             id: n.id,
             zettelId: typeof n.zettelId === 'string' ? n.zettelId.trim() : '',
             zettelType: wsNormalizeZettelType(n.zettelType),
+            growthStage: wsNormalizeGrowthStage(n.growthStage),
             source: typeof n.source === 'string' ? n.source.trim() : '',
             hidden: isHidden,
             isDraft: isHidden,
@@ -2622,6 +3536,7 @@ async function wsPushVaultToR2(useKeepalive = false) {
           id: n.id,
           zettelId: typeof n.zettelId === 'string' ? n.zettelId.trim() : '',
           zettelType: wsNormalizeZettelType(n.zettelType),
+          growthStage: wsNormalizeGrowthStage(n.growthStage),
           source: typeof n.source === 'string' ? n.source.trim() : '',
           hidden: isHidden,
           isDraft: isHidden,
@@ -2871,24 +3786,33 @@ function wsBindGlobalEventsOnce() {
       } else if (wsIsWorkspaceVisible() && (!wsCanEditVault() || wsViewSurface === 'cabinet')) {
         if (zkActiveCardId) {
           zkCloseCard();
-        } else if (zkDrawerMenuOpen || zkTagIndexOpen) {
+        } else if (zkAllTagsOpen || zkDrawerMenuOpen || zkTagIndexOpen || zkSoundMenuOpen) {
+          zkAllTagsOpen = false;
           zkDrawerMenuOpen = false;
           zkTagIndexOpen = false;
+          zkSoundMenuOpen = false;
+          if (typeof syncMobileWheelScreenLock === 'function') syncMobileWheelScreenLock();
           wsRenderWorkspace();
         }
       }
     } else if (wsIsWorkspaceVisible() && (!wsCanEditVault() || wsViewSurface === 'cabinet') && !zkActiveCardId) {
       const activeTag = document.activeElement ? document.activeElement.tagName : '';
       if (activeTag === 'INPUT' || activeTag === 'TEXTAREA') return;
-      if (e.key === 'ArrowDown') {
+      if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        zkRollXToStop(zkXIdx + 1);
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        zkRollXToStop(zkXIdx - 1);
+      } else if (e.key === 'ArrowDown' && zkViewMode === 'wheel') {
         e.preventDefault();
         zkMovePeekByDelta(1);
-      } else if (e.key === 'ArrowUp') {
+      } else if (e.key === 'ArrowUp' && zkViewMode === 'wheel') {
         e.preventDefault();
         zkMovePeekByDelta(-1);
-      } else if (e.key === 'Enter' && zkPeekedCardId) {
+      } else if (e.key === 'Enter' && zkViewMode === 'wheel' && zkPeekedCardId) {
         e.preventDefault();
-        zkOpenCard(zkPeekedCardId);
+        zkOpenCardWithCeremony(zkPeekedCardId);
       }
     }
   });
@@ -2944,13 +3868,17 @@ function wsRenderWorkspace(options = {}) {
   if (showCabinet) {
     root.classList.remove('is-fullscreen');
     root.innerHTML = wsBuildZettelkastenHtml(vault, canEdit);
+    if (typeof syncNoteAstrolabeAccentColor === 'function') syncNoteAstrolabeAccentColor();
     if (!zkActiveCardId) {
-      zkMountWheelViewport();
+      zkApplyXDialTransforms(false);
+      if (zkViewMode === 'wheel') zkMountWheelViewport();
+      zkMountFreeXYStage();
     }
     return;
   }
 
   const activeNote = wsGetActiveNote();
+  if (typeof startNoteRulerDecayToRest === 'function') startNoteRulerDecayToRest();
 
   // Ensure openTabIds only contains valid note IDs
   vault.openTabIds = vault.openTabIds.filter(id => vault.notes.some(n => n.id === id));
@@ -3699,6 +4627,18 @@ function wsBuildEditorPaneHtml(vault, activeNote, canEdit) {
           <option value="literature" ${wsNormalizeZettelType(activeNote.zettelType) === 'literature' ? 'selected' : ''}>Literature</option>
           <option value="hub" ${wsNormalizeZettelType(activeNote.zettelType) === 'hub' ? 'selected' : ''}>Hub</option>
         </select>
+        <select
+          aria-label="Growth Stage"
+          title="Knowledge Grove Growth Stage"
+          onchange="wsUpdateNoteGrowthStage('${activeNote.id}', this.value)"
+          class="ws-zettel-type-select"
+        >
+          <option value="" ${!wsNormalizeGrowthStage(activeNote.growthStage) ? 'selected' : ''}>Stage: Auto</option>
+          <option value="seed" ${wsNormalizeGrowthStage(activeNote.growthStage) === 'seed' ? 'selected' : ''}>Seed</option>
+          <option value="sprout" ${wsNormalizeGrowthStage(activeNote.growthStage) === 'sprout' ? 'selected' : ''}>Sprout</option>
+          <option value="branch" ${wsNormalizeGrowthStage(activeNote.growthStage) === 'branch' ? 'selected' : ''}>Branch</option>
+          <option value="canopy" ${wsNormalizeGrowthStage(activeNote.growthStage) === 'canopy' ? 'selected' : ''}>Canopy</option>
+        </select>
         <input
           id="ws-note-source-input"
           type="text"
@@ -4352,6 +5292,7 @@ function wsFollowWikilink(targetTitle) {
     id: `ws-n-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     zettelId: '',
     zettelType: 'permanent',
+    growthStage: '',
     source: '',
     hidden: false,
     isDraft: false,
@@ -4674,8 +5615,12 @@ function wsRenderInlineMarkdown(raw) {
   s = s.replace(/\*([^*]+)\*/g, '<em class="italic">$1</em>');
   s = s.replace(/~~([^~]+)~~/g, '<del class="opacity-55">$1</del>');
 
-  // Tags #tag
-  s = s.replace(/(^|\s)#([a-zA-Z0-9_/-]+)/g, '$1<span class="ws-tag-pill">#$2</span>');
+  // Clickable inline #tags (supports ASCII & CJK) jumping directly to X-axis coordinate
+  s = s.replace(/(^|\s)#([A-Za-z0-9_\-\u4e00-\u9fa5]{1,28})/g, (_m, lead, tagBody) => {
+    const full = `#${tagBody}`;
+    const safeAttr = wsEscapeAttr(full);
+    return `${lead}<button type="button" onclick="event.stopPropagation(); zkJumpToTagFromReader('${safeAttr}')" class="ws-tag-pill is-clickable">${escapeHtmlSafely(full)}</button>`;
+  });
 
   // Restore wikilinks & inline code tokens
   s = s.replace(/@@WIKILINK_(\d+)@@/g, (_m, idx) => wikilinkTokens[Number(idx)] || '');
@@ -4872,7 +5817,7 @@ function wsRenderMarkdown(mdText) {
         i += 1;
         rows.push(splitTableRow(lines[i]));
       }
-      out.push(`<table><thead><tr>${headers.map(h => `<th>${wsRenderInlineMarkdown(h)}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${r.map(c => `<td>${wsRenderInlineMarkdown(c)}</td>`).join('')}</tr>`).join('')}</tbody></table>`);
+      out.push(`<div class="ws-table-wrap"><table><thead><tr>${headers.map(h => `<th>${wsRenderInlineMarkdown(h)}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${r.map(c => `<td>${wsRenderInlineMarkdown(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`);
       continue;
     }
 
@@ -5109,6 +6054,7 @@ function wsCreateNote(folderId = null) {
     id: `ws-n-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     zettelId: '',
     zettelType: 'permanent',
+    growthStage: '',
     source: '',
     hidden: false,
     isDraft: false,
@@ -5186,8 +6132,13 @@ function wsOpenNote(noteId) {
   }
   if (!wsCanEditVault() || wsViewSurface === 'cabinet') {
     zkActiveCardId = note.id;
-    zkOpenDrawerId = note.folderId || '__inbox__';
+    zkPushThoughtTrail(note.id);
     zkOutlineOpen = false;
+    try {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch (_e) {
+      window.scrollTo(0, 0);
+    }
   }
   if (window.innerWidth < 768 && vault.sidebarOpen) {
     vault.sidebarOpen = false;
@@ -5779,63 +6730,134 @@ function wsCreateMiniButterflySvgMarkup(uid) {
 function wsGetGraphTopicPalette(isLight) {
   return isLight
     ? [
-        [0, 122, 255],   // iOS Blue
-        [20, 148, 175],  // Teal Cyan
-        [182, 130, 32],  // Warm Gold
-        [94, 92, 230],   // Soft Indigo
-        [36, 158, 108],  // Sage Mint
-        [214, 72, 106]   // Soft Rose
+        [154, 119, 40],  // Champagne Gold
+        [0, 122, 255],   // Ice Blue
+        [71, 85, 105],   // Titanium Silver
+        [88, 86, 214],   // Frost Indigo
+        [219, 39, 119],  // Crimson Jazz
+        [5, 150, 105]    // Emerald Rain
       ]
     : [
-        [76, 166, 255],  // iOS Blue
-        [90, 200, 250],  // Sky Cyan
         [228, 212, 167], // Champagne Gold
-        [152, 148, 255], // Soft Indigo
-        [82, 214, 164],  // Soft Mint
-        [255, 118, 148]  // Soft Rose
+        [10, 132, 255],  // Ice Blue
+        [203, 213, 225], // Titanium Silver
+        [129, 140, 248], // Frost Indigo
+        [244, 114, 182], // Crimson Jazz
+        [52, 211, 153]   // Emerald Rain
       ];
 }
 
-function wsGraphFitToView(width, height) {
+function wsGetGroveLineageSets(startId) {
+  const nodes = new Set();
+  const edges = new Set();
+  if (!startId) return { nodes, edges };
+  nodes.add(startId);
+
+  const downQ = [startId];
+  const downSeen = new Set([startId]);
+  while (downQ.length > 0) {
+    const cur = downQ.shift();
+    for (const e of wsGraphEdges) {
+      if (e.target === cur) {
+        edges.add(`${e.source}->${e.target}`);
+        nodes.add(e.source);
+        if (!downSeen.has(e.source)) {
+          downSeen.add(e.source);
+          downQ.push(e.source);
+        }
+      }
+    }
+  }
+
+  const upQ = [startId];
+  const upSeen = new Set([startId]);
+  while (upQ.length > 0) {
+    const cur = upQ.shift();
+    for (const e of wsGraphEdges) {
+      if (e.source === cur) {
+        edges.add(`${e.source}->${e.target}`);
+        nodes.add(e.target);
+        if (!upSeen.has(e.target)) {
+          upSeen.add(e.target);
+          upQ.push(e.target);
+        }
+      }
+    }
+  }
+  return { nodes, edges };
+}
+
+function wsGraphFitToView(width, height, subsetIds = null) {
   if (!wsGraphNodes || wsGraphNodes.length === 0 || width <= 0 || height <= 0) {
     wsGraphCam = { x: 0, y: 0, scale: 1 };
+    wsGraphTargetCam = { ...wsGraphCam };
     return;
   }
+  const pool = subsetIds && subsetIds.size > 0
+    ? wsGraphNodes.filter(n => subsetIds.has(n.id))
+    : wsGraphNodes;
+  if (!pool.length) return;
   let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-  wsGraphNodes.forEach(n => {
+  pool.forEach(n => {
     if (n.x < minX) minX = n.x;
     if (n.x > maxX) maxX = n.x;
     if (n.y < minY) minY = n.y;
     if (n.y > maxY) maxY = n.y;
   });
-  const padX = Math.min(110, width * 0.12);
-  const padTop = 98;
-  const padBottom = 68;
+  const padX = Math.min(100, width * 0.11);
+  const padTop = 94;
+  const padBottom = 64;
   const spanX = Math.max(220, (maxX - minX) + 120);
-  const spanY = Math.max(180, (maxY - minY) + 90);
+  const spanY = Math.max(180, (maxY - minY) + 96);
   const availW = Math.max(120, width - padX * 2);
   const availH = Math.max(120, height - padTop - padBottom);
-  const scale = Math.max(0.55, Math.min(1.16, Math.min(availW / spanX, availH / spanY)));
+  const scale = Math.max(0.55, Math.min(1.55, Math.min(availW / spanX, availH / spanY)));
   const midX = (minX + maxX) * 0.5;
   const midY = (minY + maxY) * 0.5;
-  wsGraphCam = {
+  const nextCam = {
     scale,
     x: width * 0.5 - midX * scale,
     y: padTop + availH * 0.5 - midY * scale
   };
+  if (!subsetIds) {
+    wsGraphCam = { ...nextCam };
+  }
+  wsGraphTargetCam = { ...nextCam };
+}
+
+function wsToggleGraphFocusBranch() {
+  wsGraphFocusBranch = !wsGraphFocusBranch;
+  const btn = document.getElementById('ws-graph-focus-btn');
+  if (btn) {
+    btn.classList.toggle('is-active', wsGraphFocusBranch);
+    btn.textContent = wsGraphFocusBranch ? 'Focus: On' : 'Focus';
+  }
+  const stage = document.getElementById('ws-graph-stage');
+  const rect = stage ? stage.getBoundingClientRect() : { width: window.innerWidth, height: window.innerHeight };
+  const targetId = wsGraphSelectedId || wsGraphHoverId || (wsGraphNodes[0] && wsGraphNodes[0].id);
+  if (wsGraphFocusBranch && targetId) {
+    const lin = wsGetGroveLineageSets(targetId);
+    wsGraphFitToView(rect.width, rect.height, lin.nodes);
+  } else {
+    wsGraphFitToView(rect.width, rect.height, null);
+  }
+}
+
+function wsReplayGraphSprout() {
+  wsGraphSproutStart = performance.now();
+  const stage = document.getElementById('ws-graph-stage');
+  const rect = stage ? stage.getBoundingClientRect() : { width: window.innerWidth, height: window.innerHeight };
+  wsGraphButterfly = { x: rect.width * 0.5, y: rect.height * 0.88 };
 }
 
 function wsRenderGraphLegend() {
   const el = document.getElementById('ws-graph-legend');
   if (!el) return;
-  if (!wsGraphTopics || wsGraphTopics.length <= 1) {
+  if (!wsGraphTopics || wsGraphTopics.length === 0) {
     el.innerHTML = '';
     return;
   }
-  const isLight = document.documentElement.classList.contains('theme-light');
-  const palette = wsGetGraphTopicPalette(isLight);
-  el.innerHTML = wsGraphTopics.map(t => {
-    const rgb = palette[t.paletteIdx % palette.length];
+  el.innerHTML = wsGraphTopics.slice(0, 8).map(t => {
     const isActive = wsGraphActiveTopic === t.key;
     const isDimmed = wsGraphActiveTopic && !isActive;
     return `
@@ -5843,9 +6865,8 @@ function wsRenderGraphLegend() {
         type="button"
         onclick="wsToggleGraphTopicFilter('${wsEscapeAttr(t.key)}')"
         class="ws-graph-legend-btn ${isActive ? 'is-active' : ''} ${isDimmed ? 'is-dimmed' : ''}"
-        title="Highlight ${wsEscapeAttr(t.name)}"
+        title="Filter ${wsEscapeAttr(t.name)}"
       >
-        <span class="ws-graph-legend-dot" style="background: rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]});"></span>
         <span>${escapeHtmlSafely(t.name)}</span>
         <span class="opacity-55">${t.count}</span>
       </button>
@@ -5856,6 +6877,35 @@ function wsRenderGraphLegend() {
 function wsToggleGraphTopicFilter(topicKey) {
   wsGraphActiveTopic = (wsGraphActiveTopic === topicKey) ? null : topicKey;
   wsRenderGraphLegend();
+}
+
+function wsGetGroveStrataY(stageHeight) {
+  const h = Math.max(360, stageHeight || window.innerHeight || 720);
+  const topY = Math.max(108, h * 0.22);
+  const botY = Math.min(h - 72, h * 0.85);
+  const span = Math.max(180, botY - topY);
+  return [botY, botY - span * 0.333, botY - span * 0.666, topY];
+}
+
+function wsSmoothSyncGroveLayoutAfterStageChange(focusNodeId = null) {
+  if (!wsGraphOpen) return;
+  const stage = document.getElementById('ws-graph-stage');
+  const rect = stage ? stage.getBoundingClientRect() : null;
+  const width = (rect && rect.width) || window.innerWidth;
+  const height = (rect && rect.height) || window.innerHeight;
+  const prevPos = new Map(wsGraphNodes.map(n => [n.id, { x: n.x, y: n.y }]));
+  const built = wsBuildGraphDataFromVault(width, height);
+  wsGraphNodes = built.nodes.map(n => {
+    const old = prevPos.get(n.id);
+    return old ? { ...n, x: old.x, y: old.y } : n;
+  });
+  wsGraphEdges = built.edges;
+  wsGraphTopics = built.topics || [];
+  wsUpdateGraphStatsText();
+  wsRenderGraphLegend();
+  if (focusNodeId && wsGraphNodes.some(n => n.id === focusNodeId)) {
+    wsShowGraphNodeCard(focusNodeId);
+  }
 }
 
 function wsBuildGraphDataFromVault(stageWidth, stageHeight) {
@@ -5869,161 +6919,123 @@ function wsBuildGraphDataFromVault(stageWidth, stageHeight) {
     if (zid && !zidToId.has(zid)) zidToId.set(zid, n.id);
   });
 
-  const edgeSet = new Set();
-  const edges = [];
-  const degreeMap = new Map();
+  // Collect pure #Tag legend (ZERO folders!)
+  const tagCounts = new Map();
+  const noteTagsMap = new Map();
+  visibleNotes.forEach(n => {
+    const tags = zkExtractNoteTags(n.content);
+    noteTagsMap.set(n.id, tags.map(t => t.toLowerCase()));
+    tags.forEach(t => {
+      const low = t.toLowerCase();
+      if (!tagCounts.has(low)) tagCounts.set(low, { key: low, name: t, count: 0 });
+      tagCounts.get(low).count += 1;
+    });
+  });
+  const topics = Array.from(tagCounts.values())
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
+    .slice(0, 8)
+    .map((item, idx) => ({ ...item, paletteIdx: idx }));
 
-  // 1. Solid edges: [[Wikilinks]]
+  // First pass: assign natural Bottom-Up altitude tier (0 = SEEDS, 1 = SPROUTS, 2 = BRANCHES, 3 = CANOPY)
+  const inDegreeMap = new Map();
+  const rawLinks = [];
   visibleNotes.forEach(n => {
     const linkedTitles = wsExtractWikilinkTitles(n.content);
     linkedTitles.forEach(lt => {
       const targetId = titleToId.get(wsNormalizeTitleKey(lt));
       if (targetId && targetId !== n.id) {
-        const pairKey = [n.id, targetId].sort().join('::');
-        if (!edgeSet.has(pairKey)) {
-          edgeSet.add(pairKey);
-          edges.push({ source: n.id, target: targetId, kind: 'link' });
-          degreeMap.set(n.id, (degreeMap.get(n.id) || 0) + 1);
-          degreeMap.set(targetId, (degreeMap.get(targetId) || 0) + 1);
-        }
+        rawLinks.push({ a: n.id, b: targetId, kind: 'link' });
+        inDegreeMap.set(targetId, (inDegreeMap.get(targetId) || 0) + 1);
       }
     });
   });
 
-  // 2. Soft dashed edges: Luhmann parent -> child branches
+  const tierMap = new Map();
+  visibleNotes.forEach(n => {
+    tierMap.set(n.id, wsResolveNoteGrowthTier(n, visibleNotes, inDegreeMap));
+  });
+
+  // Direct every edge bottom -> top (source = lower tier, target = higher tier)
+  const edgeSet = new Set();
+  const edges = [];
+  const degreeMap = new Map();
+  const addDirectedEdge = (idA, idB, kind) => {
+    if (!idA || !idB || idA === idB) return;
+    const tA = tierMap.get(idA) ?? 1;
+    const tB = tierMap.get(idB) ?? 1;
+    let source = idA;
+    let target = idB;
+    if (tA > tB) { source = idB; target = idA; }
+    else if (tA === tB && idA > idB) { source = idB; target = idA; }
+    const key = `${source}->${target}`;
+    if (edgeSet.has(key)) return;
+    edgeSet.add(key);
+    edges.push({ source, target, kind });
+    degreeMap.set(source, (degreeMap.get(source) || 0) + 1);
+    degreeMap.set(target, (degreeMap.get(target) || 0) + 1);
+  };
+
+  rawLinks.forEach(l => addDirectedEdge(l.a, l.b, 'link'));
   visibleNotes.forEach(n => {
     const parentZid = zkGetParentZettelId(n.zettelId).toLowerCase();
     if (!parentZid) return;
     const parentId = zidToId.get(parentZid);
     if (parentId && parentId !== n.id) {
-      const pairKey = [n.id, parentId].sort().join('::');
-      if (!edgeSet.has(pairKey)) {
-        edgeSet.add(pairKey);
-        edges.push({ source: parentId, target: n.id, kind: 'branch' });
-        degreeMap.set(n.id, (degreeMap.get(n.id) || 0) + 1);
-        degreeMap.set(parentId, (degreeMap.get(parentId) || 0) + 1);
-      }
+      addDirectedEdge(parentId, n.id, 'branch');
     }
   });
 
-  // 3. Topic grouping & gentle cluster anchors
-  const topicMap = new Map();
+  // Group into 4 altitude rows with generous top clearance & anti-collision horizontal spacing
+  const strataY = wsGetGroveStrataY(stageHeight);
+  const buckets = [[], [], [], []];
   visibleNotes.forEach(n => {
-    const key = n.folderId || '__inbox__';
-    if (!topicMap.has(key)) {
-      const rawName = n.folderId ? wsGetFolderName(n.folderId) : 'Inbox';
-      topicMap.set(key, {
-        key,
-        name: zkCleanFolderDisplayName(rawName),
-        count: 0,
-        paletteIdx: topicMap.size
-      });
-    }
-    topicMap.get(key).count += 1;
-  });
-  const topics = Array.from(topicMap.values());
-
-  const cx = stageWidth / 2;
-  const cy = stageHeight / 2;
-  const clusterRingX = Math.min(stageWidth * 0.29, 280);
-  const clusterRingY = Math.min(stageHeight * 0.24, 175);
-  const topicAnchors = new Map();
-  topics.forEach((t, ti) => {
-    if (topics.length === 1) {
-      topicAnchors.set(t.key, { x: cx, y: cy });
-    } else {
-      const angle = (ti / topics.length) * Math.PI * 2 - Math.PI * 0.65;
-      topicAnchors.set(t.key, {
-        x: cx + Math.cos(angle) * clusterRingX,
-        y: cy + Math.sin(angle) * clusterRingY
-      });
-    }
+    const t = Math.max(0, Math.min(3, tierMap.get(n.id) ?? 1));
+    buckets[t].push(n);
   });
 
-  const topicSeenCounts = new Map();
-  const nodes = visibleNotes.map(n => {
-    const topicKey = n.folderId || '__inbox__';
-    const topicInfo = topicMap.get(topicKey);
-    const anchor = topicAnchors.get(topicKey) || { x: cx, y: cy };
-    const localIdx = topicSeenCounts.get(topicKey) || 0;
-    topicSeenCounts.set(topicKey, localIdx + 1);
-    const localTotal = Math.max(1, topicInfo ? topicInfo.count : 1);
-    const localAngle = (localIdx / localTotal) * Math.PI * 2;
-    const localR = localTotal === 1 ? 0 : Math.min(125, 42 + Math.sqrt(localTotal) * 28);
-    const deg = degreeMap.get(n.id) || 0;
-    const zType = wsNormalizeZettelType(n.zettelType);
-    const isHub = zType === 'hub';
-    return {
-      id: n.id,
-      title: n.title || 'Untitled',
-      zettelId: zkNormalizeZettelId(n.zettelId),
-      zettelType: zType,
-      topicKey,
-      topicName: topicInfo ? topicInfo.name : 'Inbox',
-      topicIdx: topicInfo ? topicInfo.paletteIdx : 0,
-      clusterX: anchor.x,
-      clusterY: anchor.y,
-      folderName: wsGetFolderName(n.folderId),
-      bookmarked: Boolean(n.bookmarked),
-      isHub,
-      degree: deg,
-      radius: Math.min(15, (isHub ? 8.8 : (n.bookmarked ? 7.6 : 6.0)) + deg * 1.35),
-      x: anchor.x + Math.cos(localAngle) * localR,
-      y: anchor.y + Math.sin(localAngle) * localR,
-      vx: 0,
-      vy: 0,
-      arrived: false,
-      revealAlpha: 0
-    };
-  });
-
-  const nodeById = new Map(nodes.map(n => [n.id, n]));
-  for (let iter = 0; iter < 120; iter++) {
-    for (let i = 0; i < nodes.length; i++) {
-      for (let j = i + 1; j < nodes.length; j++) {
-        const a = nodes[i];
-        const b = nodes[j];
-        const dx = b.x - a.x;
-        const dy = b.y - a.y;
-        const distSq = dx * dx + dy * dy + 16;
-        const dist = Math.sqrt(distSq);
-        const repulse = 10500 / distSq;
-        const fx = (dx / dist) * repulse;
-        const fy = (dy / dist) * repulse;
-        a.vx -= fx;
-        a.vy -= fy;
-        b.vx += fx;
-        b.vy += fy;
-      }
-    }
-    edges.forEach(e => {
-      const a = nodeById.get(e.source);
-      const b = nodeById.get(e.target);
-      if (!a || !b) return;
-      const dx = b.x - a.x;
-      const dy = b.y - a.y;
-      const dist = Math.sqrt(dx * dx + dy * dy) || 1;
-      const ideal = e.kind === 'branch' ? 115 : 145;
-      const pull = (dist - ideal) * 0.022;
-      const fx = (dx / dist) * pull;
-      const fy = (dy / dist) * pull;
-      a.vx += fx;
-      a.vy += fy;
-      b.vx -= fx;
-      b.vy -= fy;
+  const nodes = [];
+  const padX = Math.max(76, stageWidth * 0.08);
+  const usableW = Math.max(280, stageWidth - padX * 2);
+  const minStep = 94;
+  buckets.forEach((arr, tier) => {
+    arr.sort((a, b) => {
+      const tagA = (noteTagsMap.get(a.id) || [])[0] || '';
+      const tagB = (noteTagsMap.get(b.id) || [])[0] || '';
+      if (tagA !== tagB) return tagA.localeCompare(tagB);
+      return zkCompareLuhmannIds(a.zettelId, b.zettelId) || String(a.title || '').localeCompare(String(b.title || ''));
     });
-    nodes.forEach(n => {
-      n.vx += (n.clusterX - n.x) * 0.012;
-      n.vy += (n.clusterY - n.y) * 0.012;
-      n.vx += (cx - n.x) * 0.002;
-      n.vy += (cy - n.y) * 0.002;
-      n.vx *= 0.82;
-      n.vy *= 0.82;
-      n.x += n.vx;
-      n.y += n.vy;
+    const count = arr.length;
+    const neededW = Math.max(usableW, (count - 1) * minStep);
+    const startX = stageWidth * 0.5 - neededW * 0.5;
+    arr.forEach((n, idx) => {
+      const nx = count === 1 ? 0.5 : idx / (count - 1);
+      const staggerPx = [-1, 0, 1][idx % 3] * (count > 5 ? 18 : 8);
+      const zType = wsNormalizeZettelType(n.zettelType);
+      const deg = degreeMap.get(n.id) || 0;
+      const isHub = tier === 3 || zType === 'hub';
+      const x = count === 1 ? stageWidth * 0.5 : (startX + nx * neededW);
+      const y = strataY[tier] + staggerPx;
+      nodes.push({
+        id: n.id,
+        title: n.title || 'Untitled',
+        zettelId: zkNormalizeZettelId(n.zettelId),
+        zettelType: zType,
+        growthStage: wsNormalizeGrowthStage(n.growthStage),
+        tier,
+        tags: noteTagsMap.get(n.id) || [],
+        bookmarked: Boolean(n.bookmarked),
+        isHub,
+        degree: deg,
+        radius: isHub ? 11.5 : (tier === 0 ? 6.8 : 7.8),
+        x,
+        y,
+        tx: x,
+        ty: y,
+        arrived: true,
+        revealAlpha: 1
+      });
     });
-  }
-  nodes.forEach(n => { n.vx = 0; n.vy = 0; });
+  });
 
   return { nodes, edges, topics };
 }
@@ -6060,8 +7072,7 @@ function wsOpenGraphView() {
   const swarmLayer = document.getElementById('ws-butterfly-swarm');
   if (!overlay || !stage || !canvas || !swarmLayer) return;
 
-  const vault = wsLoadVault();
-  const startCoords = wsCaptureNoteStartCoords(vault.notes);
+  if (typeof startNoteRulerDecayToRest === 'function') startNoteRulerDecayToRest();
 
   if (butterflyEl) {
     butterflyEl.style.opacity = '0';
@@ -6078,7 +7089,15 @@ function wsOpenGraphView() {
   wsGraphHoverId = null;
   wsGraphSelectedId = null;
   wsGraphActiveTopic = null;
+  wsGraphFocusBranch = false;
+  const focusBtn = document.getElementById('ws-graph-focus-btn');
+  if (focusBtn) {
+    focusBtn.classList.remove('is-active');
+    focusBtn.textContent = 'Focus';
+  }
   wsGraphCam = { x: 0, y: 0, scale: 1 };
+  wsGraphTargetCam = { x: 0, y: 0, scale: 1 };
+  wsGraphSproutStart = performance.now();
   wsSyncGraphLinkModeUi();
   wsHideGraphNodeCard();
 
@@ -6096,15 +7115,18 @@ function wsOpenGraphView() {
   wsGraphNodes = built.nodes;
   wsGraphEdges = built.edges;
   wsGraphTopics = built.topics || [];
-  wsGraphFitToView(width, height);
+  wsGraphButterfly = { x: width * 0.5, y: height * 0.88 };
+  wsGraphFitToView(width, height, null);
   wsUpdateGraphStatsText();
   wsRenderGraphLegend();
 
   wsBindGraphCanvasEventsOnce();
   wsStartGraphRenderLoop();
 
-  // Launch Butterfly Swarm Flight: every note becomes a golden butterfly flying to its Graph dot!
-  wsRunButterflyToGraphAnimation(startCoords, stageRect);
+  // Select active reading card in Grove automatically if user was reading one
+  if (zkActiveCardId && wsGraphNodes.some(n => n.id === zkActiveCardId)) {
+    wsShowGraphNodeCard(zkActiveCardId);
+  }
 }
 
 function wsRunButterflyToGraphAnimation(startCoords, stageRect) {
@@ -6317,7 +7339,7 @@ function wsUpdateGraphStatsText() {
   if (statsEl) {
     const linkCount = wsGraphEdges.filter(e => e.kind !== 'branch').length;
     const branchCount = wsGraphEdges.filter(e => e.kind === 'branch').length;
-    const parts = [`${wsGraphNodes.length} Notes`, `${linkCount} Link${linkCount === 1 ? '' : 's'}`];
+    const parts = [`${wsGraphNodes.length} Cards`, `${linkCount} Link${linkCount === 1 ? '' : 's'}`];
     if (branchCount > 0) parts.push(`${branchCount} Branch${branchCount === 1 ? '' : 'es'}`);
     statsEl.textContent = parts.join(' · ');
   }
@@ -6429,6 +7451,7 @@ function wsShowGraphNodeCard(nodeId) {
   const titleEl = document.getElementById('ws-graph-card-title');
   const excerptEl = document.getElementById('ws-graph-card-excerpt');
   const linksEl = document.getElementById('ws-graph-card-links');
+  const stageBarEl = document.getElementById('ws-graph-card-stage-bar');
   const degEl = document.getElementById('ws-graph-card-degree');
   const openBtn = document.getElementById('ws-graph-card-open-btn');
   if (!card) return;
@@ -6438,15 +7461,22 @@ function wsShowGraphNodeCard(nodeId) {
   if (!note || !wsCanViewNote(note)) return;
 
   const graphNode = wsGraphNodes.find(n => n.id === nodeId);
-  const isLight = document.documentElement.classList.contains('theme-light');
-  const palette = wsGetGraphTopicPalette(isLight);
-  const rgb = palette[(graphNode ? graphNode.topicIdx : 0) % palette.length];
+  const pal = (typeof getEffectiveNoteAccentPalette === 'function')
+    ? getEffectiveNoteAccentPalette()
+    : { hex: '#e4d4a7', rgb: '228, 212, 167', ink: '#f5e6bb' };
 
   wsGraphSelectedId = nodeId;
-  if (dotEl) dotEl.style.background = `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`;
+  if (wsGraphFocusBranch) {
+    const stage = document.getElementById('ws-graph-stage');
+    const rect = stage ? stage.getBoundingClientRect() : { width: window.innerWidth, height: window.innerHeight };
+    const lin = wsGetGroveLineageSets(nodeId);
+    wsGraphFitToView(rect.width, rect.height, lin.nodes);
+  }
+  if (dotEl) dotEl.style.background = pal.hex;
   const zid = zkNormalizeZettelId(note.zettelId);
-  const cleanFolder = note.folderId ? zkCleanFolderDisplayName(wsGetFolderName(note.folderId)) : 'Inbox';
-  if (folderEl) folderEl.textContent = zid ? `${zid} · ${cleanFolder}` : cleanFolder;
+  const tierLabels = ['Seed', 'Sprout', 'Branch', 'Canopy'];
+  const tierName = graphNode ? (tierLabels[graphNode.tier] || 'Note') : 'Note';
+  if (folderEl) folderEl.textContent = zid ? `${zid} · ${tierName}` : tierName;
   if (badgeEl) {
     const zType = wsNormalizeZettelType(note.zettelType);
     if (zType === 'hub' || zType === 'literature') {
@@ -6460,24 +7490,46 @@ function wsShowGraphNodeCard(nodeId) {
   const cleanText = zkExtractPlainExcerpt(note.content, 130);
   if (excerptEl) excerptEl.textContent = cleanText || 'An atomic card waiting to be read...';
 
-  const connectedEdges = wsGraphEdges.filter(e => e.source === nodeId || e.target === nodeId);
-  const neighbors = connectedEdges
-    .map(e => ({
-      kind: e.kind || 'link',
-      note: vault.notes.find(n => n.id === (e.source === nodeId ? e.target : e.source))
-    }))
-    .filter(item => item.note && wsCanViewNote(item.note));
+  const parentEdges = wsGraphEdges.filter(e => e.target === nodeId);
+  const childEdges = wsGraphEdges.filter(e => e.source === nodeId);
+  const parents = parentEdges.map(e => ({ kind: e.kind, note: vault.notes.find(n => n.id === e.source) })).filter(i => i.note && wsCanViewNote(i.note));
+  const children = childEdges.map(e => ({ kind: e.kind, note: vault.notes.find(n => n.id === e.target) })).filter(i => i.note && wsCanViewNote(i.note));
 
   if (linksEl) {
-    linksEl.innerHTML = neighbors.slice(0, 6).map(({ note: nb, kind }) => `
-      <button
-        type="button"
-        onclick="wsShowGraphNodeCard('${wsEscapeAttr(nb.id)}')"
-        class="ws-graph-neighbor-pill ${kind === 'branch' ? 'is-branch' : ''}"
-      >${kind === 'branch' ? '↳ ' : ''}${escapeHtmlSafely(nb.title)}</button>
-    `).join('');
+    const parts = [];
+    parents.slice(0, 3).forEach(({ note: nb }) => {
+      parts.push(`<button type="button" onclick="wsShowGraphNodeCard('${wsEscapeAttr(nb.id)}')" class="ws-graph-neighbor-pill">↙ ${escapeHtmlSafely(nb.title)}</button>`);
+    });
+    children.slice(0, 3).forEach(({ note: nb, kind }) => {
+      parts.push(`<button type="button" onclick="wsShowGraphNodeCard('${wsEscapeAttr(nb.id)}')" class="ws-graph-neighbor-pill ${kind === 'branch' ? 'is-branch' : ''}">↗ ${escapeHtmlSafely(nb.title)}</button>`);
+    });
+    linksEl.innerHTML = parts.join('');
   }
-  if (degEl) degEl.textContent = `${neighbors.length} connection${neighbors.length === 1 ? '' : 's'}`;
+  if (stageBarEl) {
+    if (wsCanEditVault()) {
+      const manualStage = wsNormalizeGrowthStage(note.growthStage);
+      const resolvedTier = graphNode ? graphNode.tier : wsResolveNoteGrowthTier(note, vault.notes);
+      const safeNodeId = wsEscapeAttr(note.id);
+      const opts = [
+        { key: 'seed', label: 'Seed', tier: 0 },
+        { key: 'sprout', label: 'Sprout', tier: 1 },
+        { key: 'branch', label: 'Branch', tier: 2 },
+        { key: 'canopy', label: 'Canopy', tier: 3 },
+        { key: '', label: 'Auto', tier: -1 }
+      ];
+      stageBarEl.innerHTML = opts.map(o => {
+        const isManualActive = manualStage === o.key;
+        const isInferred = !manualStage && o.tier === resolvedTier;
+        return `<button type="button" onclick="wsUpdateNoteGrowthStage('${safeNodeId}', '${o.key}')" class="ws-graph-stage-pill ${isManualActive ? 'is-active' : (isInferred ? 'is-inferred' : '')}">${o.label}</button>`;
+      }).join('');
+      stageBarEl.classList.remove('hidden');
+    } else {
+      stageBarEl.innerHTML = '';
+      stageBarEl.classList.add('hidden');
+    }
+  }
+  const totalConn = parents.length + children.length;
+  if (degEl) degEl.textContent = `${totalConn} connection${totalConn === 1 ? '' : 's'}`;
   if (openBtn) {
     openBtn.onclick = () => {
       wsCloseGraphView(false, true);
@@ -6497,6 +7549,7 @@ function wsHideGraphNodeCard() {
 function wsGraphZoom(factor) {
   const stage = document.getElementById('ws-graph-stage');
   if (!stage) return;
+  wsGraphTargetCam = null;
   const rect = stage.getBoundingClientRect();
   const cx = rect.width / 2;
   const cy = rect.height / 2;
@@ -6540,10 +7593,6 @@ function wsBindGraphCanvasEventsOnce() {
     };
   }
 
-  window.addEventListener('resize', () => {
-    if (wsGraphOpen) wsResizeGraphCanvas();
-  });
-
   canvas.addEventListener('pointerdown', (e) => {
     if (!wsGraphOpen) return;
     activePointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -6574,6 +7623,8 @@ function wsBindGraphCanvasEventsOnce() {
       wsGraphMovedDuringDrag = false;
       if (hit) {
         wsGraphDragNode = hit;
+        wsGraphDragTargetTier = null;
+        wsGraphPanStart = { x: e.clientX, y: e.clientY, camX: wsGraphCam.x, camY: wsGraphCam.y };
       } else {
         wsGraphPanning = true;
         wsGraphPanStart = { x: e.clientX, y: e.clientY, camX: wsGraphCam.x, camY: wsGraphCam.y };
@@ -6607,14 +7658,42 @@ function wsBindGraphCanvasEventsOnce() {
 
     const w = wsScreenToWorld(e.clientX, e.clientY);
     if (wsGraphDragNode) {
+      if (!wsCanEditVault() || wsGraphLinkMode) {
+        const dx = e.clientX - wsGraphPanStart.x;
+        const dy = e.clientY - wsGraphPanStart.y;
+        if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
+          wsGraphMovedDuringDrag = true;
+          wsGraphDragNode = null;
+          wsGraphDragTargetTier = null;
+          wsGraphPanning = true;
+          wsGraphTargetCam = null;
+          wsGraphCam.x = wsGraphPanStart.camX + dx;
+          wsGraphCam.y = wsGraphPanStart.camY + dy;
+        }
+        return;
+      }
       wsGraphDragNode.x = w.x;
       wsGraphDragNode.y = w.y;
       wsGraphDragNode.vx = 0;
       wsGraphDragNode.vy = 0;
       wsGraphMovedDuringDrag = true;
+      const stageEl = document.getElementById('ws-graph-stage');
+      const sRect = stageEl ? stageEl.getBoundingClientRect() : null;
+      const strataYs = wsGetGroveStrataY((sRect && sRect.height) || window.innerHeight);
+      let bestTier = 0;
+      let bestDist = Infinity;
+      for (let t = 0; t < strataYs.length; t++) {
+        const d = Math.abs(wsGraphDragNode.y - strataYs[t]);
+        if (d < bestDist) {
+          bestDist = d;
+          bestTier = t;
+        }
+      }
+      wsGraphDragTargetTier = bestTier;
       return;
     }
     if (wsGraphPanning) {
+      wsGraphTargetCam = null;
       const dx = e.clientX - wsGraphPanStart.x;
       const dy = e.clientY - wsGraphPanStart.y;
       if (Math.abs(dx) > 3 || Math.abs(dy) > 3) wsGraphMovedDuringDrag = true;
@@ -6635,10 +7714,21 @@ function wsBindGraphCanvasEventsOnce() {
     if (!wsGraphOpen) return;
     if (activePointers.size > 0) return;
 
-    const clickedNode = (!wsGraphMovedDuringDrag && wsGraphDragNode) ? wsGraphDragNode : null;
-    const clickedEmpty = !wsGraphMovedDuringDrag && !wsGraphDragNode && wsGraphPanning;
+    const draggedNode = wsGraphDragNode;
+    const dropTier = wsGraphDragTargetTier;
+    const clickedNode = (!wsGraphMovedDuringDrag && draggedNode) ? draggedNode : null;
+    const clickedEmpty = !wsGraphMovedDuringDrag && !draggedNode && wsGraphPanning;
     wsGraphDragNode = null;
+    wsGraphDragTargetTier = null;
     wsGraphPanning = false;
+
+    if (wsCanEditVault() && !wsGraphLinkMode && draggedNode && wsGraphMovedDuringDrag && dropTier !== null) {
+      const nextStageKey = WS_GROWTH_STAGE_KEYS[dropTier];
+      if (nextStageKey) {
+        wsUpdateNoteGrowthStage(draggedNode.id, nextStageKey);
+      }
+      return;
+    }
 
     if (clickedEmpty && !wsGraphLinkMode) {
       wsHideGraphNodeCard();
@@ -6680,6 +7770,7 @@ function wsBindGraphCanvasEventsOnce() {
   canvas.addEventListener('wheel', (e) => {
     if (!wsGraphOpen) return;
     e.preventDefault();
+    wsGraphTargetCam = null;
     const rect = canvas.getBoundingClientRect();
     const mx = e.clientX - rect.left;
     const my = e.clientY - rect.top;
@@ -6703,272 +7794,313 @@ function wsStartGraphRenderLoop() {
   if (!canvas || !stage) return;
   const ctx = canvas.getContext('2d');
 
-  function frame() {
+  const evalCubic = (p0, p1, p2, p3, t) => {
+    const u = 1 - t;
+    return {
+      x: u * u * u * p0.x + 3 * u * u * t * p1.x + 3 * u * t * t * p2.x + t * t * t * p3.x,
+      y: u * u * u * p0.y + 3 * u * u * t * p1.y + 3 * u * t * t * p2.y + t * t * t * p3.y
+    };
+  };
+
+  const drawGoldButterfly = (x, y, angle, tSec) => {
+    const flap = 0.35 + 0.65 * Math.abs(Math.sin(tSec * 7.0));
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(angle);
+    ctx.shadowColor = '#e4d4a7';
+    ctx.shadowBlur = 11;
+    ctx.fillStyle = '#e4d4a7';
+    for (const side of [-1, 1]) {
+      ctx.save();
+      ctx.scale(side * flap, 1);
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.bezierCurveTo(10, -8, 13, 2, 5, 5);
+      ctx.bezierCurveTo(8, 10, 2, 11, 0, 4);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.restore();
+  };
+
+  function frame(now) {
     if (!wsGraphOpen) {
       wsGraphAnimFrame = null;
       return;
     }
 
+    const tSec = (now || performance.now()) * 0.001;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
     const width = canvas.width / dpr;
     const height = canvas.height / dpr;
-    const cx = width / 2;
-    const cy = height / 2;
     const isLight = document.documentElement.classList.contains('theme-light');
-    const palette = wsGetGraphTopicPalette(isLight);
+    const pal = (typeof getEffectiveNoteAccentPalette === 'function')
+      ? getEffectiveNoteAccentPalette(isLight)
+      : { hex: '#e4d4a7', rgb: '228, 212, 167', ink: '#f5e6bb' };
 
-    const nodeById = new Map(wsGraphNodes.map(n => [n.id, n]));
-    for (let i = 0; i < wsGraphNodes.length; i++) {
-      const a = wsGraphNodes[i];
-      if (!a.arrived) continue;
-      a.revealAlpha = Math.min(1, a.revealAlpha + 0.08);
-      for (let j = i + 1; j < wsGraphNodes.length; j++) {
-        const b = wsGraphNodes[j];
-        if (!b.arrived) continue;
-        const dx = b.x - a.x;
-        const dy = b.y - a.y;
-        const distSq = dx * dx + dy * dy + 28;
-        const dist = Math.sqrt(distSq);
-        const rep = 3400 / distSq;
-        const fx = (dx / dist) * rep;
-        const fy = (dy / dist) * rep;
-        if (wsGraphDragNode !== a) { a.vx -= fx; a.vy -= fy; }
-        if (wsGraphDragNode !== b) { b.vx += fx; b.vy += fy; }
-      }
+    if (wsGraphTargetCam && !wsGraphPanning) {
+      wsGraphCam.x += (wsGraphTargetCam.x - wsGraphCam.x) * 0.14;
+      wsGraphCam.y += (wsGraphTargetCam.y - wsGraphCam.y) * 0.14;
+      wsGraphCam.scale += (wsGraphTargetCam.scale - wsGraphCam.scale) * 0.14;
     }
 
-    wsGraphEdges.forEach(e => {
-      const a = nodeById.get(e.source);
-      const b = nodeById.get(e.target);
-      if (!a || !b || !a.arrived || !b.arrived) return;
-      const dx = b.x - a.x;
-      const dy = b.y - a.y;
-      const dist = Math.sqrt(dx * dx + dy * dy) || 1;
-      const ideal = e.kind === 'branch' ? 120 : 150;
-      const pull = (dist - ideal) * 0.004;
-      const fx = (dx / dist) * pull;
-      const fy = (dy / dist) * pull;
-      if (wsGraphDragNode !== a) { a.vx += fx; a.vy += fy; }
-      if (wsGraphDragNode !== b) { b.vx -= fx; b.vy -= fy; }
+    // Smoothly glide nodes toward their altitude target positions when stages change
+    wsGraphNodes.forEach(n => {
+      if (n === wsGraphDragNode) return;
+      if (typeof n.tx === 'number' && typeof n.ty === 'number') {
+        n.x += (n.tx - n.x) * 0.16;
+        n.y += (n.ty - n.y) * 0.16;
+      }
     });
 
-    wsGraphNodes.forEach(n => {
-      if (!n.arrived || wsGraphDragNode === n) return;
-      n.vx += ((n.clusterX != null ? n.clusterX : cx) - n.x) * 0.0022;
-      n.vy += ((n.clusterY != null ? n.clusterY : cy) - n.y) * 0.0022;
-      n.vx *= 0.84;
-      n.vy *= 0.84;
-      n.x += n.vx;
-      n.y += n.vy;
-    });
+    const rawGrow = Math.min(1, ((now || performance.now()) - wsGraphSproutStart) / 920);
+    const growProgress = 1 - Math.pow(1 - rawGrow, 3);
+    const nodeById = new Map(wsGraphNodes.map(n => [n.id, n]));
 
     ctx.save();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, width, height);
 
-    // Subtle Apple-style micro-dot grid in world space
-    const gridStep = 36 * wsGraphCam.scale;
-    if (gridStep >= 18) {
-      const ox = ((wsGraphCam.x % gridStep) + gridStep) % gridStep;
-      const oy = ((wsGraphCam.y % gridStep) + gridStep) % gridStep;
-      ctx.fillStyle = isLight ? 'rgba(20, 28, 42, 0.09)' : 'rgba(255, 255, 255, 0.07)';
-      for (let gx = ox; gx < width; gx += gridStep) {
-        for (let gy = oy; gy < height; gy += gridStep) {
-          ctx.beginPath();
-          ctx.arc(gx, gy, 0.9, 0, Math.PI * 2);
-          ctx.fill();
-        }
-      }
-    }
-
     ctx.translate(wsGraphCam.x, wsGraphCam.y);
     ctx.scale(wsGraphCam.scale, wsGraphCam.scale);
 
-    const focusId = wsGraphHoverId || wsGraphLinkSourceId || wsGraphSelectedId;
-    const connectedToFocus = new Set();
-    if (focusId) {
-      connectedToFocus.add(focusId);
-      wsGraphEdges.forEach(e => {
-        if (e.source === focusId) connectedToFocus.add(e.target);
-        if (e.target === focusId) connectedToFocus.add(e.source);
-      });
-    }
+    // 1. Style B: 4 Minimal Dashed Horizontal Altitude Strata (Safe Top Clearance)
+    const strataYs = wsGetGroveStrataY(height);
+    const strata = [
+      { y: strataYs[0], label: 'SEEDS', tier: 0 },
+      { y: strataYs[1], label: 'SPROUTS', tier: 1 },
+      { y: strataYs[2], label: 'BRANCHES', tier: 2 },
+      { y: strataYs[3], label: 'CANOPY', tier: 3 }
+    ];
+    const dragHighlightTier = (wsGraphDragNode && wsGraphDragTargetTier !== null && wsCanEditVault()) ? wsGraphDragTargetTier : -1;
+    ctx.save();
+    const guideLeft = -width;
+    const guideRight = width * 2;
+    strata.forEach(s => {
+      const isDropTarget = s.tier === dragHighlightTier;
+      if (isDropTarget) {
+        ctx.fillStyle = `rgba(${pal.rgb}, 0.065)`;
+        ctx.fillRect(guideLeft, s.y - 34, guideRight - guideLeft, 68);
+      }
+      ctx.strokeStyle = isDropTarget
+        ? `rgba(${pal.rgb}, 0.72)`
+        : (isLight ? 'rgba(15, 23, 42, 0.08)' : 'rgba(255, 255, 255, 0.08)');
+      ctx.lineWidth = (isDropTarget ? 1.6 : 1) / wsGraphCam.scale;
+      ctx.setLineDash([4 / wsGraphCam.scale, 6 / wsGraphCam.scale]);
+      ctx.beginPath();
+      ctx.moveTo(guideLeft, s.y);
+      ctx.lineTo(guideRight, s.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    });
+    ctx.restore();
 
-    // 1. Draw Edges (Solid = [[Wikilink]], Soft Dashed = Luhmann Branch)
+    // Draw right-edge strata labels in screen space so they stay crisp & safely below top HUD
+    ctx.save();
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.font = '500 10px "JetBrains Mono", ui-monospace, monospace';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'bottom';
+    strata.forEach(s => {
+      const sy = s.y * wsGraphCam.scale + wsGraphCam.y;
+      if (sy > 76 && sy < height - 20) {
+        ctx.fillStyle = s.tier === dragHighlightTier
+          ? pal.hex
+          : (isLight ? 'rgba(27, 29, 34, 0.44)' : 'rgba(243, 241, 236, 0.38)');
+        ctx.fillText(s.label, width - 18, sy - 5);
+      }
+    });
+    ctx.restore();
+
+    const focusId = wsGraphHoverId || wsGraphLinkSourceId || wsGraphSelectedId;
+    const lin = wsGetGroveLineageSets(focusId);
+    const hasLineage = Boolean(focusId);
+    const matchesActiveTag = (n) => !wsGraphActiveTopic || (n.tags && n.tags.includes(wsGraphActiveTopic));
+
+    // 2. Smooth Bottom-to-Top Cubic Bezier Arcs + Upward Sap-Flow Pulses
     wsGraphEdges.forEach(e => {
       const a = nodeById.get(e.source);
       const b = nodeById.get(e.target);
-      if (!a || !b || !a.arrived || !b.arrived) return;
-      const edgeAlpha = Math.min(a.revealAlpha, b.revealAlpha);
-      const isHot = focusId && (e.source === focusId || e.target === focusId);
-      const topicMatch = !wsGraphActiveTopic || a.topicKey === wsGraphActiveTopic || b.topicKey === wsGraphActiveTopic;
-      const isBranch = e.kind === 'branch';
+      if (!a || !b) return;
+      const tierDelay = a.tier * 0.22;
+      const localT = Math.max(0, Math.min(1, (growProgress - tierDelay) / 0.46));
+      if (localT <= 0.01) return;
 
+      const dy = a.y - b.y;
+      const p0 = { x: a.x, y: a.y };
+      const p3 = { x: b.x, y: b.y };
+      const p1 = { x: a.x, y: a.y - dy * 0.46 };
+      const p2 = { x: b.x, y: b.y + dy * 0.46 };
+
+      const inLin = hasLineage && lin.edges.has(`${e.source}->${e.target}`);
+      const tagHit = matchesActiveTag(a) && matchesActiveTag(b);
+
+      ctx.save();
+      if (e.kind === 'branch') ctx.setLineDash([4 / wsGraphCam.scale, 5 / wsGraphCam.scale]);
+      let alpha = isLight ? 0.20 : 0.24;
+      let lw = 1.3;
+      if (inLin) { alpha = 0.92; lw = 2.1; }
+      else if (wsGraphActiveTopic && tagHit) { alpha = 0.56; lw = 1.7; }
+      else if (hasLineage || wsGraphActiveTopic) { alpha = 0.07; lw = 1.0; }
+
+      ctx.strokeStyle = inLin
+        ? `rgba(${pal.rgb}, ${alpha})`
+        : (isLight ? `rgba(45, 55, 72, ${alpha})` : `rgba(235, 232, 224, ${alpha})`);
+      ctx.lineWidth = lw / wsGraphCam.scale;
+      if (inLin) {
+        ctx.shadowColor = `rgba(${pal.rgb}, 0.55)`;
+        ctx.shadowBlur = 10;
+      }
+
+      const steps = 18;
+      const drawSteps = Math.max(2, Math.round(steps * localT));
       ctx.beginPath();
-      ctx.setLineDash(isBranch ? [4.5 / wsGraphCam.scale, 4.5 / wsGraphCam.scale] : []);
-      ctx.moveTo(a.x, a.y);
-      ctx.lineTo(b.x, b.y);
-      if (isHot) {
-        ctx.strokeStyle = isLight
-          ? `rgba(0, 122, 255, ${(0.82 * edgeAlpha).toFixed(2)})`
-          : `rgba(90, 200, 250, ${(0.9 * edgeAlpha).toFixed(2)})`;
-        ctx.lineWidth = (isBranch ? 1.5 : 1.9) / wsGraphCam.scale;
-      } else if (focusId || !topicMatch) {
-        ctx.strokeStyle = isLight
-          ? `rgba(30, 41, 59, ${(0.07 * edgeAlpha).toFixed(2)})`
-          : `rgba(255, 255, 255, ${(0.08 * edgeAlpha).toFixed(2)})`;
-        ctx.lineWidth = 1 / wsGraphCam.scale;
-      } else if (isBranch) {
-        ctx.strokeStyle = isLight
-          ? `rgba(0, 122, 255, ${(0.38 * edgeAlpha).toFixed(2)})`
-          : `rgba(90, 200, 250, ${(0.42 * edgeAlpha).toFixed(2)})`;
-        ctx.lineWidth = 1.15 / wsGraphCam.scale;
-      } else {
-        ctx.strokeStyle = isLight
-          ? `rgba(25, 35, 52, ${(0.24 * edgeAlpha).toFixed(2)})`
-          : `rgba(226, 234, 246, ${(0.32 * edgeAlpha).toFixed(2)})`;
-        ctx.lineWidth = 1.2 / wsGraphCam.scale;
+      for (let i = 0; i <= drawSteps; i++) {
+        const pt = evalCubic(p0, p1, p2, p3, i / steps);
+        if (i === 0) ctx.moveTo(pt.x, pt.y);
+        else ctx.lineTo(pt.x, pt.y);
       }
       ctx.stroke();
-    });
-    ctx.setLineDash([]);
+      ctx.setLineDash([]);
 
-    // 2. Draw Constellation Nodes (Topic Colored + Hub/Star Glow)
-    wsGraphNodes.forEach(n => {
-      if (!n.arrived) return;
-      const isFocus = focusId === n.id;
-      const isNeighbor = focusId && connectedToFocus.has(n.id);
-      const topicMatch = !wsGraphActiveTopic || n.topicKey === wsGraphActiveTopic;
-      const dimmed = (focusId && !isNeighbor) || (!focusId && !topicMatch);
-      const alpha = (dimmed ? 0.2 : 1) * n.revealAlpha;
-      const rgb = palette[(n.topicIdx || 0) % palette.length];
-
-      const glowR = n.radius * (isFocus ? 3.5 : (n.isHub || n.bookmarked ? 2.6 : 2.1));
-      const grad = ctx.createRadialGradient(n.x, n.y, 0, n.x, n.y, glowR);
-      grad.addColorStop(0, `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${((isLight ? 0.34 : 0.44) * alpha).toFixed(2)})`);
-      grad.addColorStop(1, `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, 0)`);
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.arc(n.x, n.y, glowR, 0, Math.PI * 2);
-      ctx.fill();
-
-      if ((n.isHub || n.bookmarked) && !dimmed) {
+      // Animated upward sap-flow pulse along active lineage
+      if (inLin && localT > 0.92) {
+        const pulseT = (tSec * 0.52 + (a.x * 0.007 + b.x * 0.005)) % 1;
+        const pt = evalCubic(p0, p1, p2, p3, pulseT);
+        ctx.fillStyle = isLight ? pal.hex : '#fff9e6';
+        ctx.shadowColor = pal.hex;
+        ctx.shadowBlur = 12;
         ctx.beginPath();
-        ctx.arc(n.x, n.y, n.radius + 4, 0, Math.PI * 2);
-        ctx.strokeStyle = `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${(0.42 * alpha).toFixed(2)})`;
-        ctx.lineWidth = 1.1 / wsGraphCam.scale;
+        ctx.arc(pt.x, pt.y, 2.3 / wsGraphCam.scale, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    });
+
+    // 3. Minimalist Geometric Strata Nodes (Rings for Seeds, Solid for Branches, Double-Ring for Hubs)
+    wsGraphNodes.forEach(n => {
+      const appear = Math.max(0, Math.min(1, (growProgress - n.tier * 0.22) / 0.34));
+      if (appear <= 0.01) return;
+      const inLin = hasLineage && lin.nodes.has(n.id);
+      const isCurrent = n.id === focusId;
+      const tagHit = matchesActiveTag(n);
+      const dimmed = (hasLineage && !inLin) || (wsGraphActiveTopic && !tagHit && !inLin);
+      const alpha = (dimmed ? 0.20 : 1.0) * appear;
+      const r = n.radius * (0.72 + 0.28 * appear) * (isCurrent ? 1.24 : 1);
+
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      if (isCurrent || inLin || n.isHub) {
+        ctx.shadowColor = `rgba(${pal.rgb}, ${isCurrent ? 0.85 : 0.45})`;
+        ctx.shadowBlur = isCurrent ? 20 : 12;
+      }
+      if (n.isHub && !dimmed) {
+        ctx.beginPath();
+        ctx.arc(n.x, n.y, r + 4.5, 0, Math.PI * 2);
+        ctx.strokeStyle = `rgba(${pal.rgb}, 0.52)`;
+        ctx.lineWidth = 1.3 / wsGraphCam.scale;
         ctx.stroke();
       }
-
       ctx.beginPath();
-      ctx.arc(n.x, n.y, n.radius, 0, Math.PI * 2);
-      ctx.fillStyle = isFocus
-        ? (isLight ? `rgba(0, 102, 224, ${alpha.toFixed(2)})` : `rgba(255, 250, 240, ${alpha.toFixed(2)})`)
-        : `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${(0.92 * alpha).toFixed(2)})`;
+      ctx.arc(n.x, n.y, r, 0, Math.PI * 2);
+      ctx.fillStyle = (inLin || isCurrent || n.isHub)
+        ? pal.hex
+        : (n.tier === 0 ? (isLight ? '#ffffff' : '#11161f') : (isLight ? '#334155' : '#e7e4dc'));
       ctx.fill();
-
-      ctx.lineWidth = (isFocus ? 2 : 1.1) / wsGraphCam.scale;
-      ctx.strokeStyle = isLight
-        ? `rgba(255, 255, 255, ${(0.92 * alpha).toFixed(2)})`
-        : `rgba(255, 255, 255, ${(0.68 * alpha).toFixed(2)})`;
+      ctx.lineWidth = (n.isHub || isCurrent ? 2 : 1.4) / wsGraphCam.scale;
+      ctx.strokeStyle = (inLin || isCurrent || n.isHub)
+        ? (isLight ? '#ffffff' : '#fffdf5')
+        : (isLight ? '#475569' : 'rgba(243, 241, 236, 0.55)');
       ctx.stroke();
 
       if (wsGraphLinkSourceId === n.id) {
         ctx.beginPath();
-        ctx.arc(n.x, n.y, n.radius + 6.5, 0, Math.PI * 2);
-        ctx.strokeStyle = isLight ? 'rgba(0, 122, 255, 0.92)' : 'rgba(228, 212, 167, 0.92)';
-        ctx.lineWidth = 1.7 / wsGraphCam.scale;
+        ctx.arc(n.x, n.y, r + 7, 0, Math.PI * 2);
+        ctx.strokeStyle = pal.hex;
+        ctx.lineWidth = 1.8 / wsGraphCam.scale;
         ctx.stroke();
       }
+      ctx.restore();
     });
 
-    // 3. Screen-Space Label Pass with 2D Collision Culling (Zero Text Overlap!)
+    // 4. Screen-Space Collision-Culled Labels
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const labelPriority = wsGraphNodes
-      .filter(n => n.arrived)
-      .slice()
-      .sort((a, b) => {
-        const score = (n) => {
-          if (n.id === focusId) return 1000;
-          if (focusId && connectedToFocus.has(n.id)) return 500 + n.degree;
-          let s = n.degree * 10;
-          if (n.isHub) s += 120;
-          if (n.bookmarked) s += 80;
-          if (wsGraphActiveTopic && n.topicKey === wsGraphActiveTopic) s += 60;
-          return s;
-        };
-        return score(b) - score(a);
-      });
-
     const placedBoxes = [];
-    const padBox = (rect) => ({
-      x: rect.x - 4,
-      y: rect.y - 2,
-      w: rect.w + 8,
-      h: rect.h + 4
+    const ordered = wsGraphNodes.slice().sort((a, b) => {
+      const score = (n) => (n.id === focusId ? 1000 : (lin.nodes.has(n.id) ? 500 : 0) + (n.isHub ? 120 : 0) + n.degree);
+      return score(b) - score(a);
     });
-    const hitsPlaced = (rect) => placedBoxes.some(b =>
-      rect.x < b.x + b.w && rect.x + rect.w > b.x && rect.y < b.y + b.h && rect.y + rect.h > b.y
-    );
-
-    const drawRoundRect = (x, y, w, h, r) => {
-      ctx.beginPath();
-      ctx.moveTo(x + r, y);
-      ctx.arcTo(x + w, y, x + w, y + h, r);
-      ctx.arcTo(x + w, y + h, x, y + h, r);
-      ctx.arcTo(x, y + h, x, y, r);
-      ctx.arcTo(x, y, x + w, y, r);
-      ctx.closePath();
-    };
-
-    labelPriority.forEach(n => {
-      const isFocus = focusId === n.id;
-      const isNeighbor = focusId && connectedToFocus.has(n.id);
-      const topicMatch = !wsGraphActiveTopic || n.topicKey === wsGraphActiveTopic;
-      const dimmed = (focusId && !isNeighbor) || (!focusId && !topicMatch);
-      const alpha = (dimmed ? 0.22 : 1) * n.revealAlpha;
+    ordered.forEach(n => {
+      const appear = Math.max(0, Math.min(1, (growProgress - n.tier * 0.22) / 0.34));
+      if (appear <= 0.1) return;
+      const inLin = hasLineage && lin.nodes.has(n.id);
+      const isCurrent = n.id === focusId;
+      const tagHit = matchesActiveTag(n);
+      const dimmed = (hasLineage && !inLin) || (wsGraphActiveTopic && !tagHit && !inLin);
 
       const sx = n.x * wsGraphCam.scale + wsGraphCam.x;
-      const sy = n.y * wsGraphCam.scale + wsGraphCam.y + n.radius * wsGraphCam.scale + 8;
-      if (sx < -60 || sx > width + 60 || sy < -30 || sy > height + 30) return;
+      const sy = n.y * wsGraphCam.scale + wsGraphCam.y + (n.isHub ? -(n.radius * wsGraphCam.scale + 14) : (n.radius * wsGraphCam.scale + 13));
+      if (sx < -40 || sx > width + 40 || sy < 40 || sy > height - 16) return;
 
-      const fullLabel = n.zettelId ? `${n.zettelId} · ${n.title}` : n.title;
-      const label = isFocus || isNeighbor
-        ? fullLabel
-        : (fullLabel.length > 22 ? `${fullLabel.slice(0, 21).trim()}…` : fullLabel);
-
-      const fontSize = isFocus ? 12 : 11;
-      ctx.font = `${isFocus ? '600' : '500'} ${fontSize}px Inter, -apple-system, sans-serif`;
+      const label = n.title.length > 22 && !isCurrent ? `${n.title.slice(0, 21).trim()}…` : n.title;
+      ctx.font = `${isCurrent || n.isHub ? '600' : '500'} 11.5px Inter, -apple-system, sans-serif`;
       const tw = ctx.measureText(label).width;
-      const pillW = tw + 14;
-      const pillH = fontSize + 8;
-      const rect = { x: sx - pillW / 2, y: sy - 2, w: pillW, h: pillH };
+      const box = { x1: sx - tw / 2 - 10, y1: sy - 11, x2: sx + tw / 2 + 10, y2: sy + 11 };
+      const collides = placedBoxes.some(b => !(box.x2 < b.x1 || box.x1 > b.x2 || box.y2 < b.y1 || box.y1 > b.y2));
+      if (collides && !isCurrent && !n.isHub) return;
+      placedBoxes.push(box);
 
-      if (!isFocus && !isNeighbor && hitsPlaced(rect)) return;
-      placedBoxes.push(padBox(rect));
-
-      if (isFocus || isNeighbor) {
-        drawRoundRect(rect.x, rect.y, rect.w, rect.h, pillH / 2);
-        ctx.fillStyle = isLight
-          ? `rgba(255, 255, 255, ${(isFocus ? 0.92 : 0.78) * alpha})`
-          : `rgba(24, 28, 36, ${(isFocus ? 0.9 : 0.74) * alpha})`;
-        ctx.fill();
-        ctx.lineWidth = 1;
-        ctx.strokeStyle = isLight
-          ? `rgba(0, 122, 255, ${(isFocus ? 0.42 : 0.18) * alpha})`
-          : `rgba(90, 200, 250, ${(isFocus ? 0.45 : 0.2) * alpha})`;
-        ctx.stroke();
-      }
-
+      ctx.save();
+      ctx.globalAlpha = (dimmed ? 0.22 : (isCurrent || n.isHub ? 1 : 0.84)) * appear;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillStyle = isFocus
-        ? (isLight ? `rgba(17, 24, 39, ${alpha.toFixed(2)})` : `rgba(255, 255, 255, ${alpha.toFixed(2)})`)
-        : (isLight
-          ? `rgba(28, 34, 46, ${(0.82 * alpha).toFixed(2)})`
-          : `rgba(241, 245, 249, ${(0.82 * alpha).toFixed(2)})`);
-      ctx.fillText(label, sx, rect.y + pillH / 2 + 0.5);
+      ctx.fillStyle = isCurrent
+        ? (isLight ? '#0f172a' : '#ffffff')
+        : (isLight ? '#1e293b' : '#f3f1ec');
+      ctx.fillText(label, sx, sy);
+      ctx.restore();
     });
+
+    // 5. Floating Drop-Tier Badge while Admin drags a node vertically
+    if (dragHighlightTier >= 0 && wsGraphDragNode) {
+      const dsx = wsGraphDragNode.x * wsGraphCam.scale + wsGraphCam.x;
+      const dsy = wsGraphDragNode.y * wsGraphCam.scale + wsGraphCam.y - 26;
+      const dropText = `→ ${WS_GROWTH_STAGE_LABELS[dragHighlightTier]}`;
+      ctx.save();
+      ctx.font = '600 10.5px "JetBrains Mono", ui-monospace, monospace';
+      const padH = 9;
+      const bw = ctx.measureText(dropText).width + padH * 2;
+      const bh = 22;
+      ctx.fillStyle = isLight ? 'rgba(255,255,255,0.92)' : 'rgba(18,22,30,0.92)';
+      ctx.strokeStyle = `rgba(${pal.rgb}, 0.72)`;
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      if (ctx.roundRect) {
+        ctx.roundRect(dsx - bw / 2, dsy - bh / 2, bw, bh, 999);
+      } else {
+        ctx.rect(dsx - bw / 2, dsy - bh / 2, bw, bh);
+      }
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = pal.ink || pal.hex;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(dropText, dsx, dsy + 0.5);
+      ctx.restore();
+    }
+
+    // 6. Champagne Gold Butterfly gliding to perch near the focused node
+    const targetNode = (focusId && nodeById.get(focusId)) || wsGraphNodes.find(n => n.isHub) || wsGraphNodes[0];
+    if (targetNode) {
+      const tx = targetNode.x + 26 + Math.sin(tSec * 1.4) * 5;
+      const ty = targetNode.y - 26 + Math.cos(tSec * 1.8) * 5;
+      wsGraphButterfly.x += (tx - wsGraphButterfly.x) * 0.055;
+      wsGraphButterfly.y += (ty - wsGraphButterfly.y) * 0.055;
+      const bsx = wsGraphButterfly.x * wsGraphCam.scale + wsGraphCam.x;
+      const bsy = wsGraphButterfly.y * wsGraphCam.scale + wsGraphCam.y;
+      drawGoldButterfly(bsx, bsy, -0.25 + Math.sin(tSec * 2) * 0.1, tSec);
+    }
 
     ctx.restore();
     wsGraphAnimFrame = requestAnimationFrame(frame);

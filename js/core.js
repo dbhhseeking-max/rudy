@@ -63,7 +63,7 @@ function ensureSupabaseClient() {
   return supabaseClient;
 }
 
-const SITE_ASSET_VERSION = '20261224-3';
+const SITE_ASSET_VERSION = '20261224-5';
 const FEATURE_SCRIPT_URLS = {
   friends: `./js/friends.js?v=${SITE_ASSET_VERSION}`,
   moment: `./js/moment.js?v=${SITE_ASSET_VERSION}`,
@@ -1137,6 +1137,7 @@ async function handleAuthorLoginSubmit(event) {
     } else {
       isAuthorAuthenticated = true;
       if (typeof syncButterflyBubbleUi === 'function') syncButterflyBubbleUi();
+      if (typeof syncNoteLockStateUi === 'function') syncNoteLockStateUi();
       document.getElementById('author-password-input').value = '';
       closeAuthorLoginModal(false, true);
       await loadFeatureModule('moment').catch(() => {});
@@ -1164,6 +1165,7 @@ async function handleAuthorLogout() {
   }
   isAuthorAuthenticated = false;
   if (typeof syncButterflyBubbleUi === 'function') syncButterflyBubbleUi();
+  if (typeof syncNoteLockStateUi === 'function') syncNoteLockStateUi();
   if (typeof selectedMomentFiles !== 'undefined') selectedMomentFiles = [];
   if (typeof revokeComposerPreviewUrls === 'function') revokeComposerPreviewUrls();
   if (typeof handleFriendsAuthLogout === 'function') handleFriendsAuthLogout();
@@ -1201,6 +1203,7 @@ async function initSupabaseSession() {
     const { data } = await client.auth.getSession();
     isAuthorAuthenticated = Boolean(data && data.session);
     if (typeof syncButterflyBubbleUi === 'function') syncButterflyBubbleUi();
+    if (typeof syncNoteLockStateUi === 'function') syncNoteLockStateUi();
     if (isAuthorAuthenticated) {
       if (typeof fetchProfileHeatmapMomentsIndex === 'function') fetchProfileHeatmapMomentsIndex(true);
       if (typeof hasStartedMomentsFetch !== 'undefined' && hasStartedMomentsFetch && typeof fetchLiveMoments === 'function') fetchLiveMoments();
@@ -1218,6 +1221,7 @@ async function initSupabaseSession() {
       if (nextAuth !== isAuthorAuthenticated) {
         isAuthorAuthenticated = nextAuth;
         if (typeof syncButterflyBubbleUi === 'function') syncButterflyBubbleUi();
+        if (typeof syncNoteLockStateUi === 'function') syncNoteLockStateUi();
         if (!isAuthorAuthenticated && typeof handleFriendsAuthLogout === 'function') {
           handleFriendsAuthLogout();
         } else if (typeof fetchFriendsList === 'function') {
@@ -1259,6 +1263,9 @@ const DEFAULT_SITE_CONFIG = {
   defaultBookId: 'profile',
   winterSnowEnabled: false,
   artLayoutMode: 'wheel',
+  noteAccentPreset: 'gold',
+  noteFollowArtColor: true,
+  noteSectionLocked: false,
   wheelSoundConfig: {
     defaultMode: 'tick',
     artMode: 'tick',
@@ -1268,9 +1275,91 @@ const DEFAULT_SITE_CONFIG = {
   }
 };
 
+const ALLOWED_NOTE_ACCENT_PRESETS = new Set(['gold', 'blue', 'silver', 'indigo', 'crimson', 'emerald']);
+const NOTE_ACCENT_PALETTES = {
+  gold:    { label: 'Gold',    swatch: '#e4d4a7', dark: { hex: '#e4d4a7', rgb: '228, 212, 167', ink: '#f5e6bb' }, light: { hex: '#9a7728', rgb: '154, 119, 40', ink: '#7d5d16' } },
+  blue:    { label: 'Blue',    swatch: '#0a84ff', dark: { hex: '#0a84ff', rgb: '10, 132, 255',  ink: '#7cc4fa' }, light: { hex: '#007aff', rgb: '0, 122, 255',  ink: '#0066cc' } },
+  silver:  { label: 'Silver',  swatch: '#cbd5e1', dark: { hex: '#cbd5e1', rgb: '203, 213, 225', ink: '#f1f5f9' }, light: { hex: '#475569', rgb: '71, 85, 105',  ink: '#1e293b' } },
+  indigo:  { label: 'Indigo',  swatch: '#818cf8', dark: { hex: '#818cf8', rgb: '129, 140, 248', ink: '#c7d2fe' }, light: { hex: '#5856d6', rgb: '88, 86, 214',  ink: '#4338ca' } },
+  crimson: { label: 'Crimson', swatch: '#f472b6', dark: { hex: '#f472b6', rgb: '244, 114, 182', ink: '#fbcfe8' }, light: { hex: '#db2777', rgb: '219, 39, 119', ink: '#9d174d' } },
+  emerald: { label: 'Emerald', swatch: '#34d399', dark: { hex: '#34d399', rgb: '52, 211, 153',  ink: '#a7f3d0' }, light: { hex: '#059669', rgb: '5, 150, 105',  ink: '#047857' } }
+};
+
+function sanitizeNoteAccentPreset(val, fallback = 'gold') {
+  const clean = typeof val === 'string' ? val.trim() : '';
+  return ALLOWED_NOTE_ACCENT_PRESETS.has(clean) ? clean : fallback;
+}
+
+function isNoteSectionLockedForCurrentUser() {
+  const locked = Boolean(siteConfig && siteConfig.noteSectionLocked);
+  const isAdmin = typeof isAuthorAuthenticated !== 'undefined' && Boolean(isAuthorAuthenticated);
+  return locked && !isAdmin;
+}
+
+function rgbTripletToHex(rgbStr, fallback = '#e4d4a7') {
+  const parts = String(rgbStr || '').split(',').map(v => Number(v.trim()));
+  if (parts.length !== 3 || parts.some(v => !Number.isFinite(v))) return fallback;
+  const toHex = (n) => Math.max(0, Math.min(255, Math.round(n))).toString(16).padStart(2, '0');
+  return `#${toHex(parts[0])}${toHex(parts[1])}${toHex(parts[2])}`;
+}
+
+function computeSoftInkFromRgb(rgbStr, isLight) {
+  const parts = String(rgbStr || '').split(',').map(v => Number(v.trim()));
+  if (parts.length !== 3 || parts.some(v => !Number.isFinite(v))) return isLight ? '#1b1d22' : '#f5e6bb';
+  if (isLight) {
+    const r = Math.round(parts[0] * 0.72);
+    const g = Math.round(parts[1] * 0.72);
+    const b = Math.round(parts[2] * 0.72);
+    return `rgb(${r}, ${g}, ${b})`;
+  }
+  const r = Math.min(255, Math.round(parts[0] + (255 - parts[0]) * 0.42));
+  const g = Math.min(255, Math.round(parts[1] + (255 - parts[1]) * 0.42));
+  const b = Math.min(255, Math.round(parts[2] + (255 - parts[2]) * 0.42));
+  return `rgb(${r}, ${g}, ${b})`;
+}
+
+function getEffectiveNoteAccentPalette(isLightOverride = null) {
+  const isLight = isLightOverride !== null
+    ? Boolean(isLightOverride)
+    : (typeof document !== 'undefined' && document.documentElement.classList.contains('theme-light'));
+  const followArt = !(siteConfig && siteConfig.noteFollowArtColor === false);
+  const playingVinyl = typeof isVinylPlaying !== 'undefined' && Boolean(isVinylPlaying);
+  if (followArt && playingVinyl && typeof document !== 'undefined') {
+    const artRgb = (typeof artRulerAccentRgb !== 'undefined' && artRulerAccentRgb)
+      ? artRulerAccentRgb
+      : getComputedStyle(document.documentElement).getPropertyValue('--art-ruler-rgb').trim();
+    const parts = String(artRgb || '').split(',').map(v => Number(v.trim()));
+    if (parts.length === 3 && parts.every(v => Number.isFinite(v))) {
+      const cleanRgb = `${Math.round(parts[0])}, ${Math.round(parts[1])}, ${Math.round(parts[2])}`;
+      return {
+        hex: rgbTripletToHex(cleanRgb, isLight ? '#007aff' : '#e4d4a7'),
+        rgb: cleanRgb,
+        ink: computeSoftInkFromRgb(cleanRgb, isLight),
+        followingVinyl: true
+      };
+    }
+  }
+  const presetKey = sanitizeNoteAccentPreset(siteConfig && siteConfig.noteAccentPreset, 'gold');
+  const pal = (NOTE_ACCENT_PALETTES[presetKey] || NOTE_ACCENT_PALETTES.gold)[isLight ? 'light' : 'dark'];
+  return { ...pal, followingVinyl: false };
+}
+
+function syncNoteAstrolabeAccentColor() {
+  if (typeof document === 'undefined') return;
+  const root = document.documentElement;
+  const isLight = root.classList.contains('theme-light');
+  const pal = getEffectiveNoteAccentPalette(isLight);
+  root.style.setProperty('--zk-accent-hex', pal.hex);
+  root.style.setProperty('--zk-accent-rgb', pal.rgb);
+  root.style.setProperty('--zk-accent-ink', pal.ink);
+  root.style.setProperty('--zk-accent-soft', `rgba(${pal.rgb}, ${isLight ? '0.12' : '0.16'})`);
+  root.style.setProperty('--zk-accent-border', `rgba(${pal.rgb}, ${isLight ? '0.44' : '0.52'})`);
+  root.classList.toggle('is-note-vinyl-colored', Boolean(pal.followingVinyl));
+}
+
 function sanitizeWheelSoundConfig(raw) {
   const src = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
-  const allowedModes = new Set(['tick', 'music', 'mute']);
+  const allowedModes = new Set(['tick', 'vault', 'music', 'mute']);
   const allowedArtModes = new Set(['tick', 'mute']);
   const allowedInst = new Set(['musicbox', 'piano']);
   const defaultMode = allowedModes.has(String(src.defaultMode || '').trim()) ? String(src.defaultMode).trim() : 'tick';
@@ -1421,6 +1510,9 @@ let siteConfig = (() => {
         defaultBookId: sanitizeDefaultBookId(parsed.defaultBookId, DEFAULT_SITE_CONFIG.defaultBookId),
         winterSnowEnabled: Boolean(parsed.winterSnowEnabled),
         artLayoutMode: sanitizeArtLayoutMode(parsed.artLayoutMode, DEFAULT_SITE_CONFIG.artLayoutMode),
+        noteAccentPreset: sanitizeNoteAccentPreset(parsed.noteAccentPreset, DEFAULT_SITE_CONFIG.noteAccentPreset),
+        noteFollowArtColor: parsed.noteFollowArtColor !== false,
+        noteSectionLocked: Boolean(parsed.noteSectionLocked),
         wheelSoundConfig: sanitizeWheelSoundConfig(parsed.wheelSoundConfig)
       };
     }
@@ -1441,6 +1533,9 @@ let siteConfig = (() => {
     defaultBookId: DEFAULT_SITE_CONFIG.defaultBookId,
     winterSnowEnabled: false,
     artLayoutMode: DEFAULT_SITE_CONFIG.artLayoutMode,
+    noteAccentPreset: DEFAULT_SITE_CONFIG.noteAccentPreset,
+    noteFollowArtColor: DEFAULT_SITE_CONFIG.noteFollowArtColor,
+    noteSectionLocked: false,
     wheelSoundConfig: sanitizeWheelSoundConfig(null)
   };
 })();
@@ -1489,6 +1584,7 @@ function applySiteAppearanceFromConfig(overrideGlassOpacity = null) {
   const snowOn = Boolean(siteConfig && siteConfig.winterSnowEnabled);
   root.classList.toggle('has-winter-snow', snowOn);
   syncWinterSnowCanvas(snowOn);
+  syncNoteAstrolabeAccentColor();
 }
 
 let winterSnowRafId = 0;
@@ -1776,6 +1872,25 @@ async function fetchSiteConfig() {
         changed = true;
       }
     }
+    if (typeof data.noteAccentPreset === 'string') {
+      const nextNoteAccent = sanitizeNoteAccentPreset(data.noteAccentPreset, DEFAULT_SITE_CONFIG.noteAccentPreset);
+      if (nextNoteAccent !== siteConfig.noteAccentPreset) {
+        siteConfig.noteAccentPreset = nextNoteAccent;
+        changed = true;
+      }
+    }
+    if (typeof data.noteFollowArtColor === 'boolean') {
+      if (data.noteFollowArtColor !== siteConfig.noteFollowArtColor) {
+        siteConfig.noteFollowArtColor = data.noteFollowArtColor;
+        changed = true;
+      }
+    }
+    if (typeof data.noteSectionLocked === 'boolean') {
+      if (data.noteSectionLocked !== siteConfig.noteSectionLocked) {
+        siteConfig.noteSectionLocked = data.noteSectionLocked;
+        changed = true;
+      }
+    }
     if (data.wheelSoundConfig && typeof data.wheelSoundConfig === 'object') {
       siteConfig.wheelSoundConfig = sanitizeWheelSoundConfig(data.wheelSoundConfig);
       changed = true;
@@ -1784,6 +1899,7 @@ async function fetchSiteConfig() {
       persistSiteConfigLocal();
       applySiteAppearanceFromConfig();
       if (typeof syncButterflyBubbleUi === 'function') syncButterflyBubbleUi();
+      if (typeof syncNoteLockStateUi === 'function') syncNoteLockStateUi();
       if (typeof currentView !== 'undefined' && currentView === 'chapter' && (activeBookId === 'profile' || activeBookId === 'moment' || activeBookId === 'art')) {
         renderChapterContent(activeBookId);
         setTimeout(() => syncButterflyToCloseButton(false), 60);
@@ -1852,6 +1968,15 @@ async function saveSiteConfigToR2(partialUpdates = {}) {
   if (typeof partialUpdates.artLayoutMode === 'string') {
     siteConfig.artLayoutMode = sanitizeArtLayoutMode(partialUpdates.artLayoutMode, DEFAULT_SITE_CONFIG.artLayoutMode);
   }
+  if (typeof partialUpdates.noteAccentPreset === 'string') {
+    siteConfig.noteAccentPreset = sanitizeNoteAccentPreset(partialUpdates.noteAccentPreset, DEFAULT_SITE_CONFIG.noteAccentPreset);
+  }
+  if (typeof partialUpdates.noteFollowArtColor === 'boolean') {
+    siteConfig.noteFollowArtColor = partialUpdates.noteFollowArtColor;
+  }
+  if (typeof partialUpdates.noteSectionLocked === 'boolean') {
+    siteConfig.noteSectionLocked = partialUpdates.noteSectionLocked;
+  }
   if (partialUpdates.wheelSoundConfig && typeof partialUpdates.wheelSoundConfig === 'object') {
     siteConfig.wheelSoundConfig = sanitizeWheelSoundConfig(partialUpdates.wheelSoundConfig);
   }
@@ -1860,6 +1985,7 @@ async function saveSiteConfigToR2(partialUpdates = {}) {
   persistSiteConfigLocal();
   applySiteAppearanceFromConfig();
   if (typeof syncButterflyBubbleUi === 'function') syncButterflyBubbleUi();
+  if (typeof syncNoteLockStateUi === 'function') syncNoteLockStateUi();
 
   const client = ensureSupabaseClient();
   if (!client || !isAuthorAuthenticated) {
@@ -2351,6 +2477,7 @@ function applySiteTheme(theme, persist = true) {
 function toggleSiteTheme() {
   const next = getSiteTheme() === 'light' ? 'dark' : 'light';
   applySiteTheme(next, true);
+  if (typeof syncNoteAstrolabeAccentColor === 'function') syncNoteAstrolabeAccentColor();
 }
 
 /* ========================================================================

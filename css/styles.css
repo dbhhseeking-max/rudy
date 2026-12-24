@@ -8658,7 +8658,12 @@ html.theme-light .ws-obsidian-shell.is-zk-mode .zk-wheel-card.is-wheel-center {
 }
 
 .zk-wheel-ruler.is-ruler-scrubbing .zk-wheel-tick.is-active {
-  box-shadow: 0 0 12px rgba(10, 132, 255, 0.85);
+  box-shadow: 0 0 12px rgba(var(--zk-accent-rgb, 228, 212, 167), 0.85);
+}
+
+.zk-wheel-ruler.is-wave-active .zk-wheel-tick {
+  transition: none;
+  will-change: transform, opacity;
 }
 
 /* Note Top-Bar Apple Glass Sound Popover & Zero-Code Melody Manager */
@@ -8941,6 +8946,7 @@ html.theme-light .zk-sound-btn-ghost {
   background: var(--zk-muted);
   opacity: 0.35;
   cursor: pointer;
+  transform-origin: right center;
   transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease, background-color 180ms ease, box-shadow 220ms ease;
 }
 
@@ -11133,4 +11139,631 @@ html.theme-light .zk-folder-lock-btn {
 
 html.theme-light .zk-folder-lock-btn.is-locked {
   color: #b45309;
+}
+
+/* ==========================================================================
+   ASTROLABE X/Y DUAL-DIAL NOTE READER, 6-COLOR SYNC & BOOK 4 BURN VFX
+   ========================================================================== */
+:root {
+  --zk-accent-hex: #e4d4a7;
+  --zk-accent-rgb: 228, 212, 167;
+  --zk-accent-ink: #f5e6bb;
+  --zk-accent-soft: rgba(228, 212, 167, 0.16);
+  --zk-accent-border: rgba(228, 212, 167, 0.52);
+}
+
+html.theme-light {
+  --zk-accent-hex: #9a7728;
+  --zk-accent-rgb: 154, 119, 40;
+  --zk-accent-ink: #7d5d16;
+  --zk-accent-soft: rgba(154, 119, 40, 0.12);
+  --zk-accent-border: rgba(154, 119, 40, 0.44);
+}
+
+/* Book 4 Silent Flame-Burn Canvas & Smooth 3-Book Re-Centering */
+.book-burn-vfx-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 30;
+}
+
+.book-slot.is-book-burning,
+.book-slot.is-book-burned {
+  pointer-events: none;
+}
+
+.book-slot.is-book-burn-collapsed {
+  width: 0 !important;
+  margin-left: -0.75rem !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+  overflow: hidden !important;
+  transition: width 760ms cubic-bezier(0.22, 1, 0.36, 1), margin-left 760ms cubic-bezier(0.22, 1, 0.36, 1), opacity 380ms ease !important;
+}
+
+@media (min-width: 640px) {
+  .book-slot.is-book-burn-collapsed {
+    margin-left: -1rem !important;
+  }
+}
+
+/* Coordinate Pill & Search Input in Astrolabe Top Bar */
+.zk-coord-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4.5px 10px;
+  border-radius: 999px;
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  font-size: 10.5px;
+  white-space: nowrap;
+  background: var(--zk-accent-soft);
+  border: 1px solid var(--zk-accent-border);
+  color: var(--zk-accent-ink);
+  transition: color 800ms ease, background-color 800ms ease, border-color 800ms ease, transform 180ms ease, box-shadow 220ms ease;
+}
+
+.zk-coord-pill.is-pulsing {
+  transform: scale(1.04);
+  box-shadow: 0 0 14px rgba(var(--zk-accent-rgb), 0.35);
+}
+
+.zk-mini-search {
+  width: 120px;
+  border-radius: 999px;
+  border: 1px solid var(--zk-border);
+  background: var(--zk-surface-soft);
+  padding: 4px 10px;
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  font-size: 10.5px;
+  color: var(--zk-ink);
+  outline: none;
+}
+
+.zk-mini-search:focus {
+  border-color: var(--zk-accent-hex);
+}
+
+/* All Tags Quick-Jump Popover */
+.zk-all-tags-popover {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 11px 13px;
+  border-radius: 16px;
+  border: 1px solid var(--zk-border);
+  background: var(--zk-surface);
+  margin-bottom: 8px;
+  animation: zkPopIn 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes zkPopIn {
+  from { opacity: 0; transform: translateY(-5px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* Full-Stage Free-Space X/Y Gesture Container */
+.zk-xy-free-stage {
+  position: relative;
+  border-radius: 18px;
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+  cursor: grab;
+}
+
+.zk-xy-free-stage.is-list-mode {
+  touch-action: pan-y;
+}
+
+.zk-xy-free-stage:active {
+  cursor: grabbing;
+}
+
+.zk-xy-beam-h {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50px;
+  height: 1px;
+  pointer-events: none;
+  z-index: 2;
+  background: linear-gradient(90deg, transparent 4%, rgba(var(--zk-accent-rgb), 0.24) 50%, transparent 96%);
+  transition: background 800ms ease, box-shadow 260ms ease, opacity 260ms ease;
+}
+
+.zk-xy-free-stage.is-x-pulsing .zk-xy-beam-h {
+  background: linear-gradient(90deg, transparent 0%, var(--zk-accent-hex) 50%, transparent 100%) !important;
+  box-shadow: 0 0 12px rgba(var(--zk-accent-rgb), 0.62);
+}
+
+/* Horizontal Astrolabe X-Axis Tag Dial */
+.zk-x-dial-shell {
+  position: relative;
+  height: 76px;
+  overflow: hidden;
+  z-index: 15;
+  background: radial-gradient(ellipse at 50% 0%, rgba(var(--zk-accent-rgb), 0.14) 0%, transparent 66%);
+  transition: background 800ms ease;
+}
+
+.zk-x-dial-mask {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, rgba(0,0,0,0.86) 15%, #000 50%, rgba(0,0,0,0.86) 85%, transparent 100%);
+  mask-image: linear-gradient(90deg, transparent 0%, rgba(0,0,0,0.86) 15%, #000 50%, rgba(0,0,0,0.86) 85%, transparent 100%);
+}
+
+/* Four-Point Star ✦ Marker (Vinyl Breath + Unlock Spin & Flash) */
+.zk-astro-star {
+  position: absolute;
+  left: 50%;
+  top: 1px;
+  transform: translateX(-50%);
+  font-size: 15px;
+  line-height: 1;
+  color: var(--zk-accent-hex);
+  text-shadow: 0 0 12px rgba(var(--zk-accent-rgb), 0.78);
+  pointer-events: none;
+  z-index: 25;
+  transition: color 800ms ease, text-shadow 800ms ease;
+}
+
+@keyframes zkStarBreath {
+  0%, 100% { transform: translateX(-50%) scale(1); filter: brightness(1); }
+  50% { transform: translateX(-50%) scale(1.22); filter: brightness(1.3); }
+}
+
+html.is-note-vinyl-colored .zk-astro-star {
+  animation: zkStarBreath 2.1s ease-in-out infinite;
+}
+
+@keyframes zkStarUnlockSpin {
+  0% { transform: translateX(-50%) rotate(0deg) scale(1); filter: brightness(1); }
+  45% { transform: translateX(-50%) rotate(18deg) scale(1.26); filter: brightness(1.45); }
+  100% { transform: translateX(-50%) rotate(0deg) scale(1); filter: brightness(1); }
+}
+
+.zk-astro-star.is-unlock-flash {
+  animation: zkStarUnlockSpin 240ms cubic-bezier(0.22, 1, 0.36, 1) forwards !important;
+}
+
+.zk-x-tags-track {
+  position: absolute;
+  inset: 0;
+  top: 10px;
+  height: 38px;
+  z-index: 10;
+}
+
+.zk-x-tag-item {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: transparent;
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  font-size: 11px;
+  color: var(--zk-muted);
+  white-space: nowrap;
+  cursor: pointer;
+  will-change: transform, opacity;
+  transition: color 600ms ease, background-color 600ms ease, border-color 600ms ease, box-shadow 600ms ease;
+}
+
+.zk-x-tag-item.is-center {
+  font-family: 'Newsreader', Georgia, serif;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--zk-accent-ink);
+  background: var(--zk-accent-soft);
+  border-color: var(--zk-accent-border);
+  box-shadow: 0 0 18px rgba(var(--zk-accent-rgb), 0.28);
+}
+
+.zk-x-ruler-track {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 5px;
+  height: 15px;
+  z-index: 8;
+  pointer-events: none;
+}
+
+.zk-x-ruler-tick {
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  width: 1.5px;
+  border-radius: 99px;
+  transform-origin: bottom center;
+  transition: background-color 800ms ease, box-shadow 800ms ease;
+}
+
+.zk-x-ruler-tick.is-major {
+  background: rgba(var(--zk-accent-rgb), 0.65);
+  height: 11px;
+  width: 2px;
+}
+
+.zk-x-ruler-tick.is-minor {
+  height: 5px;
+  opacity: 0.28;
+  background: var(--zk-muted);
+}
+
+.zk-x-ruler-tick.is-active {
+  background: var(--zk-accent-hex) !important;
+  height: 14px !important;
+  width: 2px !important;
+  box-shadow: 0 0 8px rgba(var(--zk-accent-rgb), 0.85);
+}
+
+/* Override Wheel Spotlight, Focus Border, Tick & Tag Accents with Live Astrolabe Palette */
+.ws-obsidian-shell.is-zk-mode .zk-wheel-spotlight {
+  background: radial-gradient(ellipse at center, rgba(var(--zk-accent-rgb), 0.16) 0%, rgba(var(--zk-accent-rgb), 0.04) 58%, transparent 80%) !important;
+  transition: background 800ms ease;
+}
+
+.ws-obsidian-shell.is-zk-mode .zk-wheel-card.is-wheel-center {
+  border-color: var(--zk-accent-border) !important;
+  box-shadow:
+    0 0 0 1px rgba(var(--zk-accent-rgb), 0.24),
+    0 0 30px rgba(var(--zk-accent-rgb), 0.20),
+    0 18px 40px rgba(0, 0, 0, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.2) !important;
+  transition: border-color 700ms ease, box-shadow 700ms ease, background 220ms ease;
+}
+
+.ws-obsidian-shell.is-zk-mode .zk-wheel-zid,
+.ws-obsidian-shell.is-zk-mode .zk-reader-zid {
+  background: var(--zk-accent-soft);
+  color: var(--zk-accent-ink);
+  transition: color 700ms ease, background-color 700ms ease;
+}
+
+.ws-obsidian-shell.is-zk-mode .zk-wheel-open-cue,
+.ws-obsidian-shell.is-zk-mode .zk-wheel-branch {
+  color: var(--zk-accent-ink);
+  transition: color 700ms ease;
+}
+
+.ws-obsidian-shell.is-zk-mode .zk-wheel-tick.is-active {
+  background: var(--zk-accent-hex) !important;
+  box-shadow: 0 0 10px rgba(var(--zk-accent-rgb), 0.72) !important;
+}
+
+.ws-obsidian-shell.is-zk-mode .zk-card-tag.is-current-axis {
+  background: var(--zk-accent-soft);
+  border-color: var(--zk-accent-border);
+  color: var(--zk-accent-ink);
+}
+
+/* Directional X-Axis Track Switch Animation */
+@keyframes zkSlideFromRight {
+  from { opacity: 0.35; transform: translate3d(22px, 0, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+@keyframes zkSlideFromLeft {
+  from { opacity: 0.35; transform: translate3d(-22px, 0, 0); }
+  to { opacity: 1; transform: translate3d(0, 0, 0); }
+}
+
+.zk-track-slide-right { animation: zkSlideFromRight 220ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+.zk-track-slide-left { animation: zkSlideFromLeft 220ms cubic-bezier(0.22, 1, 0.36, 1) both; }
+
+/* Floating Y-Axis Ruler Title Tooltip */
+.zk-ruler-tooltip {
+  position: absolute;
+  right: 34px;
+  padding: 4px 10px;
+  border-radius: 9px;
+  font-family: 'Inter', -apple-system, sans-serif;
+  font-size: 11px;
+  white-space: nowrap;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateX(6px);
+  transition: opacity 130ms ease, transform 130ms ease;
+  background: rgba(18, 22, 30, 0.94);
+  border: 1px solid var(--zk-accent-border);
+  color: #f3f1ec;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.42);
+  z-index: 80;
+}
+
+.zk-ruler-tooltip.is-visible {
+  opacity: 1;
+  transform: translateX(0);
+}
+
+html.theme-light .zk-ruler-tooltip {
+  background: rgba(255, 255, 255, 0.96);
+  color: #1b1d22;
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.14);
+}
+
+/* Scannable List Mode Cards */
+.zk-list-area {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 6px 2px 10px;
+  max-height: clamp(360px, 56dvh, 520px);
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.zk-list-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 15px;
+  border-radius: 15px;
+  border: 1px solid var(--zk-border);
+  background: var(--zk-card-bg);
+  cursor: pointer;
+  transition: transform 150ms ease, border-color 180ms ease, background 180ms ease;
+}
+
+.zk-list-row:hover {
+  border-color: var(--zk-accent-border);
+  transform: translateY(-1px);
+}
+
+.zk-list-row.is-wheel-draft {
+  border-style: dashed;
+}
+
+.zk-list-row-title {
+  font-family: 'Newsreader', Georgia, serif;
+  font-size: 16.5px;
+  font-weight: 600;
+  color: var(--zk-ink);
+}
+
+.zk-list-row-excerpt {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--zk-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* Higher-Opacity Calm English-Study Reader Card */
+.ws-obsidian-shell.is-zk-mode .zk-card-reader.is-calm-reader {
+  background: rgba(20, 22, 28, 0.92) !important;
+  border-color: rgba(var(--zk-accent-rgb), 0.24) !important;
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.34);
+}
+
+html.theme-light .ws-obsidian-shell.is-zk-mode .zk-card-reader.is-calm-reader {
+  background: rgba(252, 252, 254, 0.96) !important;
+  border-color: rgba(var(--zk-accent-rgb), 0.22) !important;
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.08);
+}
+
+/* Clickable Inline #Tag Pills & Responsive Mobile Table Scroll */
+.ws-tag-pill.is-clickable {
+  cursor: pointer;
+  border-color: rgba(var(--zk-accent-rgb), 0.32);
+  color: var(--zk-accent-ink);
+  background: rgba(var(--zk-accent-rgb), 0.12);
+  transition: transform 140ms ease, background-color 140ms ease, border-color 140ms ease;
+}
+
+.ws-tag-pill.is-clickable:hover {
+  background: rgba(var(--zk-accent-rgb), 0.22);
+  border-color: var(--zk-accent-hex);
+}
+
+.ws-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  margin: 0.9em 0;
+}
+
+.ws-table-wrap table {
+  margin: 0;
+  min-width: 340px;
+}
+
+/* Admin 6-Color Swatch Grid in Unified Note Popover */
+.zk-color-swatch-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+  padding: 2px 0 4px;
+}
+
+.zk-color-swatch-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 5px 4px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  color: rgba(241, 245, 249, 0.85);
+  font-size: 10.5px;
+  cursor: pointer;
+  transition: all 150ms ease;
+}
+
+.zk-color-swatch-btn.is-active {
+  border-color: var(--zk-accent-hex);
+  background: var(--zk-accent-soft);
+  color: var(--zk-accent-ink);
+  font-weight: 600;
+}
+
+html.theme-light .zk-color-swatch-btn {
+  background: rgba(0, 0, 0, 0.04);
+  border-color: rgba(0, 0, 0, 0.1);
+  color: #1c222e;
+}
+
+.zk-color-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+/* Active state for Grove Focus button */
+.ws-graph-pill-btn.is-active {
+  background: var(--zk-accent-soft) !important;
+  border-color: var(--zk-accent-border) !important;
+  color: var(--zk-accent-ink) !important;
+}
+
+/* Growth Stage Corner Badges (Seed / Sprout / Branch / Canopy) */
+.zk-stage-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1.5px 6px;
+  border-radius: 999px;
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  font-size: 8.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.05);
+  color: rgba(241, 245, 249, 0.68);
+  flex-shrink: 0;
+  line-height: 1.25;
+}
+
+.zk-stage-badge.is-tier-0 {
+  color: rgba(226, 232, 240, 0.72);
+  border-color: rgba(226, 232, 240, 0.22);
+  background: rgba(148, 163, 184, 0.08);
+}
+
+.zk-stage-badge.is-tier-1 {
+  color: #86efac;
+  border-color: rgba(134, 239, 172, 0.28);
+  background: rgba(34, 197, 94, 0.1);
+}
+
+.zk-stage-badge.is-tier-2 {
+  color: #7dd3fc;
+  border-color: rgba(125, 211, 252, 0.3);
+  background: rgba(14, 165, 233, 0.11);
+}
+
+.zk-stage-badge.is-tier-3 {
+  color: var(--zk-accent-ink);
+  border-color: var(--zk-accent-border);
+  background: var(--zk-accent-soft);
+}
+
+html.theme-light .zk-stage-badge {
+  border-color: rgba(15, 23, 42, 0.12);
+  background: rgba(15, 23, 42, 0.04);
+  color: #475569;
+}
+
+html.theme-light .zk-stage-badge.is-tier-1 {
+  color: #15803d;
+  border-color: rgba(22, 163, 74, 0.25);
+  background: rgba(22, 163, 74, 0.08);
+}
+
+html.theme-light .zk-stage-badge.is-tier-2 {
+  color: #0369a1;
+  border-color: rgba(2, 132, 199, 0.26);
+  background: rgba(2, 132, 199, 0.08);
+}
+
+html.theme-light .zk-stage-badge.is-tier-3 {
+  color: var(--zk-accent-ink);
+  border-color: var(--zk-accent-border);
+  background: var(--zk-accent-soft);
+}
+
+/* Admin Grove Preview Card Stage Switcher Bar */
+.ws-graph-stage-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  padding-top: 4px;
+}
+
+.ws-graph-stage-bar.hidden {
+  display: none;
+}
+
+.ws-graph-stage-pill {
+  padding: 2.5px 8px;
+  border-radius: 999px;
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  font-size: 9.5px;
+  letter-spacing: 0.03em;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.05);
+  color: rgba(241, 245, 249, 0.68);
+  cursor: pointer;
+  transition: all 150ms ease;
+}
+
+.ws-graph-stage-pill:hover {
+  border-color: var(--zk-accent-border);
+  color: var(--zk-accent-ink);
+}
+
+.ws-graph-stage-pill.is-inferred {
+  border-style: dashed;
+  border-color: var(--zk-accent-border);
+  color: rgba(241, 245, 249, 0.9);
+}
+
+.ws-graph-stage-pill.is-active {
+  border-color: var(--zk-accent-hex);
+  background: var(--zk-accent-soft);
+  color: var(--zk-accent-ink);
+  font-weight: 600;
+}
+
+html.theme-light .ws-graph-stage-pill {
+  border-color: rgba(15, 23, 42, 0.13);
+  background: rgba(15, 23, 42, 0.04);
+  color: #475569;
+}
+
+html.theme-light .ws-graph-stage-pill.is-inferred {
+  border-color: var(--zk-accent-border);
+  color: #0f172a;
+}
+
+html.theme-light .ws-graph-stage-pill.is-active {
+  border-color: var(--zk-accent-hex);
+  background: var(--zk-accent-soft);
+  color: var(--zk-accent-ink);
+}
+
+@media (max-width: 767px) {
+  .zk-x-dial-shell { height: 70px; }
+  .zk-wheel-stage { height: clamp(310px, 52dvh, 420px) !important; }
+  .zk-list-area { max-height: none; }
 }

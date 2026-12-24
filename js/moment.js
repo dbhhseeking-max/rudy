@@ -2343,7 +2343,8 @@ function buildMomentDetailPageHtml(momentId, allPosts, canonicalTagMap) {
   }
 
   const postNoteIds = getPostLinkedNoteIds(post);
-  const linkedNoteBlock = (!isEditingThis && postNoteIds.length > 0)
+  const hideLockedNotes = typeof isNoteSectionLockedForCurrentUser === 'function' && isNoteSectionLockedForCurrentUser();
+  const linkedNoteBlock = (!isEditingThis && !hideLockedNotes && postNoteIds.length > 0)
     ? buildMomentLinkedNotesBlockHtml(postNoteIds, momentKey, 'detail')
     : '';
   const linkedTrackBlock = (!isEditingThis && post.linkedTrackId)
@@ -3165,7 +3166,8 @@ function buildMomentsFeedHtml() {
         }
 
         const postNoteIds = getPostLinkedNoteIds(post);
-        const linkedNoteBlock = (!isEditingThis && postNoteIds.length > 0)
+        const hideLockedNotes = typeof isNoteSectionLockedForCurrentUser === 'function' && isNoteSectionLockedForCurrentUser();
+        const linkedNoteBlock = (!isEditingThis && !hideLockedNotes && postNoteIds.length > 0)
           ? buildMomentLinkedNotesBlockHtml(postNoteIds, momentKey, 'feed')
           : '';
         const linkedTrackBlock = (!isEditingThis && post.linkedTrackId)
