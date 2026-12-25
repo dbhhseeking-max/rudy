@@ -63,7 +63,7 @@ function ensureSupabaseClient() {
   return supabaseClient;
 }
 
-const SITE_ASSET_VERSION = '20261226-1';
+const SITE_ASSET_VERSION = '20261226-3';
 let wsNeedsAdminVaultRefresh = false;
 let artNeedsAdminCatalogRefresh = false;
 let mentorsNeedsAdminRefresh = false;
@@ -1570,7 +1570,8 @@ function getArtLayoutMode() {
 
 function sanitizeMentorsLayoutMode(val, fallback = DEFAULT_SITE_CONFIG.mentorsLayoutMode) {
   const clean = typeof val === 'string' ? val.trim() : '';
-  return clean === 'path' ? 'path' : (clean === 'gallery' ? 'gallery' : fallback);
+  if (clean === 'rail' || clean === 'gallery' || clean === 'path') return clean;
+  return (fallback === 'rail' || fallback === 'gallery' || fallback === 'path') ? fallback : 'gallery';
 }
 
 function getMentorsGalleryTitle() {
