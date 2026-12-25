@@ -2614,7 +2614,10 @@ async function fetchArtVinylCatalog(force = false) {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
       cache: 'no-store'
     });
-    if (!res.ok) return;
+    if (!res.ok) {
+      hasFetchedArtCatalog = false;
+      return;
+    }
     const data = await res.json();
     if (Array.isArray(data)) {
       artVinylTracks = isAuthorAuthenticated ? data : data.filter(t => t && !t.hidden);
@@ -2641,6 +2644,7 @@ async function fetchArtVinylCatalog(force = false) {
       }
     }
   } catch (err) {
+    hasFetchedArtCatalog = false;
     console.warn('Vinyl catalog sync skipped:', err);
   }
 }

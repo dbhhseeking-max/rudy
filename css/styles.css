@@ -3346,6 +3346,7 @@ html.theme-light .profile-tag-label {
 
 .profile-bio-text {
   margin-top: 2px;
+  white-space: pre-line;
 }
 
 /* Unified One-Screen Stage Folio Box (820px golden reading width across ALL 4 chapters) */
@@ -3373,7 +3374,7 @@ html.theme-light .profile-tag-label {
 
   body.is-stage-fixed-height #reader-folio {
     height: var(--stage-folio-height);
-    overflow: hidden;
+    overflow: visible;
   }
 
   body.is-stage-fixed-height #ws-obsidian-root.ws-obsidian-shell.is-zk-mode,
@@ -3399,7 +3400,7 @@ html.theme-light .profile-tag-label {
   }
 
   body.is-stage-fixed-height .zk-x-dial-shell {
-    height: 68px;
+    height: 78px;
   }
 
   body.is-stage-fixed-height .zk-wheel-stage,
@@ -8730,9 +8731,13 @@ html.theme-light .ws-obsidian-shell.is-zk-mode .zk-wheel-card.is-wheel-center {
 .zk-sound-popover {
   position: absolute;
   top: calc(100% + 8px);
-  left: 0;
+  left: auto;
+  right: 0;
   z-index: 95;
-  width: 248px;
+  width: min(264px, calc(100vw - 40px));
+  max-height: min(460px, calc(100dvh - 185px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 10px;
   border-radius: 18px;
   background: rgba(20, 24, 32, 0.9);
@@ -8979,8 +8984,8 @@ html.theme-light .zk-sound-btn-ghost {
 @media (max-width: 639px) {
   .zk-sound-popover {
     left: auto;
-    right: -42px;
-    width: 236px;
+    right: -24px;
+    width: min(252px, calc(100vw - 28px));
   }
 }
 
@@ -11102,7 +11107,7 @@ html.theme-light .art-sleeve-fallback span {
   }
 
   body.is-wheel-screen-lock .zk-x-dial-shell {
-    height: 62px;
+    height: 70px;
   }
 
   body.is-wheel-screen-lock .zk-wheel-stage,
@@ -11333,6 +11338,8 @@ html.theme-light {
   flex-direction: column;
   gap: 9px;
   padding: 11px 13px;
+  max-height: min(240px, 38dvh);
+  overflow-y: auto;
   border-radius: 16px;
   border: 1px solid var(--zk-border);
   background: var(--zk-surface);
@@ -11363,27 +11370,29 @@ html.theme-light {
   cursor: grabbing;
 }
 
-.zk-xy-beam-h {
+.zk-xy-arc-svg {
   position: absolute;
   left: 0;
   right: 0;
-  top: 50px;
-  height: 1px;
+  top: 34px;
+  width: 100%;
+  height: 44px;
   pointer-events: none;
   z-index: 2;
-  background: linear-gradient(90deg, transparent 4%, rgba(var(--zk-accent-rgb), 0.24) 50%, transparent 96%);
-  transition: background 800ms ease, box-shadow 260ms ease, opacity 260ms ease;
+  color: var(--zk-accent-hex);
+  opacity: 0.72;
+  transition: color 800ms ease, filter 260ms ease, opacity 260ms ease;
 }
 
-.zk-xy-free-stage.is-x-pulsing .zk-xy-beam-h {
-  background: linear-gradient(90deg, transparent 0%, var(--zk-accent-hex) 50%, transparent 100%) !important;
-  box-shadow: 0 0 12px rgba(var(--zk-accent-rgb), 0.62);
+.zk-xy-free-stage.is-x-pulsing .zk-xy-arc-svg {
+  opacity: 1;
+  filter: drop-shadow(0 0 8px rgba(var(--zk-accent-rgb), 0.75));
 }
 
 /* Horizontal Astrolabe X-Axis Tag Dial */
 .zk-x-dial-shell {
   position: relative;
-  height: 76px;
+  height: 82px;
   overflow: hidden;
   z-index: 15;
   background: radial-gradient(ellipse at 50% 0%, rgba(var(--zk-accent-rgb), 0.14) 0%, transparent 66%);
@@ -12100,6 +12109,6 @@ html.theme-light .profile-bento-feature-card .text-white\/35 {
   #reader-folio {
     border-radius: 22px;
   }
-  .zk-x-dial-shell { height: 62px; }
+  .zk-x-dial-shell { height: 70px; }
   .zk-list-area { max-height: none; }
 }

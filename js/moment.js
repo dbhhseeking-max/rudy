@@ -3849,6 +3849,9 @@ async function fetchLiveMoments() {
       fetchMomentCommentsForKeys(liveMomentsPosts.map(p => String(p.dbId)).filter(Boolean));
     }
   } catch (err) {
+    if (!Array.isArray(liveMomentsPosts) || liveMomentsPosts.length === 0) {
+      hasStartedMomentsFetch = false;
+    }
     console.warn('Live moments sync skipped:', err);
   } finally {
     hasFetchedLiveMoments = true;

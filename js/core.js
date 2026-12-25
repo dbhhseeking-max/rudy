@@ -63,7 +63,8 @@ function ensureSupabaseClient() {
   return supabaseClient;
 }
 
-const SITE_ASSET_VERSION = '20261224-7';
+const SITE_ASSET_VERSION = '20261225-1';
+let wsNeedsAdminVaultRefresh = false;
 
 function wrapWheelIndex(idx, total) {
   if (!total || total <= 0) return 0;
@@ -970,8 +971,12 @@ async function fetchProfileHeatmapMomentsIndex(forceRefresh = false) {
       if (typeof refreshProfileHeatmapIfVisible === 'function') {
         refreshProfileHeatmapIfVisible();
       }
+    } else {
+      hasStartedHeatmapIndexFetch = false;
     }
-  } catch (_e) {}
+  } catch (_e) {
+    hasStartedHeatmapIndexFetch = false;
+  }
 }
 
 /**
@@ -1154,6 +1159,7 @@ async function handleAuthorLoginSubmit(event) {
       statusEl.className = 'font-mono-code text-[11px] text-rose-400 min-h-[16px]';
     } else {
       isAuthorAuthenticated = true;
+      wsNeedsAdminVaultRefresh = true;
       if (typeof syncButterflyBubbleUi === 'function') syncButterflyBubbleUi();
       if (typeof syncNoteLockStateUi === 'function') syncNoteLockStateUi();
       document.getElementById('author-password-input').value = '';
@@ -1197,6 +1203,9 @@ async function handleAuthorLogout() {
     localStorage.removeItem(vaultKey);
   } catch (_e) {}
   if (typeof wsVault !== 'undefined') wsVault = null;
+  if (typeof wsHasFetchedCloudVault !== 'undefined') wsHasFetchedCloudVault = false;
+  if (typeof wsHasSyncedRealCloudVault !== 'undefined') wsHasSyncedRealCloudVault = false;
+  wsNeedsAdminVaultRefresh = false;
   if (typeof fetchProfileHeatmapMomentsIndex === 'function') fetchProfileHeatmapMomentsIndex(true);
   if (typeof fetchLiveMoments === 'function') await fetchLiveMoments();
   if (typeof wsFetchVaultFromR2 === 'function') await wsFetchVaultFromR2(true);
@@ -1220,6 +1229,7 @@ async function initSupabaseSession() {
     if (!client) return;
     const { data } = await client.auth.getSession();
     isAuthorAuthenticated = Boolean(data && data.session);
+    if (isAuthorAuthenticated) wsNeedsAdminVaultRefresh = true;
     if (typeof syncButterflyBubbleUi === 'function') syncButterflyBubbleUi();
     if (typeof syncNoteLockStateUi === 'function') syncNoteLockStateUi();
     if (isAuthorAuthenticated) {

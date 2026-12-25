@@ -853,6 +853,17 @@ function renderAdminSettingsModalBody() {
               class="admin-pill-btn is-accent shrink-0"
             >${isFullBackupRunning ? 'Packing...' : 'Download .zip'}</button>
           </div>
+          <div class="admin-group-row">
+            <div class="min-w-0">
+              <span class="admin-row-title">Restore Previous Notes Snapshot</span>
+              <span class="admin-row-sub">Recover notes from automatic R2 backup (work-notes-vault.prev.json)</span>
+            </div>
+            <button
+              type="button"
+              onclick="handleRestoreNotesBackupFromSettings()"
+              class="admin-pill-btn is-subtle shrink-0"
+            >♻ Restore</button>
+          </div>
         </div>
       </div>
     `;
@@ -2673,4 +2684,14 @@ async function handleSelectProfilePinnedVinyl(trackId) {
 async function handleSelectProfilePinnedNote(noteId) {
   if (!isAuthorAuthenticated) return;
   await persistProfileConfigChange({ profilePinnedNoteId: String(noteId || '').trim().slice(0, 80) }, 'Updated pinned note');
+}
+
+async function handleRestoreNotesBackupFromSettings() {
+  if (!isAuthorAuthenticated) return;
+  if (typeof loadFeatureModule === 'function') {
+    await loadFeatureModule('work').catch(() => {});
+  }
+  if (typeof wsRestoreVaultFromCloudBackup === 'function') {
+    await wsRestoreVaultFromCloudBackup();
+  }
 }

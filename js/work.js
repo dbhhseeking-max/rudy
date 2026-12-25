@@ -43,6 +43,17 @@ function wsSetThemeMode(mode) {
 
 let wsVault = null;
 let wsHasFetchedCloudVault = false;
+let wsHasSyncedRealCloudVault = false;
+let wsCloudFetchInFlight = false;
+const WS_LEGACY_SEED_IDS = new Set(['ws-n-welcome', 'ws-n-hub', 'ws-n-rhythm', 'ws-n-recall']);
+
+function wsIsLegacySeedNotes(notes) {
+  return Boolean(
+    Array.isArray(notes) &&
+    notes.length > 0 &&
+    notes.every(n => n && WS_LEGACY_SEED_IDS.has(String(n.id || '')))
+  );
+}
 let wsLocalSaveTimer = null;
 let wsCloudSyncTimer = null;
 let wsVaultDirtyForCloud = false;
@@ -1636,6 +1647,11 @@ function zkApplyXDialTransforms(triggerDetent = true) {
     zkXLastDetent = centerIdx;
   }
 
+  const isCompact = window.innerWidth < 640;
+  const xSpacing = isCompact ? 92 : ZK_X_SPACING;
+  const dropCoeff = isCompact ? 4.4 : 5.8;
+  const rotCoeff = isCompact ? 3.4 : 4.2;
+
   items.forEach(el => {
     const idx = Number(el.getAttribute('data-xidx'));
     const d = canLoop ? wrapWheelDelta(idx - zkXPos, total) : (idx - zkXPos);
@@ -1646,9 +1662,9 @@ function zkApplyXDialTransforms(triggerDetent = true) {
       el.style.pointerEvents = 'none';
       return;
     }
-    const tx = d * ZK_X_SPACING;
-    const ty = absD * absD * 3.1;
-    const rot = d * 2.2;
+    const tx = d * xSpacing;
+    const ty = absD * absD * dropCoeff;
+    const rot = d * rotCoeff;
     const scale = Math.max(0.76, 1 - absD * 0.085);
     const op = absD < 0.35 ? 1 : Math.max(0.16, 0.86 - absD * 0.22);
     el.style.visibility = 'visible';
@@ -1669,9 +1685,12 @@ function zkApplyXDialTransforms(triggerDetent = true) {
     const isAct = canLoop
       ? Math.abs(wrapWheelDelta(p - centerIdx, total)) < 0.01
       : Math.abs(p - centerIdx) < 0.01;
+    const tx = d * xSpacing;
+    const ty = absD * absD * dropCoeff;
+    const rot = d * rotCoeff;
     const baseOp = tk.classList.contains('is-major') ? 0.72 : 0.32;
     tk.style.opacity = isAct ? '1' : Math.max(0.08, baseOp - absD * 0.12).toFixed(2);
-    tk.style.transform = `translate3d(calc(-50% + ${(d * ZK_X_SPACING).toFixed(1)}px), 0, 0)`;
+    tk.style.transform = `translate3d(calc(-50% + ${tx.toFixed(1)}px), ${ty.toFixed(1)}px, 0) rotate(${rot.toFixed(1)}deg)`;
     tk.classList.toggle('is-active', isAct);
   });
 }
@@ -3068,7 +3087,18 @@ function zkBuildDynamicBodyHtml(vault, canEdit) {
   return `
     <div id="zk-all-tags-popover-host">${zkBuildAllTagsPopoverHtml(vault, canEdit)}</div>
     <div id="zk-xy-free-stage" class="zk-xy-free-stage ${zkViewMode === 'list' ? 'is-list-mode' : ''}">
-      <span class="zk-xy-beam-h" aria-hidden="true"></span>
+      <svg class="zk-xy-arc-svg" viewBox="0 0 800 48" preserveAspectRatio="none" aria-hidden="true">
+        <defs>
+          <linearGradient id="zk-arc-grad" x1="0%" y1="0%" x2="100%" y2="0%">
+            <stop offset="0%" stop-color="currentColor" stop-opacity="0" />
+            <stop offset="18%" stop-color="currentColor" stop-opacity="0.34" />
+            <stop offset="50%" stop-color="currentColor" stop-opacity="0.72" />
+            <stop offset="82%" stop-color="currentColor" stop-opacity="0.34" />
+            <stop offset="100%" stop-color="currentColor" stop-opacity="0" />
+          </linearGradient>
+        </defs>
+        <path d="M 24 44 Q 400 4 776 44" fill="none" stroke="url(#zk-arc-grad)" stroke-width="1.35" />
+      </svg>
       ${zkBuildXDialHtml(stops)}
       <div id="zk-y-axis-host">${zkBuildYAxisAreaHtml(vault, canEdit, 0)}</div>
     </div>
@@ -3248,6 +3278,9 @@ function wsBuildZettelkastenHtml(vault, canEdit) {
                     <button type="button" onclick="zkAdminToggleLockNoteSection()" class="zk-sound-option ${isNoteLockedCfg ? 'is-active' : ''}">
                       <span>${isNoteLockedCfg ? '🔒 Locked (Visitors Hidden)' : '👁 Public (Visible)'}</span>
                     </button>
+                    <button type="button" onclick="wsRestoreVaultFromCloudBackup()" class="zk-sound-option">
+                      <span>♻ Restore Previous Notes</span>
+                    </button>
                   </div>
 
                   <div class="zk-sound-divider"></div>
@@ -3309,53 +3342,12 @@ function wsBuildZettelkastenHtml(vault, canEdit) {
 }
 
 function wsCreateDefaultVault() {
-  const now = Date.now();
-  const fRough = 'ws-f-rough';
-  const fSource = 'ws-f-source';
-  const fPerm = 'ws-f-perm';
   return {
-    folders: [
-      { id: fRough, name: '00_Rough Idea', collapsed: false },
-      { id: fSource, name: '10_Source Note', collapsed: false },
-      { id: fPerm, name: '20_Permanent Note', collapsed: false }
-    ],
-    notes: [
-      {
-        id: 'ws-n-welcome',
-        title: 'Welcome to Notes',
-        folderId: null,
-        bookmarked: true,
-        updatedAt: now,
-        content: `# Welcome to Rudy's Markdown Vault\n\nThis is an **Obsidian-inspired** Markdown workspace for English learning, thinking models, and math notes.\n\n## Highlights\n- Type \`[[\` to link connected notes, such as [[English Learning Hub]] or [[Active Recall]].\n- Embed external **images**, **videos** (MP4, YouTube, Vimeo, Bilibili), **audio**, and **webpages** directly inside Markdown.\n- Click the **Graph** button in the left ribbon to watch every note turn into a golden butterfly and form the knowledge constellation.\n\n> [!tip] Quick Embed Syntax\n> - Image: \`![Caption](https://example.com/photo.jpg)\`\n> - Video: \`@[video](https://youtu.be/VIDEO_ID)\` or \`![Clip](https://example.com/clip.mp4)\`\n> - Audio: \`@[audio|Track Title](https://example.com/audio.mp3)\`\n> - Webpage: \`@[web|460](https://example.com)\`\n\n- [x] Organize notes with folders and bookmarks\n- [x] Connect ideas with [[Sentence Rhythm]]\n- [ ] Explore the Butterfly Graph View\n`
-      },
-      {
-        id: 'ws-n-hub',
-        title: 'English Learning Hub',
-        folderId: fPerm,
-        bookmarked: true,
-        updatedAt: now - 60000,
-        content: `# English Learning Hub\n\nFluency grows when expressions are connected into a living network rather than memorized as isolated word lists.\n\n## Core Pillars\n1. Use [[Sentence Rhythm]] to master natural chunks and cadence.\n2. Practice [[Active Recall]] instead of passive re-reading.\n3. Return to [[Welcome to Notes]] for workspace tips.\n\n#english #moc`
-      },
-      {
-        id: 'ws-n-rhythm',
-        title: 'Sentence Rhythm',
-        folderId: fSource,
-        bookmarked: false,
-        updatedAt: now - 120000,
-        content: `# Sentence Rhythm\n\n> "To cut a long story short, consistency beats intensity every single time."\n\n## Key Patterns\n- **Discourse markers**: \`To cut a long story short\`, \`That being said\`\n- **Parallel structure**: ==consistency beats intensity==\n\nRelated: [[English Learning Hub]] · [[Active Recall]]\n\n#chunking #speaking`
-      },
-      {
-        id: 'ws-n-recall',
-        title: 'Active Recall',
-        folderId: fRough,
-        bookmarked: false,
-        updatedAt: now - 180000,
-        content: `# Active Recall\n\nClose the book and explain the concept in your own words before checking the source.\n\n- Pair with [[English Learning Hub]]: write 3 original sentences using today's chunks.\n- Review patterns inside [[Sentence Rhythm]].\n\n#learning #memory`
-      }
-    ],
-    openTabIds: ['ws-n-welcome'],
-    activeNoteId: 'ws-n-welcome',
-    mode: 'preview',
+    folders: [],
+    notes: [],
+    openTabIds: [],
+    activeNoteId: null,
+    mode: 'edit',
     sidebarTab: 'files',
     sidebarOpen: true,
     sortOrder: 'manual',
@@ -3396,6 +3388,9 @@ function wsLoadVault() {
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && Array.isArray(parsed.notes) && Array.isArray(parsed.folders)) {
+        if (wsIsLegacySeedNotes(parsed.notes)) {
+          try { localStorage.removeItem(WS_VAULT_STORAGE_KEY); } catch (_rm) {}
+        } else {
         wsVault = parsed;
         wsVault.folders = wsVault.folders.map(f => ({
           ...f,
@@ -3421,6 +3416,7 @@ function wsLoadVault() {
         }
         if (typeof wsVault.searchQuery !== 'string') wsVault.searchQuery = '';
         return wsVault;
+        }
       }
     }
   } catch (_err) {}
@@ -3518,7 +3514,8 @@ function wsApplyPendingDeepLinkIfAny() {
 }
 
 async function wsFetchVaultFromR2(force = false) {
-  wsHasFetchedCloudVault = true;
+  if (wsCloudFetchInFlight && !force) return;
+  wsCloudFetchInFlight = true;
   wsLoadVault();
   try {
     const token = typeof getAuthorAccessTokenSafe === 'function' ? await getAuthorAccessTokenSafe() : '';
@@ -3526,12 +3523,27 @@ async function wsFetchVaultFromR2(force = false) {
       headers: token ? { Authorization: `Bearer ${token}` } : {},
       cache: 'no-store'
     });
-    if (!res.ok) return;
+    if (!res.ok) {
+      wsHasFetchedCloudVault = false;
+      return;
+    }
     const data = await res.json();
-    if (wsVaultDirtyForCloud) return;
+    if (data && data.locked === true) {
+      if (typeof isAuthorAuthenticated !== 'undefined' && isAuthorAuthenticated) {
+        wsHasFetchedCloudVault = false;
+      } else {
+        wsHasFetchedCloudVault = true;
+      }
+      return;
+    }
+    if (wsVaultDirtyForCloud && !force) return;
     if (data && Array.isArray(data.notes) && Array.isArray(data.folders)) {
-      // Only overwrite local default seed if R2 actually holds saved notes/folders
-      if (data.notes.length > 0 || data.folders.length > 0 || force) {
+      wsHasFetchedCloudVault = true;
+      wsHasSyncedRealCloudVault = true;
+      if (token && typeof wsNeedsAdminVaultRefresh !== 'undefined') {
+        wsNeedsAdminVaultRefresh = false;
+      }
+      if (data.notes.length > 0 || data.folders.length > 0 || force || wsIsLegacySeedNotes(wsVault.notes)) {
         wsVault.folders = data.folders.map(f => ({
           id: f.id,
           name: f.name || 'Untitled Folder',
@@ -3583,12 +3595,99 @@ async function wsFetchVaultFromR2(force = false) {
       }
     }
   } catch (err) {
+    wsHasFetchedCloudVault = false;
     console.warn('Cloud vault sync skipped:', err);
+  } finally {
+    wsCloudFetchInFlight = false;
+  }
+}
+
+async function wsRestoreVaultFromCloudBackup() {
+  if (!wsCanEditVault()) return;
+  const token = typeof getAuthorAccessTokenSafe === 'function' ? await getAuthorAccessTokenSafe() : '';
+  if (!token) {
+    alert('Please sign in as Admin first.');
+    return;
+  }
+  try {
+    const checkRes = await fetch(`${R2_UPLOAD_ENDPOINT}/work-notes-backup`, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: 'no-store'
+    });
+    const info = await checkRes.json().catch(() => ({}));
+    if (!checkRes.ok || !info.ok) {
+      alert(`Backup check failed: ${info.error || 'Deploy latest worker.js first'}`);
+      return;
+    }
+    if (!info.exists || info.noteCount === 0) {
+      alert('No previous R2 snapshot was found (work-notes-vault.prev.json). If you exported a local .zip backup before, you can restore from it.');
+      return;
+    }
+    if (info.isLegacySeed) {
+      alert('The previous R2 snapshot also contains only legacy sample notes. Please check your local .zip backup or Cloudflare R2 dashboard.');
+      return;
+    }
+    const preview = Array.isArray(info.sampleTitles) && info.sampleTitles.length > 0
+      ? info.sampleTitles.map(t => `• ${t}`).join('\n')
+      : '';
+    const ok = confirm(`Found ${info.noteCount} note(s) and ${info.folderCount || 0} folder(s) in previous R2 backup:\n\n${preview}\n\nRestore now and replace the current vault?`);
+    if (!ok) return;
+
+    const restoreRes = await fetch(`${R2_UPLOAD_ENDPOINT}/work-notes-restore`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` }
+    });
+    const restored = await restoreRes.json().catch(() => ({}));
+    if (!restoreRes.ok || !restored.ok || !restored.vault) {
+      alert(`Restore failed: ${restored.error || 'Unknown error'}`);
+      return;
+    }
+    wsVault.folders = (restored.vault.folders || []).map(f => ({
+      id: f.id,
+      name: f.name || 'Untitled Folder',
+      collapsed: Boolean(f.collapsed),
+      hidden: Boolean(f.hidden)
+    }));
+    wsVault.notes = (restored.vault.notes || []).map(n => {
+      const isHidden = Boolean(n.hidden || n.isDraft);
+      return {
+        id: n.id,
+        zettelId: typeof n.zettelId === 'string' ? n.zettelId.trim() : '',
+        zettelType: wsNormalizeZettelType(n.zettelType),
+        growthStage: wsNormalizeGrowthStage(n.growthStage),
+        source: typeof n.source === 'string' ? n.source.trim() : '',
+        hidden: isHidden,
+        isDraft: isHidden,
+        title: n.title || 'Untitled',
+        folderId: n.folderId || null,
+        bookmarked: Boolean(n.bookmarked),
+        updatedAt: n.updatedAt || Date.now(),
+        content: typeof n.content === 'string' ? n.content : ''
+      };
+    });
+    wsHasFetchedCloudVault = true;
+    wsHasSyncedRealCloudVault = true;
+    wsVaultDirtyForCloud = false;
+    zkOpenDrawerId = '__all__';
+    zkActiveCardId = null;
+    zkPeekedCardId = null;
+    zkSoundMenuOpen = false;
+    wsSaveLocalCacheOnly();
+    wsRenderWorkspace({ resetContentScroll: true });
+    if (typeof refreshProfileRightBentoWidget === 'function') refreshProfileRightBentoWidget();
+    alert(`✓ Restored ${restored.restoredCount} note(s) from R2 backup!`);
+  } catch (err) {
+    alert(`Restore error: ${err.message || err}`);
   }
 }
 
 async function wsPushVaultToR2(useKeepalive = false) {
   if (!wsCanEditVault() || !wsVault) return;
+  if (!wsHasSyncedRealCloudVault || wsIsLegacySeedNotes(wsVault.notes)) {
+    wsCloudSyncState = 'SYNC PAUSED';
+    wsUpdateCloudSyncBadge();
+    return;
+  }
   const client = typeof ensureSupabaseClient === 'function' ? ensureSupabaseClient() : null;
   if (!client) return;
   try {
@@ -3789,8 +3888,8 @@ function initWorkStudyWorkspace() {
     wsMobileSidebarInitialized = true;
     wsVault.sidebarOpen = false;
   }
-  if (!wsHasFetchedCloudVault) {
-    wsFetchVaultFromR2();
+  if (!wsHasFetchedCloudVault || (wsCanEditVault() && typeof wsNeedsAdminVaultRefresh !== 'undefined' && wsNeedsAdminVaultRefresh)) {
+    wsFetchVaultFromR2(true);
   }
   wsBindGlobalEventsOnce();
   wsRenderWorkspace({ resetContentScroll: true });
