@@ -169,9 +169,9 @@ function buildProfileHtml() {
         <div id="profile-rudy-avatar-core" class="profile-avatar-clean select-none">
           <button
             type="button"
-            onclick="openFriendsSkyFromProfileLazy(event)"
-            title="Enter Rudy's Friend List"
-            aria-label="Enter Rudy's Friend List"
+            onclick="openMentorsGalleryFromProfileLazy(event)"
+            title="Enter ${escapeHtmlSafely(typeof getMentorsGalleryTitle === 'function' ? getMentorsGalleryTitle() : 'Guiding Lights')}"
+            aria-label="Enter ${escapeHtmlSafely(typeof getMentorsGalleryTitle === 'function' ? getMentorsGalleryTitle() : 'Guiding Lights')}"
             class="profile-avatar-clean-btn group"
           >
             <img
@@ -676,9 +676,9 @@ function renderAdminSettingsModalBody() {
           <span class="admin-quick-icon">🖼</span>
           <span>Avatar</span>
         </button>
-        <button type="button" onclick="closeAdminSettingsModal(); openFriendsSkyFromProfileLazy();" class="admin-quick-btn">
+        <button type="button" onclick="closeAdminSettingsModal(); openMentorsGalleryFromProfileLazy();" class="admin-quick-btn">
           <span class="admin-quick-icon">✦</span>
-          <span>Friends</span>
+          <span>${escapeHtmlSafely(typeof getMentorsGalleryTitle === 'function' ? getMentorsGalleryTitle() : 'Mentors')}</span>
         </button>
         <button type="button" onclick="closeAdminSettingsModal(); openVisitorLogsModal();" class="admin-quick-btn">
           <span class="admin-quick-icon">◎</span>
@@ -798,7 +798,7 @@ function renderAdminSettingsModalBody() {
           <div class="admin-group-row">
             <div class="min-w-0">
               <span class="admin-row-title">Backfill Legacy Moments Media</span>
-              <span id="legacy-media-opt-status" class="admin-row-sub">${escapeHtmlSafely(legacyOptimizerStatusText || 'Compress large old photos to WebP &amp; capture old video posters')}</span>
+              <span id="legacy-media-opt-status" class="admin-row-sub">${escapeHtmlSafely(legacyOptimizerStatusText || 'Compress large old photos to WebP & capture old video posters')}</span>
             </div>
             <button
               id="legacy-media-opt-btn"
@@ -817,7 +817,7 @@ function renderAdminSettingsModalBody() {
           <div class="admin-group-row">
             <div class="min-w-0">
               <span class="admin-row-title">Cloud Snapshot to GitHub Vault</span>
-              <span id="cloud-backup-status" class="admin-row-sub">${escapeHtmlSafely(cloudBackupStatusText || 'Save Notes, Moments, Art &amp; Friends Circle to private rudy-vault/backups/')}</span>
+              <span id="cloud-backup-status" class="admin-row-sub">${escapeHtmlSafely(cloudBackupStatusText || 'Save Notes, Moments, Art & Friends Circle to private rudy-vault/backups/')}</span>
             </div>
             <button
               id="cloud-backup-btn"
@@ -830,7 +830,7 @@ function renderAdminSettingsModalBody() {
           <div class="admin-group-row">
             <div class="min-w-0">
               <span class="admin-row-title">Text &amp; Catalogs Emergency Archive (.zip)</span>
-              <span id="full-backup-status" class="admin-row-sub">${escapeHtmlSafely(fullBackupStatusText || 'Instant export of all Notes, Moments, Comments, Art, Friends &amp; Config')}</span>
+              <span id="full-backup-status" class="admin-row-sub">${escapeHtmlSafely(fullBackupStatusText || 'Instant export of all Notes, Moments, Comments, Art, Mentors & Config')}</span>
             </div>
             <button
               id="full-backup-btn"
@@ -843,7 +843,7 @@ function renderAdminSettingsModalBody() {
           <div class="admin-group-row">
             <div class="min-w-0">
               <span class="admin-row-title">Restore from Backup File (.json / .zip)</span>
-              <span id="backup-restore-status" class="admin-row-sub">${escapeHtmlSafely(backupRestoreStatusText || 'Safely restore Notes, Art catalog, or missing Moments &amp; Comments')}</span>
+              <span id="backup-restore-status" class="admin-row-sub">${escapeHtmlSafely(backupRestoreStatusText || 'Safely restore Notes, Art catalog, or missing Moments & Comments')}</span>
             </div>
             <input
               id="site-backup-restore-input"
@@ -1393,8 +1393,8 @@ async function handleRudyAvatarFileChange(event) {
     renderChapterContent('profile');
     setTimeout(() => syncButterflyToCloseButton(false), 60);
   }
-  if (typeof isFriendsSkyOpen !== 'undefined' && isFriendsSkyOpen && typeof renderFriendsSkyStage === 'function') {
-    renderFriendsSkyStage(false);
+  if (typeof isMentorsGalleryOpen !== 'undefined' && isMentorsGalleryOpen && typeof renderMentorsGalleryStage === 'function') {
+    renderMentorsGalleryStage();
   }
 }
 
@@ -1883,15 +1883,15 @@ async function handleRunFullSiteBackupZip() {
       console.warn('Supabase backup fetch warning:', sbErr);
     }
 
-    setStatus('Fetching Art vinyl, Profile, Friends & Private...');
+    setStatus('Fetching Art vinyl, Profile, Mentors & Private...');
     let artTracks = [];
     let siteCfg = typeof siteConfig !== 'undefined' && siteConfig ? siteConfig : {};
-    let friendsData = [];
+    let mentorsData = [];
     let privateFriendsJson = null;
-    const [aRes, cRes, fRes, pRes] = await Promise.all([
+    const [aRes, cRes, mRes, pRes] = await Promise.all([
       fetch(`${R2_UPLOAD_ENDPOINT}/art-music`, { headers: authHeaders, cache: 'no-store' }).catch(() => null),
       fetch(`${R2_UPLOAD_ENDPOINT}/site-config`, { cache: 'no-store' }).catch(() => null),
-      fetch(`${R2_UPLOAD_ENDPOINT}/friends`, { headers: authHeaders, cache: 'no-store' }).catch(() => null),
+      fetch(`${R2_UPLOAD_ENDPOINT}/mentors`, { headers: authHeaders, cache: 'no-store' }).catch(() => null),
       accessToken
         ? fetch(`${R2_UPLOAD_ENDPOINT}/private-space?space=friends`, { headers: authHeaders, cache: 'no-store' }).catch(() => null)
         : Promise.resolve(null)
@@ -1901,7 +1901,7 @@ async function handleRunFullSiteBackupZip() {
       artTracks = Array.isArray(ad) ? ad : (Array.isArray(ad && ad.tracks) ? ad.tracks : []);
     }
     if (cRes && cRes.ok) siteCfg = await cRes.json().catch(() => siteCfg);
-    if (fRes && fRes.ok) friendsData = await fRes.json().catch(() => friendsData);
+    if (mRes && mRes.ok) mentorsData = await mRes.json().catch(() => mentorsData);
     if (pRes && pRes.ok) privateFriendsJson = await pRes.json().catch(() => null);
 
     const entries = [];
@@ -1950,6 +1950,7 @@ async function handleRunFullSiteBackupZip() {
       if (m.location) momentsMdLines.push(`**Tags:** ${m.location}`);
       if (m.linked_note_id) momentsMdLines.push(`**Linked Note(s):** ${m.linked_note_id}`);
       if (m.linked_track_id) momentsMdLines.push(`**Linked Track:** ${m.linked_track_id}`);
+      if (m.linked_mentor_id) momentsMdLines.push(`**Linked Mentor:** ${m.linked_mentor_id}`);
       momentsMdLines.push('');
       if (m.content) momentsMdLines.push(m.content, '');
       if (Array.isArray(m.media_urls) && m.media_urls.length > 0) {
@@ -1984,9 +1985,24 @@ async function handleRunFullSiteBackupZip() {
     entries.push({ path: 'art/playlist.md', content: artMdLines.join('\n') });
     entries.push({ path: 'art/art-music-catalog.json', content: JSON.stringify(artTracks, null, 2) });
 
-    // 4. Profile, Friends & Private Friends Circle
+    // 4. Profile, Mentors & Private Friends Circle
     entries.push({ path: 'profile/site-config.json', content: JSON.stringify(siteCfg, null, 2) });
-    entries.push({ path: 'profile/friends.json', content: JSON.stringify(friendsData, null, 2) });
+    entries.push({ path: 'mentors/mentors-list.json', content: JSON.stringify(mentorsData, null, 2) });
+    const mentorsMdLines = ['# Mentors Gallery Archive', '', `Total Mentors: ${Array.isArray(mentorsData) ? mentorsData.length : 0}`, ''];
+    for (const mt of (Array.isArray(mentorsData) ? mentorsData : [])) {
+      mentorsMdLines.push(`## ${mt.name || 'Unnamed'}${mt.hidden ? ' [HIDDEN]' : ''}`);
+      if (mt.epithet) mentorsMdLines.push(`*${mt.epithet}*`);
+      if (mt.discovered) mentorsMdLines.push(`- Year: ${mt.discovered}`);
+      if (mt.workTitle) mentorsMdLines.push(`- Greatest Research: **${mt.workTitle}**`);
+      if (mt.workDesc) mentorsMdLines.push(`  ${mt.workDesc}`);
+      if (Array.isArray(mt.linkedNoteIds) && mt.linkedNoteIds.length > 0) {
+        mentorsMdLines.push(`- Linked Notes: ${mt.linkedNoteIds.join(', ')}`);
+      }
+      if (mt.bio) mentorsMdLines.push('', mt.bio);
+      if (mt.takeaway) mentorsMdLines.push('', `> ${mt.takeaway}`);
+      mentorsMdLines.push('', '---', '');
+    }
+    entries.push({ path: 'mentors/mentors.md', content: mentorsMdLines.join('\n') });
     if (privateFriendsJson) {
       entries.push({ path: 'private/friends-circle.json', content: JSON.stringify(privateFriendsJson, null, 2) });
     }
@@ -2005,10 +2021,7 @@ async function handleRunFullSiteBackupZip() {
         '',
         'How to restore:',
         '  Open Admin Settings -> Appearance -> Site Backup & Recovery -> Choose File',
-        '  Select this .zip (or any extracted .json file inside it).',
-        '',
-        'To download EVERY original song (.mp3/.wav), cover, photo, and video to your Mac:',
-        '  Double-click "双击一键备份全站.command" in your local blog folder.'
+        '  Select this .zip (or any extracted .json file inside it).'
       ].join('\n')
     });
 
@@ -2198,6 +2211,7 @@ async function handleImportSiteBackupFile(event) {
           likes_count: Number(r.likes_count) || 0,
           linked_note_id: r.linked_note_id || null,
           linked_track_id: r.linked_track_id || null,
+          linked_mentor_id: r.linked_mentor_id || null,
           is_hidden: Boolean(r.is_hidden),
           created_at: r.created_at || new Date().toISOString()
         }));

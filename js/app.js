@@ -80,8 +80,9 @@ function parseRouteFromHash() {
   if (head === 'shelf') {
     return { view: 'shelf' };
   }
-  if (head === 'friends') {
-    return { view: 'friends' };
+  if (head === 'mentors') {
+    const subId = parts.slice(1).join('/');
+    return { view: 'mentors', mentorId: subId ? decodeURIComponent(subId) : '' };
   }
   if (['profile', 'work', 'moment', 'art'].includes(head)) {
     const subId = parts.slice(1).join('/');
@@ -95,8 +96,17 @@ function parseRouteFromHash() {
 }
 
 function updateDocumentTitle() {
-  if (typeof isFriendsSkyOpen !== 'undefined' && isFriendsSkyOpen) {
-    document.title = 'Friend List · Rudy — StudyEnglishWith.me';
+  if (typeof activeMentorDetailId !== 'undefined' && activeMentorDetailId && typeof mentorsList !== 'undefined' && Array.isArray(mentorsList)) {
+    const m = mentorsList.find(x => String(x.id) === String(activeMentorDetailId));
+    if (m && m.name && (!m.hidden || isAuthorAuthenticated)) {
+      const gTitle = typeof getMentorsGalleryTitle === 'function' ? getMentorsGalleryTitle() : 'Guiding Lights';
+      document.title = `${m.name} · ${gTitle} — StudyEnglishWith.me`;
+      return;
+    }
+  }
+  if (typeof isMentorsGalleryOpen !== 'undefined' && isMentorsGalleryOpen) {
+    const gTitle = typeof getMentorsGalleryTitle === 'function' ? getMentorsGalleryTitle() : 'Guiding Lights';
+    document.title = `${gTitle} · Rudy — StudyEnglishWith.me`;
     return;
   }
   if (currentView !== 'chapter' || !activeBookId) {
@@ -128,8 +138,10 @@ function updateDocumentTitle() {
 function syncRouteHash(push = true) {
   if (isApplyingHashRoute) return;
   let targetHash = '';
-  if (typeof isFriendsSkyOpen !== 'undefined' && isFriendsSkyOpen) {
-    targetHash = '#friends';
+  if (typeof isMentorsGalleryOpen !== 'undefined' && isMentorsGalleryOpen) {
+    targetHash = (typeof activeMentorDetailId !== 'undefined' && activeMentorDetailId)
+      ? `#mentors/${encodeURIComponent(activeMentorDetailId)}`
+      : '#mentors';
   } else if (currentView === 'chapter' && activeBookId) {
     if (activeBookId === 'work') {
       const inCabinetOverview = typeof wsViewSurface !== 'undefined' && wsViewSurface === 'cabinet' && !(typeof zkActiveCardId !== 'undefined' && zkActiveCardId);
@@ -168,7 +180,7 @@ async function applyRouteFromHash(route, isInitialLoad = false) {
   if (!route) return false;
   isApplyingHashRoute = true;
   try {
-    if (route.view === 'friends') {
+    if (route.view === 'mentors') {
       if (isInitialLoad) {
         activeBookId = 'profile';
         currentView = 'chapter';
@@ -181,16 +193,16 @@ async function applyRouteFromHash(route, isInitialLoad = false) {
         chapterPageViewEl.style.transform = 'translateY(0)';
         if (typeof syncTopVinylDockForRoute === 'function') syncTopVinylDockForRoute();
       }
-      if (typeof openFriendsSkyFromProfileLazy === 'function') {
-        await openFriendsSkyFromProfileLazy(null, true);
-      } else if (typeof openFriendsSkyFromProfile === 'function') {
-        openFriendsSkyFromProfile(null, true);
+      if (typeof openMentorsGalleryFromProfileLazy === 'function') {
+        await openMentorsGalleryFromProfileLazy(null, true, route.mentorId || '');
+      } else if (typeof openMentorsGalleryFromProfile === 'function') {
+        openMentorsGalleryFromProfile(null, true, route.mentorId || '');
       }
       return true;
     }
 
-    if (typeof isFriendsSkyOpen !== 'undefined' && isFriendsSkyOpen && typeof closeFriendsSky === 'function') {
-      closeFriendsSky(true);
+    if (typeof isMentorsGalleryOpen !== 'undefined' && isMentorsGalleryOpen && typeof closeMentorsGallery === 'function') {
+      closeMentorsGallery(true);
     }
 
     if (route.view === 'shelf') {
@@ -640,7 +652,7 @@ function syncBackToTopVisibility() {
 
   const isEligiblePage = currentView === 'chapter' && activeBookId === 'moment';
   const isOverlayBlocking =
-    (typeof isFriendsSkyOpen !== 'undefined' && isFriendsSkyOpen) ||
+    (typeof isMentorsGalleryOpen !== 'undefined' && isMentorsGalleryOpen) ||
     (typeof wsGraphOpen !== 'undefined' && wsGraphOpen);
   const scrolledEnough = window.scrollY > 260;
 
@@ -1066,7 +1078,7 @@ function getBookPerchCoords(bookId) {
 function syncButterflyToCloseButton() {
   if (currentView !== 'chapter') return;
   if (typeof wsIsFullscreen !== 'undefined' && wsIsFullscreen) return;
-  if (typeof isFriendsSkyOpen !== 'undefined' && isFriendsSkyOpen) return;
+  if (typeof isMentorsGalleryOpen !== 'undefined' && isMentorsGalleryOpen) return;
 
   cancelButterflyAnimation();
   if (!anchorButterflyToActiveTab()) {
@@ -2795,9 +2807,14 @@ function bindBookShelfEvents() {
         return;
       }
 
-      if (typeof activeFriendModalId !== 'undefined' && activeFriendModalId && typeof closeFriendDetailModal === 'function') {
+      if (typeof activeMentorEditorId !== 'undefined' && activeMentorEditorId && typeof closeMentorEditorModal === 'function') {
         e.stopImmediatePropagation();
-        closeFriendDetailModal();
+        closeMentorEditorModal();
+        return;
+      }
+      if (typeof activeMentorDetailId !== 'undefined' && activeMentorDetailId && typeof closeMentorDetailModal === 'function') {
+        e.stopImmediatePropagation();
+        closeMentorDetailModal();
         return;
       }
       if (typeof artReviewModalTrackId !== 'undefined' && artReviewModalTrackId && typeof closeArtReviewModal === 'function') {
@@ -2805,9 +2822,9 @@ function bindBookShelfEvents() {
         closeArtReviewModal();
         return;
       }
-      if (typeof isFriendsSkyOpen !== 'undefined' && isFriendsSkyOpen && typeof closeFriendsSky === 'function') {
+      if (typeof isMentorsGalleryOpen !== 'undefined' && isMentorsGalleryOpen && typeof closeMentorsGallery === 'function') {
         e.stopImmediatePropagation();
-        closeFriendsSky();
+        closeMentorsGallery();
         return;
       }
       if (typeof visitorLogsState !== 'undefined' && visitorLogsState.isOpen && typeof closeVisitorLogsModal === 'function') {
@@ -2870,7 +2887,9 @@ function bindBookShelfEvents() {
         (typeof isDirectMessageModalOpen !== 'undefined' && isDirectMessageModalOpen) ||
         (typeof isAdminSettingsModalOpen !== 'undefined' && isAdminSettingsModalOpen) ||
         (typeof visitorLogsState !== 'undefined' && visitorLogsState.isOpen) ||
-        (typeof isFriendsSkyOpen !== 'undefined' && isFriendsSkyOpen) ||
+        (typeof isMentorsGalleryOpen !== 'undefined' && isMentorsGalleryOpen) ||
+        (typeof activeMentorDetailId !== 'undefined' && Boolean(activeMentorDetailId)) ||
+        (typeof activeMentorEditorId !== 'undefined' && Boolean(activeMentorEditorId)) ||
         (typeof artReviewModalTrackId !== 'undefined' && Boolean(artReviewModalTrackId)) ||
         (typeof psOverlayOpen !== 'undefined' && psOverlayOpen);
 
@@ -2944,18 +2963,21 @@ function bindBookShelfEvents() {
         activeBookId === route.bookId &&
         !momentDetailDiffers &&
         !workCardDiffers &&
-        !(typeof isFriendsSkyOpen !== 'undefined' && isFriendsSkyOpen)
+        !(typeof isMentorsGalleryOpen !== 'undefined' && isMentorsGalleryOpen)
       ) {
         return;
       }
-      if (route.view === 'friends' && typeof isFriendsSkyOpen !== 'undefined' && isFriendsSkyOpen) return;
-      if (route.view === 'shelf' && currentView === 'shelf' && !(typeof isFriendsSkyOpen !== 'undefined' && isFriendsSkyOpen)) return;
+      if (route.view === 'mentors' && typeof isMentorsGalleryOpen !== 'undefined' && isMentorsGalleryOpen) {
+        const curMentor = typeof activeMentorDetailId !== 'undefined' ? String(activeMentorDetailId || '') : '';
+        if (String(route.mentorId || '') === curMentor) return;
+      }
+      if (route.view === 'shelf' && currentView === 'shelf' && !(typeof isMentorsGalleryOpen !== 'undefined' && isMentorsGalleryOpen)) return;
       applyRouteFromHash(route, false);
-    } else if (currentView !== 'shelf' || (typeof isFriendsSkyOpen !== 'undefined' && isFriendsSkyOpen)) {
+    } else if (currentView !== 'shelf' || (typeof isMentorsGalleryOpen !== 'undefined' && isMentorsGalleryOpen)) {
       isApplyingHashRoute = true;
       try {
-        if (typeof isFriendsSkyOpen !== 'undefined' && isFriendsSkyOpen && typeof closeFriendsSky === 'function') {
-          closeFriendsSky(true);
+        if (typeof isMentorsGalleryOpen !== 'undefined' && isMentorsGalleryOpen && typeof closeMentorsGallery === 'function') {
+          closeMentorsGallery(true);
         }
         if (currentView !== 'shelf') {
           returnToBookshelf();
@@ -3001,7 +3023,7 @@ function bootstrapApp() {
       ? initialRoute.bookId
       : ((!initialRoute && configuredDefault !== 'shelf') ? configuredDefault : 'shelf');
 
-    // 3. Respect direct URL hash route (#profile, #moment, #art, #work, #work/<id>, #friends, #shelf)
+    // 3. Respect direct URL hash route (#profile, #moment, #art, #work, #work/<id>, #mentors, #shelf)
     if (initialRoute) {
       applyRouteFromHash(initialRoute, true);
     } else {
@@ -3044,7 +3066,8 @@ function scheduleIdleArchivePrefetch() {
     Promise.all([
       loadFeatureModule('moment').catch(() => {}),
       loadFeatureModule('art').catch(() => {}),
-      loadFeatureModule('work').catch(() => {})
+      loadFeatureModule('work').catch(() => {}),
+      loadFeatureModule('mentors').catch(() => {})
     ]).then(() => {
       if (typeof hasFetchedArtCatalog !== 'undefined' && !hasFetchedArtCatalog && typeof fetchArtVinylCatalog === 'function') {
         Promise.resolve(fetchArtVinylCatalog()).catch(() => {});
@@ -3095,6 +3118,16 @@ function getSpotlightQuickCommands() {
       badge: 'R · VOL',
       badgeClass: 'text-[#0a84ff] border-[#0a84ff]/35 bg-[#0a84ff]/12',
       run: () => switchChapterDirectly('profile')
+    },
+    {
+      kind: 'cmd',
+      id: 'nav-mentors',
+      title: `Open ${typeof getMentorsGalleryTitle === 'function' ? getMentorsGalleryTitle() : 'Guiding Lights'}`,
+      snippet: typeof getMentorsGallerySubtitle === 'function' ? getMentorsGallerySubtitle() : 'Dark museum gallery of self-study mentors',
+      keywords: 'mentors teachers guiding lights gallery 老师 导师 展厅',
+      badge: '✦ GALLERY',
+      badgeClass: 'text-[#e4d4a7] border-[#e4d4a7]/40 bg-[#e4d4a7]/12',
+      run: () => { if (typeof openMentorsGalleryFromProfileLazy === 'function') openMentorsGalleryFromProfileLazy(); }
     },
     {
       kind: 'cmd',
@@ -3210,7 +3243,8 @@ function openGlobalSearchModal() {
     Promise.all([
       loadFeatureModule('moment').catch(() => {}),
       loadFeatureModule('art').catch(() => {}),
-      loadFeatureModule('work').catch(() => {})
+      loadFeatureModule('work').catch(() => {}),
+      loadFeatureModule('mentors').catch(() => {})
     ]).then(() => {
       const fetches = [];
       if (typeof hasStartedMomentsFetch !== 'undefined' && !hasStartedMomentsFetch && typeof fetchLiveMoments === 'function') {
@@ -3218,6 +3252,9 @@ function openGlobalSearchModal() {
       }
       if (typeof hasFetchedArtCatalog !== 'undefined' && !hasFetchedArtCatalog && typeof fetchArtVinylCatalog === 'function') {
         fetches.push(Promise.resolve(fetchArtVinylCatalog()).catch(() => {}).finally(refreshIfOpen));
+      }
+      if (typeof hasFetchedMentorsList !== 'undefined' && !hasFetchedMentorsList && typeof fetchMentorsList === 'function') {
+        fetches.push(Promise.resolve(fetchMentorsList()).catch(() => {}).finally(refreshIfOpen));
       }
       const noteLocked = typeof isNoteSectionLockedForCurrentUser === 'function' && isNoteSectionLockedForCurrentUser();
       if (!noteLocked && typeof wsHasFetchedCloudVault !== 'undefined' && !wsHasFetchedCloudVault && typeof wsFetchVaultFromR2 === 'function') {
@@ -3504,6 +3541,30 @@ function handleGlobalSearchInput(rawQuery) {
       }
     }
 
+    if (typeof mentorsList !== 'undefined' && Array.isArray(mentorsList)) {
+      let mtCount = 0;
+      const gName = typeof getMentorsGalleryTitle === 'function' ? getMentorsGalleryTitle() : 'Guiding Lights';
+      for (const mt of mentorsList) {
+        if (!mt || (mt.hidden && !isAuthorAuthenticated)) continue;
+        const hay = `${mt.name || ''} ${mt.epithet || ''} ${mt.bio || ''} ${mt.workTitle || ''} ${mt.workDesc || ''} ${mt.takeaway || ''}`.toLowerCase();
+        if (hay.includes(q)) {
+          hits.push({
+            kind: 'mentor',
+            group: gName,
+            badge: mt.hidden ? '🔒 MENTOR' : '✦ MENTOR',
+            badgeClass: mt.hidden
+              ? 'text-amber-300 border-amber-400/35 bg-amber-500/12'
+              : 'text-[#e4d4a7] border-[#e4d4a7]/40 bg-[#e4d4a7]/12',
+            id: mt.id,
+            title: mt.name || 'Mentor',
+            snippet: String(mt.workTitle || mt.epithet || mt.bio || '').slice(0, 90)
+          });
+          mtCount += 1;
+          if (mtCount >= 5) break;
+        }
+      }
+    }
+
     if (typeof momentHasMoreOnServer !== 'undefined' && momentHasMoreOnServer && typeof fetchAllRemainingMomentsHistory === 'function') {
       hits.push({
         kind: 'cmd',
@@ -3532,6 +3593,12 @@ function handleGlobalSearchInput(rawQuery) {
 
 async function openGlobalSearchResult(kind, id) {
   closeGlobalSearchModal(false, true);
+  if (kind === 'mentor') {
+    if (typeof openMentorDetailLazy === 'function') {
+      await openMentorDetailLazy(id);
+    }
+    return;
+  }
   if (kind === 'work') {
     if (typeof isNoteSectionLockedForCurrentUser === 'function' && isNoteSectionLockedForCurrentUser()) return;
     if (typeof ensureBookModulesLoaded === 'function') {

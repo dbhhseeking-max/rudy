@@ -5,12 +5,12 @@
    - Network-First (3.5s timeout fallback) for HTML navigations
    - Strictly bypasses dynamic JSON APIs & Realtime proxies
    ========================================================================== */
-const SW_VERSION = 'rudy-blog-sw-v20261225-2';
+const SW_VERSION = 'rudy-blog-sw-v20261226-1';
 const STATIC_CACHE = `static-${SW_VERSION}`;
 
 const BYPASS_PREFIXES = [
   '/sb/', '/work-notes', '/art-music', '/visit-logs', '/site-pulse', '/visit',
-  '/site-config', '/friends', '/gh', '/moment-', '/telegram-message',
+  '/site-config', '/mentors', '/gh', '/moment-', '/telegram-message',
   '/private-'
 ];
 

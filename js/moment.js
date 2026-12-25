@@ -42,6 +42,9 @@ let composerNoteSearch = '';
 let composerLinkedTrackId = '';
 let composerTrackPickerOpen = false;
 let composerTrackSearch = '';
+let composerLinkedMentorId = '';
+let composerMentorPickerOpen = false;
+let composerMentorSearch = '';
 let expandedMomentNotesSet = new Set();
 let pendingDeepLinkMomentId = null;
 let momentHighlightTimer = null;
@@ -63,6 +66,9 @@ let editMomentNoteSearch = '';
 let editMomentLinkedTrackId = '';
 let editMomentTrackPickerOpen = false;
 let editMomentTrackSearch = '';
+let editMomentLinkedMentorId = '';
+let editMomentMentorPickerOpen = false;
+let editMomentMentorSearch = '';
 let editMomentStorage = 'r2';
 let editMomentGhFolder = 'moments';
 let editMomentVideoCompress = false;
@@ -159,11 +165,12 @@ function saveMomentComposerDraft(partial = null) {
       linkedNoteIds: Array.isArray(composerLinkedNoteIds) ? [...composerLinkedNoteIds] : [],
       linkedNoteId: composerLinkedNoteIds[0] || '',
       linkedTrackId: composerLinkedTrackId || '',
+      linkedMentorId: composerLinkedMentorId || '',
       isHidden: Boolean(composerMomentHidden),
       storage: selectedMomentStorage,
       ghFolder: selectedMomentGhFolder
     };
-    if (!next.text.trim() && next.linkedNoteIds.length === 0 && !next.linkedTrackId && !(next.tag || '').trim() && !next.isHidden) {
+    if (!next.text.trim() && next.linkedNoteIds.length === 0 && !next.linkedTrackId && !next.linkedMentorId && !(next.tag || '').trim() && !next.isHidden) {
       localStorage.removeItem(MOMENT_COMPOSER_DRAFT_KEY);
     } else {
       localStorage.setItem(MOMENT_COMPOSER_DRAFT_KEY, JSON.stringify(next));
@@ -185,6 +192,9 @@ function resetMomentComposerDraftUi() {
   composerLinkedTrackId = '';
   composerTrackPickerOpen = false;
   composerTrackSearch = '';
+  composerLinkedMentorId = '';
+  composerMentorPickerOpen = false;
+  composerMentorSearch = '';
   composerMomentHidden = false;
   const textEl = document.getElementById('new-moment-text');
   const tagEl = document.getElementById('new-moment-tag');
@@ -208,6 +218,9 @@ function applyComposerDraftIfNeeded() {
   }
   if (!composerLinkedTrackId && draft.linkedTrackId) {
     composerLinkedTrackId = String(draft.linkedTrackId);
+  }
+  if (!composerLinkedMentorId && draft.linkedMentorId) {
+    composerLinkedMentorId = String(draft.linkedMentorId);
   }
   composerMomentHidden = Boolean(draft.isHidden);
   if (draft.storage === 'github' || draft.storage === 'r2') {
@@ -1441,6 +1454,7 @@ function buildMomentNotePickerUi(mode, selectedNoteIds, isOpen, searchQuery) {
   return { chipHtml, drawerHtml };
 }
 
+
 /* ========================================================================
    LINKED ART VINYL TRACK CARD & PICKER (COMPOSER + INLINE EDITOR)
    ======================================================================== */
@@ -1722,6 +1736,256 @@ function buildMomentTrackPickerUi(mode, selectedTrackId, isOpen, searchQuery) {
         </div>
         <div id="${mode}-moment-track-options" class="max-h-44 overflow-y-auto divide-y divide-white/5">
           ${buildMomentTrackPickerOptionsHtml(mode, searchQuery)}
+        </div>
+      </div>
+    `
+    : '';
+
+  return { chipHtml, drawerHtml };
+}
+
+/* ========================================================================
+   MOMENT <-> MENTOR GALLERY EMBEDDED CARDS & PICKER
+   ======================================================================== */
+let mentorsFetchForMomentsInFlight = false;
+
+function getMomentMentorById(mentorId) {
+  if (!mentorId || typeof mentorsList === 'undefined' || !Array.isArray(mentorsList)) return null;
+  return mentorsList.find(m => m && String(m.id) === String(mentorId)) || null;
+}
+
+async function ensureMentorsForMoments() {
+  if (mentorsFetchForMomentsInFlight) return;
+  if (typeof hasFetchedMentorsList !== 'undefined' && hasFetchedMentorsList) return;
+  mentorsFetchForMomentsInFlight = true;
+  try {
+    if (typeof loadFeatureModule === 'function') {
+      await loadFeatureModule('mentors');
+    }
+    if (typeof fetchMentorsList === 'function') {
+      await fetchMentorsList();
+    }
+  } catch (_e) {
+  } finally {
+    mentorsFetchForMomentsInFlight = false;
+    refreshMomentLinkedMentorSlots();
+  }
+}
+
+function buildMomentLinkedMentorCardHtml(mentorId, momentKey = '') {
+  const safeMentorId = escapeHtmlSafely(String(mentorId || ''));
+  const safeMomentKey = escapeHtmlSafely(String(momentKey || mentorId || ''));
+  const mentor = getMomentMentorById(mentorId);
+
+  if (!mentor) {
+    if (typeof hasFetchedMentorsList !== 'undefined' && hasFetchedMentorsList) return '';
+    ensureMentorsForMoments();
+    return `
+      <div
+        data-moment-mentor-slot="${safeMentorId}"
+        data-moment-key="${safeMomentKey}"
+        class="moment-mentor-card rounded-xl border border-white/10 px-3.5 py-2.5 max-w-lg text-[11px] font-mono-code text-white/45"
+      >✦ Loading mentor...</div>
+    `;
+  }
+  if (mentor.hidden && !isAuthorAuthenticated) return '';
+
+  const safeName = escapeHtmlSafely(mentor.name || 'Mentor');
+  const safeSub = escapeHtmlSafely(mentor.workTitle || mentor.epithet || '');
+  const galleryName = escapeHtmlSafely(typeof getMentorsGalleryTitle === 'function' ? getMentorsGalleryTitle() : 'Guiding Lights');
+  const safeAvatar = typeof sanitizeSafeMediaUrl === 'function' ? sanitizeSafeMediaUrl(mentor.avatarUrl, '') : '';
+  const initial = escapeHtmlSafely((mentor.name || 'M').trim().slice(0, 1).toUpperCase());
+
+  const thumbHtml = safeAvatar
+    ? `<img src="${escapeHtmlSafely(safeAvatar)}" alt="${safeName}" loading="lazy" decoding="async" class="w-full h-full object-cover object-top" />`
+    : `<div class="w-full h-full flex items-center justify-center bg-[#181612] font-serif-editorial text-base text-[#e4d4a7]/80">${initial}</div>`;
+
+  return `
+    <button
+      type="button"
+      data-moment-mentor-slot="${safeMentorId}"
+      data-moment-key="${safeMomentKey}"
+      onclick="openMentorDetailFromMoment('${safeMentorId}')"
+      class="moment-mentor-card group w-full text-left rounded-xl border p-2.5 sm:p-3 max-w-lg shadow-lg cursor-pointer transition"
+    >
+      <div class="flex items-center gap-3 min-w-0">
+        <div class="moment-mentor-thumb w-9 h-12 rounded-lg overflow-hidden shrink-0 border border-white/12">
+          ${thumbHtml}
+        </div>
+        <div class="flex-1 min-w-0">
+          <div class="flex items-center gap-1.5 min-w-0">
+            <span class="text-[#e4d4a7] text-[10px] shrink-0" aria-hidden="true">✦</span>
+            <span class="font-serif-editorial text-[16px] text-[#f3f1ec] truncate">${safeName}</span>
+            ${mentor.hidden && isAuthorAuthenticated ? `<span class="rudy-hidden-badge shrink-0">🔒 Hidden</span>` : ''}
+          </div>
+          ${safeSub ? `<p class="text-[11px] text-white/55 truncate mt-0.5">${safeSub}</p>` : ''}
+        </div>
+        <span class="hidden sm:inline-flex font-mono-code text-[10px] text-[#e4d4a7]/80 group-hover:text-[#e4d4a7] shrink-0 transition">
+          ${galleryName} ↗
+        </span>
+      </div>
+    </button>
+  `;
+}
+
+function refreshMomentLinkedMentorSlots() {
+  if (currentView !== 'chapter' || activeBookId !== 'moment') return;
+  const slots = document.querySelectorAll('[data-moment-mentor-slot]');
+  slots.forEach((slot) => {
+    const mentorId = slot.getAttribute('data-moment-mentor-slot') || '';
+    const momentKey = slot.getAttribute('data-moment-key') || mentorId;
+    if (!mentorId) return;
+    slot.outerHTML = buildMomentLinkedMentorCardHtml(mentorId, momentKey);
+  });
+  const composerOpts = document.getElementById('composer-moment-mentor-options');
+  if (composerOpts) {
+    composerOpts.innerHTML = buildMomentMentorPickerOptionsHtml('composer', composerMentorSearch);
+  }
+  const editOpts = document.getElementById('edit-moment-mentor-options');
+  if (editOpts) {
+    editOpts.innerHTML = buildMomentMentorPickerOptionsHtml('edit', editMomentMentorSearch);
+  }
+}
+
+async function openMentorDetailFromMoment(mentorId) {
+  if (!mentorId) return;
+  if (typeof openMentorDetailLazy === 'function') {
+    await openMentorDetailLazy(mentorId);
+  }
+}
+
+function toggleMomentMentorPicker(mode = 'composer') {
+  if (mode === 'edit') {
+    syncEditMomentDraftInputs();
+    editMomentMentorPickerOpen = !editMomentMentorPickerOpen;
+    if (editMomentMentorPickerOpen) {
+      editMomentNotePickerOpen = false;
+      editMomentTrackPickerOpen = false;
+    }
+  } else {
+    saveMomentComposerDraft();
+    composerMentorPickerOpen = !composerMentorPickerOpen;
+    if (composerMentorPickerOpen) {
+      composerNotePickerOpen = false;
+      composerTrackPickerOpen = false;
+    }
+  }
+  ensureMentorsForMoments();
+  renderChapterContent('moment');
+  setTimeout(() => syncButterflyToCloseButton(false), 60);
+}
+
+function selectMomentLinkedMentor(mode, mentorId) {
+  if (mode === 'edit') {
+    syncEditMomentDraftInputs();
+    editMomentLinkedMentorId = String(mentorId || '');
+    editMomentMentorPickerOpen = false;
+  } else {
+    saveMomentComposerDraft();
+    composerLinkedMentorId = String(mentorId || '');
+    composerMentorPickerOpen = false;
+    saveMomentComposerDraft();
+  }
+  renderChapterContent('moment');
+  setTimeout(() => syncButterflyToCloseButton(false), 60);
+}
+
+function handleMomentMentorSearchInput(mode, query) {
+  const clean = String(query || '');
+  if (mode === 'edit') {
+    editMomentMentorSearch = clean;
+  } else {
+    composerMentorSearch = clean;
+  }
+  const listEl = document.getElementById(`${mode}-moment-mentor-options`);
+  if (listEl) {
+    listEl.innerHTML = buildMomentMentorPickerOptionsHtml(mode, clean);
+  }
+}
+
+function buildMomentMentorPickerOptionsHtml(mode, searchQuery) {
+  const stillLoading = typeof hasFetchedMentorsList === 'undefined' || !hasFetchedMentorsList;
+  const list = (typeof mentorsList !== 'undefined' && Array.isArray(mentorsList)) ? mentorsList : [];
+  if (stillLoading && list.length === 0) {
+    return `<p class="px-2.5 py-2 text-[11px] font-mono-code text-white/40">Loading mentors gallery...</p>`;
+  }
+  const q = String(searchQuery || '').trim().toLowerCase();
+  const matched = list.filter((m) => {
+    if (!m) return false;
+    if (m.hidden && !isAuthorAuthenticated) return false;
+    if (!q) return true;
+    return (
+      String(m.name || '').toLowerCase().includes(q) ||
+      String(m.epithet || '').toLowerCase().includes(q) ||
+      String(m.workTitle || '').toLowerCase().includes(q)
+    );
+  }).slice(0, 20);
+
+  if (matched.length === 0) {
+    return `<p class="px-2.5 py-2 text-[11px] font-mono-code text-white/40">No matching mentors found.</p>`;
+  }
+
+  return matched.map((m) => {
+    const safeAvatar = typeof sanitizeSafeMediaUrl === 'function' ? sanitizeSafeMediaUrl(m.avatarUrl, '') : '';
+    const thumb = safeAvatar
+      ? `<img src="${escapeHtmlSafely(safeAvatar)}" alt="" class="w-6 h-8 rounded object-cover object-top shrink-0 border border-white/15" />`
+      : `<span class="w-6 h-8 rounded bg-white/[0.06] border border-white/12 flex items-center justify-center text-[10px] text-[#e4d4a7] shrink-0">✦</span>`;
+    return `
+      <button
+        type="button"
+        onclick="selectMomentLinkedMentor('${mode}', '${escapeHtmlSafely(m.id)}')"
+        class="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-white/[0.06] flex items-center justify-between gap-2 text-xs transition cursor-pointer"
+      >
+        <span class="flex items-center gap-2 min-w-0">
+          ${thumb}
+          <span class="truncate text-[#f3f1ec]">${escapeHtmlSafely(m.name || 'Mentor')}</span>
+          ${m.hidden ? `<span class="text-[10px] text-amber-300 shrink-0">🔒</span>` : ''}
+          ${m.workTitle ? `<span class="truncate text-[11px] text-white/45 hidden sm:inline">· ${escapeHtmlSafely(m.workTitle)}</span>` : ''}
+        </span>
+      </button>
+    `;
+  }).join('');
+}
+
+function buildMomentMentorPickerUi(mode, selectedMentorId, isOpen, searchQuery) {
+  const selectedMentor = selectedMentorId ? getMomentMentorById(selectedMentorId) : null;
+  if (selectedMentorId && !selectedMentor) ensureMentorsForMoments();
+  const chipLabel = selectedMentor ? (selectedMentor.name || 'Mentor') : selectedMentorId;
+
+  const chipHtml = selectedMentorId
+    ? `
+      <div class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[#e4d4a7]/40 bg-[#e4d4a7]/12 text-[11px] font-mono-code text-[#e4d4a7]">
+        <span class="truncate max-w-[220px]">✦ ${escapeHtmlSafely(chipLabel)}</span>
+        <button
+          type="button"
+          onclick="selectMomentLinkedMentor('${mode}', '')"
+          title="Remove linked mentor"
+          class="text-white/60 hover:text-rose-300 cursor-pointer pl-1"
+        >✕</button>
+      </div>
+    `
+    : '';
+
+  const drawerHtml = isOpen
+    ? `
+      <div class="rounded-xl border border-white/15 bg-black/55 p-2.5 space-y-2">
+        <div class="flex items-center gap-2">
+          <input
+            id="${mode}-mentor-search"
+            type="text"
+            value="${escapeHtmlSafely(searchQuery)}"
+            oninput="handleMomentMentorSearchInput('${mode}', this.value)"
+            placeholder="Search mentors by name or research..."
+            class="flex-1 min-w-0 rounded-lg bg-black/50 border border-white/15 px-2.5 py-1.5 text-xs text-[#f3f1ec] placeholder-white/35 focus:outline-none focus:border-[#e4d4a7]"
+          />
+          <button
+            type="button"
+            onclick="toggleMomentMentorPicker('${mode}')"
+            class="px-2 py-1 rounded border border-white/15 font-mono-code text-[10px] text-white/55 hover:text-white cursor-pointer"
+          >Close</button>
+        </div>
+        <div id="${mode}-moment-mentor-options" class="max-h-44 overflow-y-auto divide-y divide-white/5">
+          ${buildMomentMentorPickerOptionsHtml(mode, searchQuery)}
         </div>
       </div>
     `
@@ -2181,7 +2445,7 @@ async function cleanupMomentRemoteMedia(mediaUrls) {
 
 function formatSupabaseMomentMutationError(err) {
   const msg = String((err && (err.message || err.details || err.hint)) || 'Please check network.');
-  if (/is_pinned|pinned_at|is_hidden|linked_note_id|linked_track_id|column .* does not exist/i.test(msg)) {
+  if (/is_pinned|pinned_at|is_hidden|linked_note_id|linked_track_id|linked_mentor_id|column .* does not exist/i.test(msg)) {
     return '数据库缺少新字段，请先在 Supabase SQL Editor 运行我发你的升级 SQL。';
   }
   if (/row-level security|permission denied|42501/i.test(msg)) {
@@ -2350,11 +2614,15 @@ function buildMomentDetailPageHtml(momentId, allPosts, canonicalTagMap) {
   const linkedTrackBlock = (!isEditingThis && post.linkedTrackId)
     ? buildMomentLinkedTrackCardHtml(post.linkedTrackId, momentKey)
     : '';
+  const linkedMentorBlock = (!isEditingThis && post.linkedMentorId)
+    ? buildMomentLinkedMentorCardHtml(post.linkedMentorId, momentKey)
+    : '';
 
   let inlineEditHtml = '';
   if (isEditingThis) {
     const editPicker = buildMomentNotePickerUi('edit', editMomentLinkedNoteIds, editMomentNotePickerOpen, editMomentNoteSearch);
     const editTrackPicker = buildMomentTrackPickerUi('edit', editMomentLinkedTrackId, editMomentTrackPickerOpen, editMomentTrackSearch);
+    const editMentorPicker = buildMomentMentorPickerUi('edit', editMomentLinkedMentorId, editMomentMentorPickerOpen, editMomentMentorSearch);
     const existingKeepHtml = editMomentKeepMedia.length > 0
       ? `
         <div class="space-y-1.5">
@@ -2392,9 +2660,10 @@ function buildMomentDetailPageHtml(momentId, allPosts, canonicalTagMap) {
         >${escapeHtmlSafely(editMomentDraftText)}</textarea>
         ${existingKeepHtml}
         <div id="edit-moment-new-preview-${escapeHtmlSafely(post.dbId)}" class="hidden flex-wrap gap-2"></div>
-        ${(editPicker.chipHtml || editTrackPicker.chipHtml) ? `<div class="flex flex-wrap items-center gap-2">${editPicker.chipHtml}${editTrackPicker.chipHtml}</div>` : ''}
+        ${(editPicker.chipHtml || editTrackPicker.chipHtml || editMentorPicker.chipHtml) ? `<div class="flex flex-wrap items-center gap-2">${editPicker.chipHtml}${editTrackPicker.chipHtml}${editMentorPicker.chipHtml}</div>` : ''}
         ${editPicker.drawerHtml}
         ${editTrackPicker.drawerHtml}
+        ${editMentorPicker.drawerHtml}
         <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
           <div class="flex flex-wrap items-center gap-2">
             <label class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-white/15 bg-white/[0.04] hover:bg-white/[0.08] text-[11px] font-mono-code text-white/80 cursor-pointer transition">
@@ -2419,6 +2688,15 @@ function buildMomentDetailPageHtml(momentId, allPosts, canonicalTagMap) {
                   : 'border-white/15 bg-white/[0.04] hover:bg-white/[0.08] text-white/80'
               }"
             >+ SONG</button>
+            <button
+              type="button"
+              onclick="toggleMomentMentorPicker('edit')"
+              class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-mono-code transition cursor-pointer ${
+                editMomentMentorPickerOpen || editMomentLinkedMentorId
+                  ? 'border-[#e4d4a7]/55 bg-[#e4d4a7]/15 text-[#e4d4a7]'
+                  : 'border-white/15 bg-white/[0.04] hover:bg-white/[0.08] text-white/80'
+              }"
+            >✦ MENTOR</button>
             <input
               id="edit-moment-tag-${escapeHtmlSafely(post.dbId)}"
               type="text"
@@ -2586,6 +2864,7 @@ function buildMomentDetailPageHtml(momentId, allPosts, canonicalTagMap) {
             ${mediaBlock}
             ${linkedNoteBlock}
             ${linkedTrackBlock}
+            ${linkedMentorBlock}
           `
         }
 
@@ -2658,6 +2937,9 @@ function buildMomentsFeedHtml() {
   const composerTrackPicker = isAuthorAuthenticated
     ? buildMomentTrackPickerUi('composer', composerLinkedTrackId, composerTrackPickerOpen, composerTrackSearch)
     : { chipHtml: '', drawerHtml: '' };
+  const composerMentorPicker = isAuthorAuthenticated
+    ? buildMomentMentorPickerUi('composer', composerLinkedMentorId, composerMentorPickerOpen, composerMentorSearch)
+    : { chipHtml: '', drawerHtml: '' };
 
   const authorComposerHtml = isAuthorAuthenticated
     ? `
@@ -2698,9 +2980,10 @@ function buildMomentsFeedHtml() {
         <!-- Selected Photos / Videos Preview Row -->
         <div id="composer-media-preview" class="hidden flex-wrap gap-2.5 pt-1"></div>
 
-        ${(composerPicker.chipHtml || composerTrackPicker.chipHtml) ? `<div class="flex flex-wrap items-center gap-2">${composerPicker.chipHtml}${composerTrackPicker.chipHtml}</div>` : ''}
+        ${(composerPicker.chipHtml || composerTrackPicker.chipHtml || composerMentorPicker.chipHtml) ? `<div class="flex flex-wrap items-center gap-2">${composerPicker.chipHtml}${composerTrackPicker.chipHtml}${composerMentorPicker.chipHtml}</div>` : ''}
         ${composerPicker.drawerHtml}
         ${composerTrackPicker.drawerHtml}
+        ${composerMentorPicker.drawerHtml}
 
         <div class="flex flex-wrap items-center justify-between gap-2.5 pt-1">
           <div class="flex flex-wrap items-center gap-2">
@@ -2738,6 +3021,18 @@ function buildMomentsFeedHtml() {
               }"
             >
               <span>+ ATTACH SONG</span>
+            </button>
+
+            <button
+              type="button"
+              onclick="toggleMomentMentorPicker('composer')"
+              class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-mono-code transition cursor-pointer ${
+                composerMentorPickerOpen || composerLinkedMentorId
+                  ? 'border-[#e4d4a7]/55 bg-[#e4d4a7]/15 text-[#e4d4a7]'
+                  : 'border-white/15 bg-white/[0.04] hover:bg-white/[0.08] text-white/80'
+              }"
+            >
+              <span>✦ MENTOR</span>
             </button>
 
             <input
@@ -3173,12 +3468,16 @@ function buildMomentsFeedHtml() {
         const linkedTrackBlock = (!isEditingThis && post.linkedTrackId)
           ? buildMomentLinkedTrackCardHtml(post.linkedTrackId, momentKey)
           : '';
+        const linkedMentorBlock = (!isEditingThis && post.linkedMentorId)
+          ? buildMomentLinkedMentorCardHtml(post.linkedMentorId, momentKey)
+          : '';
 
         // Inline Edit Form (only when editing this post)
         let inlineEditHtml = '';
         if (isEditingThis) {
           const editPicker = buildMomentNotePickerUi('edit', editMomentLinkedNoteIds, editMomentNotePickerOpen, editMomentNoteSearch);
           const editTrackPicker = buildMomentTrackPickerUi('edit', editMomentLinkedTrackId, editMomentTrackPickerOpen, editMomentTrackSearch);
+          const editMentorPicker = buildMomentMentorPickerUi('edit', editMomentLinkedMentorId, editMomentMentorPickerOpen, editMomentMentorSearch);
           const existingKeepHtml = editMomentKeepMedia.length > 0
             ? `
               <div class="space-y-1.5">
@@ -3222,9 +3521,10 @@ function buildMomentsFeedHtml() {
               ${existingKeepHtml}
               <div id="edit-moment-new-preview-${escapeHtmlSafely(post.dbId)}" class="hidden flex-wrap gap-2"></div>
 
-              ${(editPicker.chipHtml || editTrackPicker.chipHtml) ? `<div class="flex flex-wrap items-center gap-2">${editPicker.chipHtml}${editTrackPicker.chipHtml}</div>` : ''}
+              ${(editPicker.chipHtml || editTrackPicker.chipHtml || editMentorPicker.chipHtml) ? `<div class="flex flex-wrap items-center gap-2">${editPicker.chipHtml}${editTrackPicker.chipHtml}${editMentorPicker.chipHtml}</div>` : ''}
               ${editPicker.drawerHtml}
               ${editTrackPicker.drawerHtml}
+              ${editMentorPicker.drawerHtml}
 
               <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
                 <div class="flex flex-wrap items-center gap-2">
@@ -3256,6 +3556,15 @@ function buildMomentsFeedHtml() {
                         : 'border-white/15 bg-white/[0.04] hover:bg-white/[0.08] text-white/80'
                     }"
                   >+ SONG</button>
+                  <button
+                    type="button"
+                    onclick="toggleMomentMentorPicker('edit')"
+                    class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11px] font-mono-code transition cursor-pointer ${
+                      editMomentMentorPickerOpen || editMomentLinkedMentorId
+                        ? 'border-[#e4d4a7]/55 bg-[#e4d4a7]/15 text-[#e4d4a7]'
+                        : 'border-white/15 bg-white/[0.04] hover:bg-white/[0.08] text-white/80'
+                    }"
+                  >✦ MENTOR</button>
                   <input
                     id="edit-moment-tag-${escapeHtmlSafely(post.dbId)}"
                     type="text"
@@ -3522,6 +3831,7 @@ function buildMomentsFeedHtml() {
                 ${mediaBlock}
                 ${linkedNoteBlock}
                 ${linkedTrackBlock}
+                ${linkedMentorBlock}
               `
             }
 
@@ -3779,7 +4089,8 @@ function mapMomentRows(rows) {
     pinnedAtTs: row.pinned_at ? new Date(row.pinned_at).getTime() : 0,
     linkedNoteIds: parseLinkedNoteIds(row.linked_note_id),
     linkedNoteId: parseLinkedNoteIds(row.linked_note_id)[0] || '',
-    linkedTrackId: row.linked_track_id ? String(row.linked_track_id).trim() : ''
+    linkedTrackId: row.linked_track_id ? String(row.linked_track_id).trim() : '',
+    linkedMentorId: row.linked_mentor_id ? String(row.linked_mentor_id).trim() : ''
   }));
 }
 
@@ -3866,6 +4177,9 @@ async function fetchLiveMoments() {
       renderChapterContent('profile');
       setTimeout(() => syncButterflyToCloseButton(false), 60);
     }
+    if (typeof activeMentorDetailId !== 'undefined' && activeMentorDetailId && typeof refreshActiveMentorDetailModal === 'function') {
+      refreshActiveMentorDetailModal();
+    }
   }
 }
 
@@ -3950,7 +4264,7 @@ async function publishNewMoment() {
   const content = textEl ? textEl.value.trim() : '';
   const tag = resolveCanonicalMomentTagsInput(tagEl ? tagEl.value : '');
 
-  if (!content && selectedMomentFiles.length === 0 && composerLinkedNoteIds.length === 0 && !composerLinkedTrackId) {
+  if (!content && selectedMomentFiles.length === 0 && composerLinkedNoteIds.length === 0 && !composerLinkedTrackId && !composerLinkedMentorId) {
     if (statusEl) {
       statusEl.textContent = 'Write a short thought, attach media, link a note, or pick a song first.';
       statusEl.classList.remove('hidden');
@@ -3994,6 +4308,9 @@ async function publishNewMoment() {
     if (composerLinkedTrackId) {
       rowPayload.linked_track_id = composerLinkedTrackId;
     }
+    if (composerLinkedMentorId) {
+      rowPayload.linked_mentor_id = composerLinkedMentorId;
+    }
     if (composerMomentHidden) {
       rowPayload.is_hidden = true;
     }
@@ -4008,6 +4325,9 @@ async function publishNewMoment() {
     composerLinkedTrackId = '';
     composerTrackPickerOpen = false;
     composerTrackSearch = '';
+    composerLinkedMentorId = '';
+    composerMentorPickerOpen = false;
+    composerMentorSearch = '';
     composerMomentHidden = false;
     revokeComposerPreviewUrls();
     clearMomentComposerDraft();
@@ -4056,6 +4376,9 @@ function startEditMoment(dbId) {
   editMomentLinkedTrackId = post.linkedTrackId || '';
   editMomentTrackPickerOpen = false;
   editMomentTrackSearch = '';
+  editMomentLinkedMentorId = post.linkedMentorId || '';
+  editMomentMentorPickerOpen = false;
+  editMomentMentorSearch = '';
   editMomentStorage = selectedMomentStorage;
   editMomentGhFolder = selectedMomentGhFolder;
   editMomentVideoCompress = compressMomentVideoDesktop;
@@ -4082,6 +4405,9 @@ function cancelEditMoment() {
   editMomentLinkedTrackId = '';
   editMomentTrackPickerOpen = false;
   editMomentTrackSearch = '';
+  editMomentLinkedMentorId = '';
+  editMomentMentorPickerOpen = false;
+  editMomentMentorSearch = '';
   revokeEditMomentPreviewUrls();
   renderChapterContent('moment');
   setTimeout(() => syncButterflyToCloseButton(false), 60);
@@ -4179,7 +4505,7 @@ async function saveEditedMoment(dbId) {
   const content = textEl ? textEl.value.trim() : '';
   const tag = resolveCanonicalMomentTagsInput(tagEl ? tagEl.value : '');
 
-  if (!content && editMomentKeepMedia.length === 0 && editMomentNewFiles.length === 0 && editMomentLinkedNoteIds.length === 0 && !editMomentLinkedTrackId) {
+  if (!content && editMomentKeepMedia.length === 0 && editMomentNewFiles.length === 0 && editMomentLinkedNoteIds.length === 0 && !editMomentLinkedTrackId && !editMomentLinkedMentorId) {
     if (statusEl) {
       statusEl.textContent = 'Moment cannot be completely empty.';
       statusEl.classList.remove('hidden');
@@ -4229,6 +4555,9 @@ async function saveEditedMoment(dbId) {
     if (editMomentLinkedTrackId || (origPost && origPost.linkedTrackId)) {
       updatePayload.linked_track_id = editMomentLinkedTrackId || null;
     }
+    if (editMomentLinkedMentorId || (origPost && origPost.linkedMentorId)) {
+      updatePayload.linked_mentor_id = editMomentLinkedMentorId || null;
+    }
 
     const { error } = await client.from('moments').update(updatePayload).eq('id', dbId);
     if (error) throw error;
@@ -4243,6 +4572,9 @@ async function saveEditedMoment(dbId) {
     editMomentLinkedTrackId = '';
     editMomentTrackPickerOpen = false;
     editMomentTrackSearch = '';
+    editMomentLinkedMentorId = '';
+    editMomentMentorPickerOpen = false;
+    editMomentMentorSearch = '';
     revokeEditMomentPreviewUrls();
 
     cleanupMomentRemoteMedia(toDelete);

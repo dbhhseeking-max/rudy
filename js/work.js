@@ -3951,7 +3951,8 @@ function wsBindGlobalEventsOnce() {
         'visitor-logs-modal',
         'author-login-modal',
         'butterfly-bubble-modal',
-        'friend-detail-modal',
+        'mentor-detail-modal',
+        'mentor-editor-modal',
         'direct-message-modal',
         'vinyl-sheet-backdrop'
       ];
@@ -3960,7 +3961,7 @@ function wsBindGlobalEventsOnce() {
           const el = document.getElementById(id);
           return Boolean(el && !el.classList.contains('hidden'));
         }) ||
-        (typeof isFriendsSkyOpen !== 'undefined' && isFriendsSkyOpen) ||
+        (typeof isMentorsGalleryOpen !== 'undefined' && isMentorsGalleryOpen) ||
         (typeof psOverlayOpen !== 'undefined' && psOverlayOpen);
       if (hasGlobalModalOpen) return;
       wsHideContextMenu();

@@ -63,10 +63,10 @@ function ensureSupabaseClient() {
   return supabaseClient;
 }
 
-const SITE_ASSET_VERSION = '20261225-2';
+const SITE_ASSET_VERSION = '20261226-1';
 let wsNeedsAdminVaultRefresh = false;
 let artNeedsAdminCatalogRefresh = false;
-let friendsNeedsAdminRefresh = false;
+let mentorsNeedsAdminRefresh = false;
 
 function wrapWheelIndex(idx, total) {
   if (!total || total <= 0) return 0;
@@ -86,7 +86,7 @@ function shortestWrapTarget(currentPos, targetIdx, total) {
   return currentPos + wrapWheelDelta(cleanTarget - currentPos, total);
 }
 const FEATURE_SCRIPT_URLS = {
-  friends: `./js/friends.js?v=${SITE_ASSET_VERSION}`,
+  mentors: `./js/mentors.js?v=${SITE_ASSET_VERSION}`,
   moment: `./js/moment.js?v=${SITE_ASSET_VERSION}`,
   art: `./js/art.js?v=${SITE_ASSET_VERSION}`,
   work: `./js/work.js?v=${SITE_ASSET_VERSION}`,
@@ -95,7 +95,7 @@ const FEATURE_SCRIPT_URLS = {
 const featureLoadPromises = {};
 
 function isFeatureModuleLoaded(name) {
-  if (name === 'friends') return typeof openFriendsSkyFromProfile === 'function';
+  if (name === 'mentors') return typeof openMentorsGalleryFromProfile === 'function';
   if (name === 'moment') return typeof buildMomentsFeedHtml === 'function';
   if (name === 'art') return typeof buildArtHtml === 'function';
   if (name === 'work') return typeof buildWorkStudyHtml === 'function';
@@ -151,13 +151,13 @@ function loadFeatureModule(name) {
 }
 
 async function ensureBookModulesLoaded(bookId) {
-  if (bookId === 'work' || bookId === 'art' || bookId === 'friends') {
+  if (bookId === 'work' || bookId === 'art' || bookId === 'mentors') {
     await loadFeatureModule(bookId);
     return;
   }
   if (bookId === 'moment') {
     await loadFeatureModule('moment');
-    Promise.all([loadFeatureModule('work'), loadFeatureModule('art')])
+    Promise.all([loadFeatureModule('work'), loadFeatureModule('art'), loadFeatureModule('mentors')])
       .then(() => {
         if (typeof wsHasFetchedCloudVault !== 'undefined' && !wsHasFetchedCloudVault && typeof wsFetchVaultFromR2 === 'function') {
           wsFetchVaultFromR2();
@@ -165,18 +165,32 @@ async function ensureBookModulesLoaded(bookId) {
         if (typeof hasFetchedArtCatalog !== 'undefined' && !hasFetchedArtCatalog && typeof fetchArtVinylCatalog === 'function') {
           fetchArtVinylCatalog();
         }
+        if (typeof hasFetchedMentorsList !== 'undefined' && !hasFetchedMentorsList && typeof fetchMentorsList === 'function') {
+          fetchMentorsList();
+        }
       })
       .catch(() => {});
   }
 }
 
-async function openFriendsSkyFromProfileLazy(event, skipTransition = false) {
+async function openMentorsGalleryFromProfileLazy(event, skipTransition = false, focusMentorId = '') {
   if (event && typeof event.preventDefault === 'function') {
     event.preventDefault();
   }
-  await loadFeatureModule('friends');
-  if (typeof openFriendsSkyFromProfile === 'function') {
-    openFriendsSkyFromProfile(event, skipTransition);
+  await loadFeatureModule('mentors');
+  if (typeof openMentorsGalleryFromProfile === 'function') {
+    openMentorsGalleryFromProfile(event, skipTransition, focusMentorId);
+  }
+}
+
+async function openMentorDetailLazy(mentorId) {
+  if (!mentorId) return;
+  await loadFeatureModule('mentors');
+  if (typeof openMentorDetailModal === 'function') {
+    if (typeof hasFetchedMentorsList !== 'undefined' && !hasFetchedMentorsList && typeof fetchMentorsList === 'function') {
+      await fetchMentorsList();
+    }
+    openMentorDetailModal(mentorId, { fromGallery: false });
   }
 }
 
@@ -269,7 +283,9 @@ function extractR2KeyFromMediaUrl(url) {
       key === 'work-notes-vault.json' ||
       key === 'work-notes-vault.prev.json' ||
       key === 'site-config.json' ||
-      key === 'friends-list.json'
+      key === 'friends-list.json' ||
+      key === 'mentors-list.json' ||
+      key === 'mentors-list.prev.json'
     ) {
       return '';
     }
@@ -358,8 +374,12 @@ function isOverlayCurrentlyOpen(name) {
       const m = document.getElementById('author-login-modal');
       return Boolean(m && !m.classList.contains('hidden'));
     }
-    case 'friend-detail': {
-      const m = document.getElementById('friend-detail-modal');
+    case 'mentor-editor': {
+      const m = document.getElementById('mentor-editor-modal');
+      return Boolean(m && !m.classList.contains('hidden'));
+    }
+    case 'mentor-detail': {
+      const m = document.getElementById('mentor-detail-modal');
       return Boolean(m && !m.classList.contains('hidden'));
     }
     case 'direct-message':
@@ -385,7 +405,8 @@ function closeNamedOverlayFromHistory(name) {
     case 'global-search': if (typeof closeGlobalSearchModal === 'function') closeGlobalSearchModal(true); return true;
     case 'bubble-editor': if (typeof closeButterflyBubbleEditor === 'function') closeButterflyBubbleEditor(true); return true;
     case 'author-login': closeAuthorLoginModal(true); return true;
-    case 'friend-detail': if (typeof closeFriendDetailModal === 'function') closeFriendDetailModal(true); return true;
+    case 'mentor-editor': if (typeof closeMentorEditorModal === 'function') closeMentorEditorModal(true); return true;
+    case 'mentor-detail': if (typeof closeMentorDetailModal === 'function') closeMentorDetailModal(true); return true;
     case 'direct-message': if (typeof closeDirectMessageModal === 'function') closeDirectMessageModal(true); return true;
     case 'art-review': if (typeof closeArtReviewModal === 'function') closeArtReviewModal(true); return true;
     case 'turntable-sheet': if (typeof toggleTurntableSheet === 'function') toggleTurntableSheet(false, true); return true;
@@ -442,7 +463,8 @@ function consumeOverlayPopOnBack() {
     'global-search',
     'bubble-editor',
     'author-login',
-    'friend-detail',
+    'mentor-editor',
+    'mentor-detail',
     'direct-message',
     'art-review',
     'turntable-sheet',
@@ -1164,7 +1186,7 @@ async function handleAuthorLoginSubmit(event) {
       isAuthorAuthenticated = true;
       wsNeedsAdminVaultRefresh = true;
       artNeedsAdminCatalogRefresh = true;
-      friendsNeedsAdminRefresh = true;
+      mentorsNeedsAdminRefresh = true;
       if (typeof syncButterflyBubbleUi === 'function') syncButterflyBubbleUi();
       if (typeof syncNoteLockStateUi === 'function') syncNoteLockStateUi();
       document.getElementById('author-password-input').value = '';
@@ -1173,7 +1195,7 @@ async function handleAuthorLoginSubmit(event) {
       if (typeof fetchProfileHeatmapMomentsIndex === 'function') fetchProfileHeatmapMomentsIndex(true);
       if (typeof fetchLiveMoments === 'function') await fetchLiveMoments();
       if (typeof fetchMomentComments === 'function') await fetchMomentComments();
-      if (typeof fetchFriendsList === 'function') fetchFriendsList(true);
+      if (typeof fetchMentorsList === 'function') fetchMentorsList(true);
       if (typeof wsFetchVaultFromR2 === 'function') wsFetchVaultFromR2(true);
       if (typeof fetchArtVinylCatalog === 'function') fetchArtVinylCatalog(true);
       await switchChapterDirectly('moment');
@@ -1197,7 +1219,7 @@ async function handleAuthorLogout() {
   if (typeof syncNoteLockStateUi === 'function') syncNoteLockStateUi();
   if (typeof selectedMomentFiles !== 'undefined') selectedMomentFiles = [];
   if (typeof revokeComposerPreviewUrls === 'function') revokeComposerPreviewUrls();
-  if (typeof handleFriendsAuthLogout === 'function') handleFriendsAuthLogout();
+  if (typeof handleMentorsAuthLogout === 'function') handleMentorsAuthLogout();
   // Reset admin-only filters and purge cached admin data from browser storage
   if (typeof activeMomentHiddenOnly !== 'undefined') activeMomentHiddenOnly = false;
   if (typeof artHiddenOnly !== 'undefined') artHiddenOnly = false;
@@ -1212,9 +1234,9 @@ async function handleAuthorLogout() {
   if (typeof wsHasSyncedRealCloudVault !== 'undefined') wsHasSyncedRealCloudVault = false;
   wsNeedsAdminVaultRefresh = false;
   artNeedsAdminCatalogRefresh = false;
-  friendsNeedsAdminRefresh = false;
+  mentorsNeedsAdminRefresh = false;
   if (typeof artHasSyncedAdminCatalog !== 'undefined') artHasSyncedAdminCatalog = false;
-  if (typeof friendsHasSyncedAdminList !== 'undefined') friendsHasSyncedAdminList = false;
+  if (typeof mentorsHasSyncedAdminList !== 'undefined') mentorsHasSyncedAdminList = false;
   if (typeof fetchProfileHeatmapMomentsIndex === 'function') fetchProfileHeatmapMomentsIndex(true);
   if (typeof fetchLiveMoments === 'function') await fetchLiveMoments();
   if (typeof wsFetchVaultFromR2 === 'function') await wsFetchVaultFromR2(true);
@@ -1241,7 +1263,7 @@ async function initSupabaseSession() {
     if (isAuthorAuthenticated) {
       wsNeedsAdminVaultRefresh = true;
       artNeedsAdminCatalogRefresh = true;
-      friendsNeedsAdminRefresh = true;
+      mentorsNeedsAdminRefresh = true;
     }
     if (typeof syncButterflyBubbleUi === 'function') syncButterflyBubbleUi();
     if (typeof syncNoteLockStateUi === 'function') syncNoteLockStateUi();
@@ -1249,7 +1271,7 @@ async function initSupabaseSession() {
       if (typeof fetchProfileHeatmapMomentsIndex === 'function') fetchProfileHeatmapMomentsIndex(true);
       if (typeof hasStartedMomentsFetch !== 'undefined' && hasStartedMomentsFetch && typeof fetchLiveMoments === 'function') fetchLiveMoments();
       if (typeof fetchMomentComments === 'function') fetchMomentComments();
-      if (typeof fetchFriendsList === 'function') fetchFriendsList(true);
+      if (typeof fetchMentorsList === 'function') fetchMentorsList(true);
       if (typeof wsFetchVaultFromR2 === 'function') wsFetchVaultFromR2(true);
       if (typeof fetchArtVinylCatalog === 'function') fetchArtVinylCatalog(true);
       if (currentView === 'chapter' && activeBookId) {
@@ -1263,17 +1285,17 @@ async function initSupabaseSession() {
         isAuthorAuthenticated = nextAuth;
         if (typeof syncButterflyBubbleUi === 'function') syncButterflyBubbleUi();
         if (typeof syncNoteLockStateUi === 'function') syncNoteLockStateUi();
-        if (!isAuthorAuthenticated && typeof handleFriendsAuthLogout === 'function') {
+        if (!isAuthorAuthenticated && typeof handleMentorsAuthLogout === 'function') {
           artNeedsAdminCatalogRefresh = false;
-          friendsNeedsAdminRefresh = false;
+          mentorsNeedsAdminRefresh = false;
           if (typeof artHasSyncedAdminCatalog !== 'undefined') artHasSyncedAdminCatalog = false;
-          if (typeof friendsHasSyncedAdminList !== 'undefined') friendsHasSyncedAdminList = false;
-          handleFriendsAuthLogout();
+          if (typeof mentorsHasSyncedAdminList !== 'undefined') mentorsHasSyncedAdminList = false;
+          handleMentorsAuthLogout();
         } else if (isAuthorAuthenticated) {
           wsNeedsAdminVaultRefresh = true;
           artNeedsAdminCatalogRefresh = true;
-          friendsNeedsAdminRefresh = true;
-          if (typeof fetchFriendsList === 'function') fetchFriendsList(true);
+          mentorsNeedsAdminRefresh = true;
+          if (typeof fetchMentorsList === 'function') fetchMentorsList(true);
           if (typeof wsFetchVaultFromR2 === 'function') wsFetchVaultFromR2(true);
           if (typeof fetchArtVinylCatalog === 'function') fetchArtVinylCatalog(true);
         }
@@ -1331,6 +1353,9 @@ const DEFAULT_SITE_CONFIG = {
   defaultBookId: 'profile',
   winterSnowEnabled: false,
   artLayoutMode: 'wheel',
+  mentorsLayoutMode: 'gallery',
+  mentorsTitle: 'Guiding Lights',
+  mentorsSubtitle: 'Those who lit the way along my self-study journey.',
   noteAccentPreset: 'gold',
   noteFollowArtColor: true,
   noteSectionLocked: false,
@@ -1543,6 +1568,21 @@ function getArtLayoutMode() {
   return sanitizeArtLayoutMode(siteConfig && siteConfig.artLayoutMode, 'wheel');
 }
 
+function sanitizeMentorsLayoutMode(val, fallback = DEFAULT_SITE_CONFIG.mentorsLayoutMode) {
+  const clean = typeof val === 'string' ? val.trim() : '';
+  return clean === 'path' ? 'path' : (clean === 'gallery' ? 'gallery' : fallback);
+}
+
+function getMentorsGalleryTitle() {
+  const t = siteConfig && typeof siteConfig.mentorsTitle === 'string' ? siteConfig.mentorsTitle.trim() : '';
+  return t || DEFAULT_SITE_CONFIG.mentorsTitle;
+}
+
+function getMentorsGallerySubtitle() {
+  const s = siteConfig && typeof siteConfig.mentorsSubtitle === 'string' ? siteConfig.mentorsSubtitle.trim() : '';
+  return s || DEFAULT_SITE_CONFIG.mentorsSubtitle;
+}
+
 let siteConfig = (() => {
   try {
     const raw = localStorage.getItem(SITE_CONFIG_CACHE_KEY);
@@ -1582,6 +1622,13 @@ let siteConfig = (() => {
         defaultBookId: sanitizeDefaultBookId(parsed.defaultBookId, DEFAULT_SITE_CONFIG.defaultBookId),
         winterSnowEnabled: Boolean(parsed.winterSnowEnabled),
         artLayoutMode: sanitizeArtLayoutMode(parsed.artLayoutMode, DEFAULT_SITE_CONFIG.artLayoutMode),
+        mentorsLayoutMode: sanitizeMentorsLayoutMode(parsed.mentorsLayoutMode, DEFAULT_SITE_CONFIG.mentorsLayoutMode),
+        mentorsTitle: typeof parsed.mentorsTitle === 'string' && parsed.mentorsTitle.trim()
+          ? parsed.mentorsTitle.trim().slice(0, 60)
+          : DEFAULT_SITE_CONFIG.mentorsTitle,
+        mentorsSubtitle: typeof parsed.mentorsSubtitle === 'string' && parsed.mentorsSubtitle.trim()
+          ? parsed.mentorsSubtitle.trim().slice(0, 160)
+          : DEFAULT_SITE_CONFIG.mentorsSubtitle,
         noteAccentPreset: sanitizeNoteAccentPreset(parsed.noteAccentPreset, DEFAULT_SITE_CONFIG.noteAccentPreset),
         noteFollowArtColor: parsed.noteFollowArtColor !== false,
         noteSectionLocked: Boolean(parsed.noteSectionLocked),
@@ -1609,6 +1656,9 @@ let siteConfig = (() => {
     defaultBookId: DEFAULT_SITE_CONFIG.defaultBookId,
     winterSnowEnabled: false,
     artLayoutMode: DEFAULT_SITE_CONFIG.artLayoutMode,
+    mentorsLayoutMode: DEFAULT_SITE_CONFIG.mentorsLayoutMode,
+    mentorsTitle: DEFAULT_SITE_CONFIG.mentorsTitle,
+    mentorsSubtitle: DEFAULT_SITE_CONFIG.mentorsSubtitle,
     noteAccentPreset: DEFAULT_SITE_CONFIG.noteAccentPreset,
     noteFollowArtColor: DEFAULT_SITE_CONFIG.noteFollowArtColor,
     noteSectionLocked: false,
@@ -1948,6 +1998,27 @@ async function fetchSiteConfig() {
         changed = true;
       }
     }
+    if (typeof data.mentorsLayoutMode === 'string') {
+      const nextMentorsLayout = sanitizeMentorsLayoutMode(data.mentorsLayoutMode, DEFAULT_SITE_CONFIG.mentorsLayoutMode);
+      if (nextMentorsLayout !== siteConfig.mentorsLayoutMode) {
+        siteConfig.mentorsLayoutMode = nextMentorsLayout;
+        changed = true;
+      }
+    }
+    if (typeof data.mentorsTitle === 'string') {
+      const nextTitle = data.mentorsTitle.trim().slice(0, 60) || DEFAULT_SITE_CONFIG.mentorsTitle;
+      if (nextTitle !== siteConfig.mentorsTitle) {
+        siteConfig.mentorsTitle = nextTitle;
+        changed = true;
+      }
+    }
+    if (typeof data.mentorsSubtitle === 'string') {
+      const nextSub = data.mentorsSubtitle.trim().slice(0, 160) || DEFAULT_SITE_CONFIG.mentorsSubtitle;
+      if (nextSub !== siteConfig.mentorsSubtitle) {
+        siteConfig.mentorsSubtitle = nextSub;
+        changed = true;
+      }
+    }
     if (typeof data.noteAccentPreset === 'string') {
       const nextNoteAccent = sanitizeNoteAccentPreset(data.noteAccentPreset, DEFAULT_SITE_CONFIG.noteAccentPreset);
       if (nextNoteAccent !== siteConfig.noteAccentPreset) {
@@ -2008,8 +2079,11 @@ async function fetchSiteConfig() {
         renderChapterContent(activeBookId);
         setTimeout(() => syncButterflyToCloseButton(false), 60);
       }
-      if (typeof isFriendsSkyOpen !== 'undefined' && isFriendsSkyOpen && typeof renderFriendsSkyStage === 'function') {
-        renderFriendsSkyStage(false);
+      if (typeof isMentorsGalleryOpen !== 'undefined' && isMentorsGalleryOpen && typeof renderMentorsGalleryStage === 'function') {
+        renderMentorsGalleryStage();
+      }
+      if (typeof refreshMomentLinkedMentorSlots === 'function') {
+        refreshMomentLinkedMentorSlots();
       }
     }
   } catch (err) {
@@ -2071,6 +2145,15 @@ async function saveSiteConfigToR2(partialUpdates = {}) {
   }
   if (typeof partialUpdates.artLayoutMode === 'string') {
     siteConfig.artLayoutMode = sanitizeArtLayoutMode(partialUpdates.artLayoutMode, DEFAULT_SITE_CONFIG.artLayoutMode);
+  }
+  if (typeof partialUpdates.mentorsLayoutMode === 'string') {
+    siteConfig.mentorsLayoutMode = sanitizeMentorsLayoutMode(partialUpdates.mentorsLayoutMode, DEFAULT_SITE_CONFIG.mentorsLayoutMode);
+  }
+  if (typeof partialUpdates.mentorsTitle === 'string') {
+    siteConfig.mentorsTitle = partialUpdates.mentorsTitle.trim().slice(0, 60) || DEFAULT_SITE_CONFIG.mentorsTitle;
+  }
+  if (typeof partialUpdates.mentorsSubtitle === 'string') {
+    siteConfig.mentorsSubtitle = partialUpdates.mentorsSubtitle.trim().slice(0, 160) || DEFAULT_SITE_CONFIG.mentorsSubtitle;
   }
   if (typeof partialUpdates.noteAccentPreset === 'string') {
     siteConfig.noteAccentPreset = sanitizeNoteAccentPreset(partialUpdates.noteAccentPreset, DEFAULT_SITE_CONFIG.noteAccentPreset);

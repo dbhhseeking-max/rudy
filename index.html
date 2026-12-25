@@ -61,7 +61,7 @@
   <link rel="preload" href="./fonts/inter-normal-300-1.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="stylesheet" href="./css/fonts.css?v=20261130-10" />
   <link rel="stylesheet" href="./css/tailwind.min.css?v=20261128" />
-  <link rel="stylesheet" href="./css/styles.css?v=20261225-2" />
+  <link rel="stylesheet" href="./css/styles.css?v=20261226-1" />
 </head>
 <body class="antialiased selection:bg-[#0a84ff]/25 selection:text-white">
   <div id="site-bg-wallpaper" aria-hidden="true"></div>
@@ -1300,61 +1300,40 @@
   </div>
 
   <!-- ========================================================================
-       STARRY FRIEND LIST SKY OVERLAY & BUTTERFLY-WRAP ASCENT TRANSITION
+       MENTORS GALLERY — DEDICATED DARK MUSEUM OVERLAY & MODALS
        ======================================================================== -->
-  <div id="friends-transition-layer" class="hidden" aria-hidden="true"></div>
-
   <div
-    id="friends-sky-overlay"
-    onclick="dismissMobileFriendTooltip(event)"
-    class="hidden opacity-0 fixed inset-0 z-[72] flex flex-col overflow-hidden"
-  >
-    <!-- Top Sky Header Bar (Follows Light / Dark Mode) -->
-    <div id="friends-sky-topbar" class="friends-sky-topbar relative z-30 flex items-center justify-between gap-3 px-4 sm:px-7 py-3.5 border-b border-white/10 backdrop-blur-md shrink-0">
-      <div class="flex items-center gap-3 min-w-0">
-        <span class="friends-sky-title font-mono-code text-xs tracking-[0.18em] uppercase text-[#0a84ff] shrink-0">
-          ✦ FRIEND LIST
-        </span>
-        <span id="friends-sky-subtitle" class="hidden sm:inline font-mono-code text-[10px] tracking-wider uppercase text-white/45 truncate">
-          HOVER ANY STAR TO SEE THEIR NICKNAME
-        </span>
-      </div>
+    id="mentors-gallery-overlay"
+    class="hidden opacity-0 fixed inset-0 z-[72] overflow-hidden"
+    role="region"
+    aria-label="Mentors Gallery"
+  ></div>
 
-      <div class="flex items-center gap-2 shrink-0">
-        <button
-          id="btn-friends-add"
-          type="button"
-          hidden
-          onclick="openFriendDetailModal('__new__')"
-          class="hidden ios-accent-pill-btn inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full font-mono-code text-[11px] transition cursor-pointer"
-        >
-          <span>+</span>
-          <span>Add Friend</span>
-        </button>
-        <button
-          type="button"
-          onclick="closeFriendsSky()"
-          class="friends-close-pill inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full border border-white/15 bg-white/[0.06] font-mono-code text-xs text-white/85 hover:text-[#0a84ff] transition cursor-pointer"
-        >
-          <span>←</span>
-          <span>Profile</span>
-        </button>
-      </div>
-    </div>
-
-    <!-- Starry Constellation Stage -->
-    <div id="friends-sky-stage" class="relative flex-1 min-h-0 overflow-hidden select-none"></div>
-  </div>
-
-  <!-- Admin-Only Friend Detail & Edit Modal (Strictly Invisible to Visitors) -->
+  <!-- Public Mentor Dossier Reader Modal -->
   <div
-    id="friend-detail-modal"
-    onclick="if (event.target === this) closeFriendDetailModal()"
-    class="fixed inset-0 z-[97] hidden items-center justify-center bg-black/72 backdrop-blur-sm px-4"
+    id="mentor-detail-modal"
+    onclick="if (event.target === this) closeMentorDetailModal()"
+    class="mentors-modal-backdrop fixed inset-0 z-[96] hidden items-center justify-center p-3 sm:p-6 overflow-y-auto"
+    role="dialog"
+    aria-modal="true"
   >
     <div
-      id="friend-detail-panel"
-      class="ios-glass w-full max-w-md rounded-2xl border border-white/15 p-6 shadow-2xl space-y-4 folio-fade-in"
+      id="mentor-detail-panel"
+      class="mentors-modal-glass w-full max-w-3xl rounded-3xl overflow-hidden flex flex-col my-auto"
+    ></div>
+  </div>
+
+  <!-- Admin-Only Mentor Add / Edit Modal -->
+  <div
+    id="mentor-editor-modal"
+    onclick="if (event.target === this) closeMentorEditorModal()"
+    class="mentors-modal-backdrop fixed inset-0 z-[97] hidden items-center justify-center p-3 sm:p-6 overflow-y-auto"
+    role="dialog"
+    aria-modal="true"
+  >
+    <div
+      id="mentor-editor-panel"
+      class="mentors-modal-glass w-full max-w-2xl rounded-3xl overflow-hidden flex flex-col my-auto"
     ></div>
   </div>
 
@@ -1528,9 +1507,9 @@
   <!-- ========================================================================
        MODULAR APPLICATION SCRIPTS (LOAD ORDER PRESERVES SHARED STATE & AUDIO)
        ======================================================================== -->
-  <script defer src="./js/core.js?v=20261225-2"></script>
-  <script defer src="./js/profile.js?v=20261225-2"></script>
-  <script defer src="./js/app.js?v=20261225-2"></script>
+  <script defer src="./js/core.js?v=20261226-1"></script>
+  <script defer src="./js/profile.js?v=20261226-1"></script>
+  <script defer src="./js/app.js?v=20261226-1"></script>
   <script>
     if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
       window.addEventListener('load', function () {

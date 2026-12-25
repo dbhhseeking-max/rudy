@@ -4004,500 +4004,260 @@ html.theme-light .profile-thumb-expanded-frame {
   touch-action: manipulation;
 }
 
-body.friends-sky-lock {
+body.mentors-gallery-lock {
   overflow: hidden;
 }
 
-.profile-to-butterflies-fade {
-  opacity: 0 !important;
-  transform: scale(0.97) translateY(-10px) !important;
-  transition: opacity 0.42s ease, transform 0.48s ease !important;
+/* ==========================================================================
+   MENTORS GALLERY — DEDICATED DARK MUSEUM AESTHETIC (ALWAYS DARK)
+   ========================================================================== */
+#mentors-gallery-overlay {
+  background-color: #090a0d;
+  color: #f3f1ec;
+  background-image:
+    radial-gradient(ellipse 68% 42% at 50% -4%, rgba(228, 212, 167, 0.10) 0%, rgba(228, 212, 167, 0.03) 34%, transparent 70%),
+    radial-gradient(circle at 14% 28%, rgba(120, 146, 190, 0.055) 0%, transparent 46%),
+    radial-gradient(circle at 86% 72%, rgba(186, 152, 112, 0.05) 0%, transparent 50%),
+    linear-gradient(180deg, #0b0c10 0%, #090a0d 55%, #07080a 100%);
+  transition: opacity 0.32s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.profile-avatar-trigger {
-  transition: box-shadow 0.35s ease, transform 0.35s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.profile-avatar-trigger:hover {
-  box-shadow: 0 0 34px rgba(228, 212, 167, 0.36);
-}
-
-/* Butterfly-Wrap Ascent Transition Layer */
-#friends-transition-layer {
-  position: fixed;
-  inset: 0;
-  z-index: 88;
-  pointer-events: none;
-  overflow: hidden;
-}
-
-.friends-ascending-avatar {
-  position: fixed;
-  top: 0;
-  left: 0;
-  z-index: 2;
-  will-change: transform, opacity;
-}
-
-.friends-wrap-butterfly {
-  position: fixed;
-  top: 0;
-  left: 0;
-  width: 34px;
-  height: 34px;
-  z-index: 4;
-  opacity: 0;
-  will-change: transform, opacity;
-  filter: drop-shadow(0 0 4px rgba(228, 212, 167, 0.3));
-}
-
-.friends-wrap-butterfly .wing-left {
-  animation: flapLeft 0.17s ease-in-out infinite alternate;
-}
-
-.friends-wrap-butterfly .wing-right {
-  animation: flapRight 0.17s ease-in-out infinite alternate;
-}
-
-/* Deep Midnight Starry Sky Overlay (Dark) + Crisp Apple Sky (Light) */
-#friends-sky-overlay {
-  background:
-    radial-gradient(circle at 50% 50%, rgba(28, 36, 56, 0.38) 0%, rgba(10, 12, 19, 0.88) 54%, #06070b 100%),
-    radial-gradient(circle at 18% 22%, rgba(10, 132, 255, 0.05) 0%, transparent 45%),
-    radial-gradient(circle at 82% 78%, rgba(86, 156, 214, 0.05) 0%, transparent 45%),
-    #06070b;
-  transition: opacity 0.48s cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.friends-sky-topbar {
-  background: rgba(12, 14, 18, 0.78);
-}
-
-html.theme-light #friends-sky-overlay {
-  background:
-    radial-gradient(circle at 50% 45%, rgba(255, 255, 255, 0.94) 0%, rgba(245, 245, 247, 0.96) 60%, #e9ecf2 100%),
-    radial-gradient(circle at 18% 20%, rgba(0, 122, 255, 0.07) 0%, transparent 45%),
-    radial-gradient(circle at 82% 80%, rgba(90, 200, 250, 0.08) 0%, transparent 45%),
-    #f5f5f7;
-}
-
-html.theme-light .friends-sky-topbar {
-  background: rgba(255, 255, 255, 0.82) !important;
-  border-bottom-color: rgba(0, 0, 0, 0.08) !important;
-}
-
-html.theme-light .friends-sky-title {
-  color: #007aff !important;
-}
-
-html.theme-light #friends-sky-subtitle {
-  color: #6e6e73 !important;
-}
-
-html.theme-light .friends-close-pill {
-  background: rgba(255, 255, 255, 0.92) !important;
-  border-color: rgba(0, 0, 0, 0.1) !important;
-  color: #1d1d1f !important;
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.06);
-}
-
-html.theme-light .friends-close-pill:hover {
-  color: #007aff !important;
-}
-
-.friends-ambient-layer,
-.friends-fx-layer {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  overflow: hidden;
-}
-
-.friends-fx-layer {
-  z-index: 12;
-}
-
-@keyframes skyStarTwinkle {
-  0%, 100% {
-    opacity: 0.2;
-    transform: scale(0.85);
-  }
-  50% {
-    opacity: 0.82;
-    transform: scale(1.18);
-  }
-}
-
-.friends-ambient-star {
-  position: absolute;
-  border-radius: 9999px;
-  background: rgba(235, 242, 255, 0.85);
-  box-shadow: 0 0 4px rgba(10, 132, 255, 0.35);
-  animation: skyStarTwinkle 3.6s ease-in-out infinite;
-}
-
-html.theme-light .friends-ambient-star {
-  background: rgba(0, 122, 255, 0.38);
-  box-shadow: 0 0 4px rgba(0, 122, 255, 0.22);
-}
-
-/* Soft Morph Burst Ring (Butterfly <-> Avatar) */
-@keyframes friendMorphRingBurst {
-  0% {
-    transform: translate(-50%, -50%) scale(0.35);
-    opacity: 0.72;
-  }
-  100% {
-    transform: translate(-50%, -50%) scale(2.6);
-    opacity: 0;
-  }
-}
-
-.friends-morph-ring {
-  position: absolute;
-  width: 24px;
-  height: 24px;
-  border-radius: 9999px;
-  border: 1.4px solid rgba(10, 132, 255, 0.65);
-  box-shadow: 0 0 12px rgba(10, 132, 255, 0.4);
-  pointer-events: none;
-  animation: friendMorphRingBurst 0.56s cubic-bezier(0.22, 1, 0.36, 1) forwards;
-}
-
-@keyframes friendCometMoteFade {
-  0% {
-    transform: translate(-50%, -50%) scale(1);
-    opacity: 0.62;
-  }
-  100% {
-    transform: translate(-50%, -50%) scale(0.1);
-    opacity: 0;
-  }
-}
-
-.friends-comet-mote {
-  position: absolute;
-  border-radius: 9999px;
-  background: rgba(246, 234, 198, 0.85);
-  box-shadow: 0 0 5px rgba(228, 212, 167, 0.55);
-  pointer-events: none;
-  animation: friendCometMoteFade 0.68s ease-out forwards;
-}
-
-/* Center Rudy Avatar — Soft Borderless Micro-Glow + Draggable Comet Head */
-.friends-rudy-center {
-  position: absolute;
-  left: 0;
-  top: 0;
-  z-index: 22;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  cursor: grab;
-  touch-action: none;
-  user-select: none;
-  -webkit-user-select: none;
-  will-change: transform;
-}
-
-.friends-rudy-center:active,
-.friends-rudy-center.is-comet-head {
-  cursor: grabbing;
-  z-index: 35;
-}
-
-@keyframes rudySoftHaloBreath {
-  0%, 100% {
-    opacity: 0.72;
-    transform: translate(-50%, -50%) scale(0.96);
-  }
-  50% {
-    opacity: 1;
-    transform: translate(-50%, -50%) scale(1.04);
-  }
-}
-
-.friends-rudy-halo {
-  position: absolute;
-  left: 50%;
-  top: calc(var(--fl-rudy-size) * 0.5);
-  width: calc(var(--fl-rudy-size) * 1.65);
-  height: calc(var(--fl-rudy-size) * 1.65);
-  transform: translate(-50%, -50%);
-  border-radius: 9999px;
-  background: radial-gradient(
-    circle,
-    rgba(10, 132, 255, 0.18) 0%,
-    rgba(90, 200, 250, 0.06) 45%,
-    transparent 72%
-  );
-  pointer-events: none;
-  animation: rudySoftHaloBreath 4.2s ease-in-out infinite;
-  transition: opacity 0.3s ease, filter 0.3s ease;
-}
-
-.friends-rudy-center.is-comet-head .friends-rudy-halo {
-  background: radial-gradient(
-    circle,
-    rgba(10, 132, 255, 0.3) 0%,
-    rgba(90, 200, 250, 0.1) 46%,
-    transparent 74%
-  );
-}
-
-.friends-rudy-frame {
-  position: relative;
-  width: var(--fl-rudy-size);
-  height: var(--fl-rudy-size);
-  border-radius: 9999px;
-  padding: 2px;
-  background: linear-gradient(135deg, rgba(10, 132, 255, 0.75), rgba(90, 200, 250, 0.5), rgba(255, 255, 255, 0.65));
-  box-shadow: 0 0 18px rgba(10, 132, 255, 0.18), 0 10px 26px rgba(0, 0, 0, 0.52);
-  transition: box-shadow 0.28s ease, transform 0.28s ease;
-}
-
-html.theme-light .friends-rudy-frame {
-  box-shadow: 0 10px 26px rgba(0, 122, 255, 0.18), 0 4px 12px rgba(0, 0, 0, 0.08);
-}
-
-.friends-rudy-center.is-comet-head .friends-rudy-frame {
-  transform: scale(1.05);
-  box-shadow: 0 0 28px rgba(10, 132, 255, 0.36), 0 12px 32px rgba(0, 0, 0, 0.55);
-}
-
-.friends-rudy-caption {
-  margin-top: 8px;
-  font-size: 14px;
-  color: rgba(243, 241, 236, 0.88);
-  letter-spacing: 0.04em;
-  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.75);
-  transition: opacity 0.25s ease;
-}
-
-html.theme-light .friends-rudy-caption {
-  color: #1d1d1f;
-  text-shadow: none;
-}
-
-.friends-rudy-center.is-comet-head .friends-rudy-caption {
-  opacity: 0.45;
-}
-
-/* Friend Star Node — GPU-Positioned Free-Floating Avatar & Comet Butterfly Morph */
-.friends-star-node {
-  position: absolute;
-  left: 0;
-  top: 0;
-  z-index: 18;
-  will-change: transform;
-}
-
-.friends-star-node:hover,
-.friends-star-node.is-tooltip-open {
-  z-index: 32;
-}
-
-.friends-avatar-btn {
-  position: relative;
-  display: block;
-  width: var(--fl-friend-size);
-  height: var(--fl-friend-size);
-  border-radius: 9999px;
-  padding: 0;
-  background: transparent;
-  border: none;
-  cursor: default;
-  transition: transform 0.42s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.36s ease;
-  outline: none;
-}
-
-.friends-avatar-btn.is-admin-clickable {
-  cursor: pointer;
-}
-
-.friends-star-node.is-pending .friends-avatar-btn {
-  opacity: 0;
-  transform: scale(0.2);
-  pointer-events: none;
-}
-
-.friends-star-node.is-revealed .friends-avatar-btn {
-  opacity: 1;
-  transform: scale(1);
-}
-
-.friends-star-node.is-revealed:not(.is-comet-butterfly) .friends-avatar-btn:hover,
-.friends-star-node.is-tooltip-open:not(.is-comet-butterfly) .friends-avatar-btn {
-  transform: scale(1.1);
-}
-
-.friends-star-node.is-comet-butterfly .friends-avatar-btn {
-  opacity: 0 !important;
-  transform: scale(0.22) !important;
-  pointer-events: none !important;
-}
-
-/* Small 3D Champagne-Gold Butterfly attached to each friend node for Comet Tail mode */
-.friends-comet-butterfly {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 30px;
-  height: 30px;
-  transform: translate(-50%, -50%) scale(0.25);
-  opacity: 0;
-  pointer-events: none;
-  filter: drop-shadow(0 0 5px rgba(228, 212, 167, 0.42));
-  transition: opacity 0.24s ease;
-  will-change: transform, opacity;
-}
-
-.friends-star-node.is-comet-butterfly .friends-comet-butterfly {
-  opacity: 0.96;
-}
-
-.friends-comet-butterfly .wing-left {
-  animation: flapLeft 0.16s ease-in-out infinite alternate;
-}
-
-.friends-comet-butterfly .wing-right {
-  animation: flapRight 0.16s ease-in-out infinite alternate;
-}
-
-.friends-avatar-ring {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
+.mentors-gallery-scroll {
   height: 100%;
-  border-radius: 9999px;
-  padding: 2px;
-  background: linear-gradient(135deg, var(--friend-accent, #0a84ff), rgba(255, 255, 255, 0.3));
-  box-shadow: 0 0 12px rgba(10, 132, 255, 0.16), 0 8px 18px rgba(0, 0, 0, 0.45);
-  transition: box-shadow 0.3s ease;
+  overflow-y: auto;
+  overflow-x: hidden;
+  -webkit-overflow-scrolling: touch;
 }
 
-html.theme-light .friends-avatar-ring {
-  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.12);
+.mentors-gallery-topbar {
+  background: rgba(10, 11, 15, 0.88);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
 }
 
-html.theme-light .friends-avatar-fallback {
-  background: radial-gradient(circle at 30% 30%, #ffffff, #e5e5ea) !important;
+.font-serif-museum {
+  font-family: "Newsreader", "New York", "Iowan Old Style", Georgia, "Songti SC", serif;
+}
+
+.mentor-gold-hairline {
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(228, 212, 167, 0.52), transparent);
+}
+
+.mentor-portrait-card {
+  background: linear-gradient(165deg, rgba(24, 25, 31, 0.94), rgba(13, 14, 18, 0.96));
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  transition: border-color 340ms ease, transform 340ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 340ms ease;
+}
+
+.mentor-portrait-card:hover {
+  border-color: rgba(228, 212, 167, 0.42);
+  box-shadow: 0 22px 48px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(228, 212, 167, 0.12);
+}
+
+.mentor-portrait-card.is-hidden-draft {
+  border-style: dashed;
+  border-color: rgba(228, 212, 167, 0.35);
+  opacity: 0.88;
+}
+
+.mentor-portrait-reveal {
+  filter: grayscale(100%) contrast(1.06) brightness(0.92);
+  transition: filter 500ms cubic-bezier(0.22, 1, 0.36, 1), transform 600ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.mentor-portrait-card:hover .mentor-portrait-reveal,
+.mentor-portrait-card:focus-visible .mentor-portrait-reveal {
+  filter: grayscale(8%) contrast(1.02) brightness(1.02);
+}
+
+.mentor-portrait-card:hover .mentor-portrait-zoom {
+  transform: scale(1.03);
+}
+
+.mentor-portrait-fallback {
+  background: radial-gradient(circle at 50% 35%, rgba(228, 212, 167, 0.14), rgba(18, 19, 24, 0.96) 72%);
+}
+
+.mentor-clamp-2 {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.mentor-path-spine {
+  position: relative;
+  border-left: 1px solid rgba(228, 212, 167, 0.28);
+}
+
+.mentor-path-dot {
+  position: absolute;
+  left: -5px;
+  top: 24px;
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  background: #090a0d;
+  border: 1.5px solid #e4d4a7;
+  box-shadow: 0 0 12px rgba(228, 212, 167, 0.42);
+}
+
+.mentor-landmark-inset {
+  background: linear-gradient(135deg, rgba(228, 212, 167, 0.068), rgba(228, 212, 167, 0.015));
+  border: 1px solid rgba(228, 212, 167, 0.16);
+  border-left: 2px solid #e4d4a7;
+}
+
+.mentor-empty-card,
+.mentor-header-edit-card {
+  background: linear-gradient(160deg, rgba(24, 26, 32, 0.88), rgba(14, 15, 20, 0.92));
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.52);
+}
+
+.mentor-admin-mini-btn,
+.mentor-admin-overlay-btn {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 11px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(10, 11, 15, 0.78);
+  color: #dcd8cf;
+  cursor: pointer;
+  transition: border-color 0.2s ease, background-color 0.2s ease, color 0.2s ease;
+}
+
+.mentor-admin-mini-btn:disabled,
+.mentor-admin-overlay-btn:disabled {
+  opacity: 0.3;
+  cursor: not-allowed;
+}
+
+.mentor-admin-mini-btn:hover:not(:disabled),
+.mentor-admin-overlay-btn:hover:not(:disabled) {
+  border-color: rgba(255, 255, 255, 0.4);
+  color: #ffffff;
+}
+
+.mentor-admin-mini-btn.is-gold,
+.mentor-admin-overlay-btn.is-gold {
+  border-color: rgba(228, 212, 167, 0.45);
+  color: #e4d4a7;
+}
+
+.mentor-admin-mini-btn.is-gold:hover,
+.mentor-admin-overlay-btn.is-gold:hover {
+  background: #e4d4a7;
+  color: #14130f;
+}
+
+.mentors-modal-backdrop {
+  background: rgba(5, 6, 9, 0.80);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+.mentors-modal-glass {
+  background: linear-gradient(160deg, rgba(22, 24, 30, 0.96), rgba(12, 13, 18, 0.98));
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  color: #f3f1ec;
+  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.68), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.mentor-input {
+  width: 100%;
+  background: rgba(9, 10, 14, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #f3f1ec;
+  border-radius: 10px;
+  padding: 9px 12px;
+  font-size: 13px;
+  line-height: 1.5;
+  outline: none;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.mentor-input:focus {
+  border-color: rgba(228, 212, 167, 0.58);
+  box-shadow: 0 0 0 3px rgba(228, 212, 167, 0.12);
+}
+
+.mentor-input::placeholder {
+  color: #6b6a65;
+}
+
+.mentor-note-chip {
+  background: rgba(228, 212, 167, 0.055);
+  border: 1px solid rgba(228, 212, 167, 0.20);
+  transition: background-color 0.2s ease, border-color 0.2s ease, transform 0.2s ease;
+}
+
+.mentor-note-chip:hover {
+  background: rgba(228, 212, 167, 0.11);
+  border-color: rgba(228, 212, 167, 0.45);
+  transform: translateY(-1px);
+}
+
+.mentor-moment-backlink-chip {
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: #9e9b93;
+  transition: border-color 0.2s ease, color 0.2s ease, background-color 0.2s ease;
+}
+
+.mentor-moment-backlink-chip:hover {
+  background: rgba(255, 255, 255, 0.07);
+  border-color: rgba(228, 212, 167, 0.30);
+  color: #e6e2d8;
+}
+
+/* Embedded Mentor Card inside Moments (Dark + Light mode aware) */
+.moment-mentor-card {
+  background: linear-gradient(135deg, rgba(24, 23, 20, 0.88), rgba(14, 15, 19, 0.92));
+  border-color: rgba(228, 212, 167, 0.24);
+  transition: border-color 0.25s ease, transform 0.25s ease, box-shadow 0.25s ease;
+}
+
+.moment-mentor-card:hover {
+  border-color: rgba(228, 212, 167, 0.52);
+  transform: translateY(-1px);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.36);
+}
+
+.moment-mentor-thumb img {
+  filter: grayscale(85%) contrast(1.04);
+  transition: filter 0.4s ease;
+}
+
+.moment-mentor-card:hover .moment-mentor-thumb img {
+  filter: grayscale(0%) contrast(1.02);
+}
+
+html.theme-light .moment-mentor-card {
+  background: linear-gradient(135deg, rgba(255, 253, 248, 0.92), rgba(247, 244, 236, 0.92));
+  border-color: rgba(154, 119, 40, 0.28);
+  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.06);
+}
+
+html.theme-light .moment-mentor-card:hover {
+  border-color: rgba(154, 119, 40, 0.55);
+}
+
+html.theme-light .moment-mentor-card .text-\[\#f3f1ec\] {
   color: #1d1d1f !important;
 }
 
-.friends-avatar-btn:hover .friends-avatar-ring,
-.friends-star-node.is-tooltip-open .friends-avatar-ring {
-  box-shadow: 0 0 20px rgba(10, 132, 255, 0.34), 0 10px 22px rgba(0, 0, 0, 0.48);
-}
-
-/* Hover / Tap Nickname Tooltip */
-.friends-nickname-tooltip {
-  position: absolute;
-  bottom: calc(100% + 10px);
-  left: 50%;
-  transform: translateX(-50%) translateY(5px) scale(0.94);
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 4px 11px;
-  border-radius: 9999px;
-  background: rgba(24, 26, 32, 0.92);
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  color: #f5f5f7;
-  font-family: 'JetBrains Mono', monospace;
-  font-size: 11px;
-  white-space: nowrap;
-  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.55);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.22s ease, transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
-  z-index: 40;
-}
-
-.friends-nickname-tooltip::after {
-  content: '';
-  position: absolute;
-  top: 100%;
-  left: 50%;
-  transform: translateX(-50%);
-  border-width: 5px;
-  border-style: solid;
-  border-color: rgba(255, 255, 255, 0.18) transparent transparent transparent;
-}
-
-html.theme-light .friends-nickname-tooltip {
-  background: rgba(255, 255, 255, 0.95);
-  border-color: rgba(0, 0, 0, 0.09);
-  color: #1d1d1f;
-  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.12);
-}
-
-html.theme-light .friends-nickname-tooltip::after {
-  border-color: rgba(255, 255, 255, 0.95) transparent transparent transparent;
-}
-
-.friends-tooltip-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 9999px;
-  flex-shrink: 0;
-}
-
-.friends-avatar-btn:hover .friends-nickname-tooltip,
-.friends-avatar-btn:focus-visible .friends-nickname-tooltip,
-.friends-star-node.is-tooltip-open .friends-nickname-tooltip {
-  opacity: 1;
-  transform: translateX(-50%) translateY(0) scale(1);
-}
-
-.friends-empty-caption {
-  position: absolute;
-  left: 50%;
-  bottom: 14%;
-  transform: translateX(-50%);
-  text-align: center;
-  z-index: 20;
-  width: min(360px, 88vw);
-}
-
-html.theme-light .friends-empty-text {
+html.theme-light .moment-mentor-card .text-white\/55 {
   color: #6e6e73 !important;
 }
 
-/* Friend Detail Modal Light Mode Support */
-html.theme-light #friend-detail-modal {
-  background: rgba(242, 242, 247, 0.56) !important;
-}
-html.theme-light #friend-detail-panel .text-\[\#f3f1ec\] {
-  color: #1d1d1f !important;
-}
-html.theme-light #friend-detail-panel .text-white\/80,
-html.theme-light #friend-detail-panel .text-white\/45,
-html.theme-light #friend-detail-panel .text-white\/50,
-html.theme-light #friend-detail-panel .text-white\/40,
-html.theme-light #friend-detail-panel .text-white\/35 {
-  color: #515154 !important;
-}
-html.theme-light #friend-detail-panel .border-white\/15,
-html.theme-light #friend-detail-panel .border-white\/12,
-html.theme-light #friend-detail-panel .border-white\/10,
-html.theme-light #friend-detail-panel .border-white\/8 {
-  border-color: rgba(0, 0, 0, 0.09) !important;
-}
-html.theme-light #friend-detail-panel .bg-black\/45,
-html.theme-light #friend-detail-panel .bg-black\/35,
-html.theme-light #friend-detail-panel .bg-black\/30 {
-  background-color: rgba(0, 0, 0, 0.04) !important;
-}
-html.theme-light #friend-detail-panel input,
-html.theme-light #friend-detail-panel textarea {
-  background-color: rgba(255, 255, 255, 0.9) !important;
-  color: #1d1d1f !important;
-  border-color: rgba(0, 0, 0, 0.12) !important;
-}
-html.theme-light #friend-detail-panel .text-\[\#0a84ff\] {
-  color: #007aff !important;
+html.theme-light .moment-mentor-card .text-\[\#e4d4a7\],
+html.theme-light .moment-mentor-card .text-\[\#e4d4a7\]\/80 {
+  color: #8b6a1e !important;
 }
 
 /* ==========================================================================
@@ -4674,7 +4434,6 @@ html.theme-light #friend-detail-panel .text-\[\#0a84ff\] {
 @media (prefers-reduced-motion: reduce) {
   .butterfly-wing-pane,
   .vinyl-disc.is-spinning,
-  .friends-ambient-star,
   .profile-focus-node,
   .profile-focus-dot,
   .backtop-butterfly-perch .wing-left,
