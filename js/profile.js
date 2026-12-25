@@ -812,57 +812,70 @@ function renderAdminSettingsModalBody() {
       </div>
 
       <div class="admin-section-block">
-        <p class="admin-section-label">Site Backup (One-Click ZIP)</p>
+        <p class="admin-section-label">Site Backup &amp; Recovery</p>
         <div class="admin-group-card">
           <div class="admin-group-row">
             <div class="min-w-0">
-              <span class="admin-row-title">Pack Photos Into ZIP (Sorted by Date)</span>
-              <span class="admin-row-sub">Places photos into photos/YYYY-MM/YYYY-MM-DD_… (may take longer)</span>
+              <span class="admin-row-title">Cloud Snapshot to GitHub Vault</span>
+              <span id="cloud-backup-status" class="admin-row-sub">${escapeHtmlSafely(cloudBackupStatusText || 'Save Notes, Moments, Art &amp; Friends Circle to private rudy-vault/backups/')}</span>
             </div>
             <button
+              id="cloud-backup-btn"
               type="button"
-              role="switch"
-              aria-checked="${backupIncludePhotos ? 'true' : 'false'}"
-              onclick="toggleSiteBackupOption('photos')"
-              class="ios-switch-btn ${backupIncludePhotos ? 'is-on' : ''}"
-            ><span class="ios-switch-thumb"></span></button>
+              onclick="handleSyncFullBackupToGithub()"
+              ${isCloudBackupRunning ? 'disabled' : ''}
+              class="admin-pill-btn is-accent shrink-0"
+            >${isCloudBackupRunning ? 'Syncing...' : 'Sync Now'}</button>
           </div>
           <div class="admin-group-row">
             <div class="min-w-0">
-              <span class="admin-row-title">Include Friends Circle Data</span>
-              <span class="admin-row-sub">Exports private Friends Circle JSON alongside public content</span>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked="${backupIncludePrivate ? 'true' : 'false'}"
-              onclick="toggleSiteBackupOption('private')"
-              class="ios-switch-btn ${backupIncludePrivate ? 'is-on' : ''}"
-            ><span class="ios-switch-thumb"></span></button>
-          </div>
-          <div class="admin-group-row">
-            <div class="min-w-0">
-              <span class="admin-row-title">Full Website Archive (.zip)</span>
-              <span id="full-backup-status" class="admin-row-sub">${escapeHtmlSafely(fullBackupStatusText || 'All Notes, Moments, Comments, Art, Friends, Config + download_media.sh')}</span>
+              <span class="admin-row-title">Text &amp; Catalogs Emergency Archive (.zip)</span>
+              <span id="full-backup-status" class="admin-row-sub">${escapeHtmlSafely(fullBackupStatusText || 'Instant export of all Notes, Moments, Comments, Art, Friends &amp; Config')}</span>
             </div>
             <button
               id="full-backup-btn"
               type="button"
               onclick="handleRunFullSiteBackupZip()"
               ${isFullBackupRunning ? 'disabled' : ''}
-              class="admin-pill-btn is-accent shrink-0"
+              class="admin-pill-btn is-subtle shrink-0"
             >${isFullBackupRunning ? 'Packing...' : 'Download .zip'}</button>
           </div>
           <div class="admin-group-row">
             <div class="min-w-0">
-              <span class="admin-row-title">Restore Previous Notes Snapshot</span>
-              <span class="admin-row-sub">Recover notes from automatic R2 backup (work-notes-vault.prev.json)</span>
+              <span class="admin-row-title">Restore from Backup File (.json / .zip)</span>
+              <span id="backup-restore-status" class="admin-row-sub">${escapeHtmlSafely(backupRestoreStatusText || 'Safely restore Notes, Art catalog, or missing Moments &amp; Comments')}</span>
             </div>
+            <input
+              id="site-backup-restore-input"
+              type="file"
+              accept=".json,.zip"
+              class="hidden"
+              onchange="handleImportSiteBackupFile(event)"
+            />
             <button
               type="button"
-              onclick="handleRestoreNotesBackupFromSettings()"
+              onclick="const el = document.getElementById('site-backup-restore-input'); if (el) { el.value = ''; el.click(); }"
+              ${isBackupRestoreRunning ? 'disabled' : ''}
               class="admin-pill-btn is-subtle shrink-0"
-            >♻ Restore</button>
+            >${isBackupRestoreRunning ? 'Restoring...' : 'Choose File'}</button>
+          </div>
+          <div class="admin-group-row">
+            <div class="min-w-0">
+              <span class="admin-row-title">Automatic R2 Cloud Snapshots</span>
+              <span class="admin-row-sub">Up to 3 rolling R2 versions for Notes &amp; Art Vinyl</span>
+            </div>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onclick="handleRestoreNotesBackupFromSettings()"
+                class="admin-pill-btn is-subtle shrink-0"
+              >♻ Notes</button>
+              <button
+                type="button"
+                onclick="handleRestoreArtBackupFromSettings()"
+                class="admin-pill-btn is-subtle shrink-0"
+              >♻ Art</button>
+            </div>
           </div>
         </div>
       </div>
@@ -1700,18 +1713,21 @@ function handlePreviewBookBurnFromSettings() {
   }, 420);
 }
 
-let backupIncludePhotos = false;
-let backupIncludePrivate = false;
 let isFullBackupRunning = false;
 let fullBackupStatusText = '';
+let isCloudBackupRunning = false;
+let cloudBackupStatusText = '';
+let isBackupRestoreRunning = false;
+let backupRestoreStatusText = '';
 
-function toggleSiteBackupOption(kind) {
-  if (kind === 'photos') {
-    backupIncludePhotos = !backupIncludePhotos;
-  } else if (kind === 'private') {
-    backupIncludePrivate = !backupIncludePrivate;
-  }
-  if (isAdminSettingsModalOpen) renderAdminSettingsModalBody();
+function isLegacySeedNotesPayload(vaultObj) {
+  const legacyIds = new Set(['ws-n-welcome', 'ws-n-hub', 'ws-n-rhythm', 'ws-n-recall']);
+  return Boolean(
+    vaultObj &&
+    Array.isArray(vaultObj.notes) &&
+    vaultObj.notes.length > 0 &&
+    vaultObj.notes.every(n => n && legacyIds.has(String(n.id || '')))
+  );
 }
 
 function backupGuessExtFromUrl(url, contentType = '') {
@@ -1787,6 +1803,39 @@ async function backupFetchAllSupabaseTable(tableName, orderBy) {
   return allRows;
 }
 
+async function handleSyncFullBackupToGithub() {
+  if (!isAuthorAuthenticated || isCloudBackupRunning) return;
+  isCloudBackupRunning = true;
+  const setCloudStatus = (msg) => {
+    cloudBackupStatusText = msg;
+    const el = document.getElementById('cloud-backup-status');
+    if (el) el.textContent = msg;
+  };
+  setCloudStatus('Snapshotting Notes, Moments & Art to private GitHub Vault...');
+  if (isAdminSettingsModalOpen) renderAdminSettingsModalBody();
+
+  try {
+    const token = typeof getAuthorAccessTokenSafe === 'function' ? await getAuthorAccessTokenSafe() : '';
+    if (!token) throw new Error('Please sign in as Admin first.');
+    const res = await fetch(`${R2_UPLOAD_ENDPOINT}/gh-backup-all`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` }
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || !json.ok) {
+      throw new Error(json.error || `HTTP ${res.status} (deploy latest worker.js)`);
+    }
+    const c = json.counts || {};
+    setCloudStatus(`✓ Synced ${c.notes || 0} notes, ${c.moments || 0} moments, ${c.tracks || 0} tracks to rudy-vault/backups/`);
+  } catch (err) {
+    console.error('GitHub cloud backup failed:', err);
+    setCloudStatus(`Sync failed: ${err && err.message ? err.message : 'Error'}`);
+  } finally {
+    isCloudBackupRunning = false;
+    if (isAdminSettingsModalOpen) renderAdminSettingsModalBody();
+  }
+}
+
 async function handleRunFullSiteBackupZip() {
   if (!isAuthorAuthenticated || isFullBackupRunning) return;
   if (typeof buildSiteZipBlob !== 'function' || typeof triggerBlobDownload !== 'function') {
@@ -1818,13 +1867,11 @@ async function handleRunFullSiteBackupZip() {
     const authHeaders = accessToken ? { Authorization: `Bearer ${accessToken}` } : {};
     setStatus('Fetching Notes vault...');
     let notesVault = { folders: [], notes: [] };
-    try {
-      const wRes = await fetch(`${R2_UPLOAD_ENDPOINT}/work-notes`, { headers: authHeaders, cache: 'no-store' });
-      if (wRes.ok) {
-        const d = await wRes.json();
-        if (d && Array.isArray(d.notes) && Array.isArray(d.folders)) notesVault = d;
-      }
-    } catch (_e) {}
+    const wRes = await fetch(`${R2_UPLOAD_ENDPOINT}/work-notes`, { headers: authHeaders, cache: 'no-store' });
+    if (wRes.ok) {
+      const d = await wRes.json();
+      if (d && Array.isArray(d.notes) && Array.isArray(d.folders)) notesVault = d;
+    }
 
     setStatus('Fetching all Moments & Comments...');
     let momentsRows = [];
@@ -1836,32 +1883,26 @@ async function handleRunFullSiteBackupZip() {
       console.warn('Supabase backup fetch warning:', sbErr);
     }
 
-    setStatus('Fetching Art vinyl, Profile & Friends...');
-    let artData = { tracks: [] };
+    setStatus('Fetching Art vinyl, Profile, Friends & Private...');
+    let artTracks = [];
     let siteCfg = typeof siteConfig !== 'undefined' && siteConfig ? siteConfig : {};
-    let friendsData = {};
-    try {
-      const [aRes, cRes, fRes] = await Promise.all([
-        fetch(`${R2_UPLOAD_ENDPOINT}/art-music`, { headers: authHeaders, cache: 'no-store' }).catch(() => null),
-        fetch(`${R2_UPLOAD_ENDPOINT}/site-config`, { cache: 'no-store' }).catch(() => null),
-        fetch(`${R2_UPLOAD_ENDPOINT}/friends`, { headers: authHeaders, cache: 'no-store' }).catch(() => null)
-      ]);
-      if (aRes && aRes.ok) artData = await aRes.json().catch(() => artData);
-      if (cRes && cRes.ok) siteCfg = await cRes.json().catch(() => siteCfg);
-      if (fRes && fRes.ok) friendsData = await fRes.json().catch(() => friendsData);
-    } catch (_e) {}
-
+    let friendsData = [];
     let privateFriendsJson = null;
-    if (backupIncludePrivate && accessToken) {
-      setStatus('Fetching Friends Circle private data...');
-      try {
-        const pRes = await fetch(`${R2_UPLOAD_ENDPOINT}/private-space?space=friends`, {
-          headers: { 'Authorization': `Bearer ${accessToken}` },
-          cache: 'no-store'
-        });
-        if (pRes.ok) privateFriendsJson = await pRes.json();
-      } catch (_e) {}
+    const [aRes, cRes, fRes, pRes] = await Promise.all([
+      fetch(`${R2_UPLOAD_ENDPOINT}/art-music`, { headers: authHeaders, cache: 'no-store' }).catch(() => null),
+      fetch(`${R2_UPLOAD_ENDPOINT}/site-config`, { cache: 'no-store' }).catch(() => null),
+      fetch(`${R2_UPLOAD_ENDPOINT}/friends`, { headers: authHeaders, cache: 'no-store' }).catch(() => null),
+      accessToken
+        ? fetch(`${R2_UPLOAD_ENDPOINT}/private-space?space=friends`, { headers: authHeaders, cache: 'no-store' }).catch(() => null)
+        : Promise.resolve(null)
+    ]);
+    if (aRes && aRes.ok) {
+      const ad = await aRes.json().catch(() => []);
+      artTracks = Array.isArray(ad) ? ad : (Array.isArray(ad && ad.tracks) ? ad.tracks : []);
     }
+    if (cRes && cRes.ok) siteCfg = await cRes.json().catch(() => siteCfg);
+    if (fRes && fRes.ok) friendsData = await fRes.json().catch(() => friendsData);
+    if (pRes && pRes.ok) privateFriendsJson = await pRes.json().catch(() => null);
 
     const entries = [];
     const usedPaths = new Set();
@@ -1905,7 +1946,7 @@ async function handleRunFullSiteBackupZip() {
     const momentsMdLines = [`# Moments Archive`, ``, `Exported: ${new Date().toISOString()}`, `Total Moments: ${momentsRows.length}`, ``, `---`, ``];
     for (const m of momentsRows) {
       const dp = backupFormatDateParts(m.created_at);
-      momentsMdLines.push(`## ${dp.ymd}${m.is_pinned ? ' [PINNED]' : ''}`);
+      momentsMdLines.push(`## ${dp.ymd}${m.is_pinned ? ' [PINNED]' : ''}${m.is_hidden ? ' [HIDDEN]' : ''}`);
       if (m.location) momentsMdLines.push(`**Tags:** ${m.location}`);
       if (m.linked_note_id) momentsMdLines.push(`**Linked Note(s):** ${m.linked_note_id}`);
       if (m.linked_track_id) momentsMdLines.push(`**Linked Track:** ${m.linked_track_id}`);
@@ -1931,132 +1972,43 @@ async function handleRunFullSiteBackupZip() {
     entries.push({ path: 'moments/comments.json', content: JSON.stringify(commentsRows, null, 2) });
 
     // 3. Art Vinyl Archive
-    const tracks = Array.isArray(artData.tracks) ? artData.tracks : (Array.isArray(artData) ? artData : []);
-    const artMdLines = [`# Art Vinyl Archive`, ``, `Total Tracks: ${tracks.length}`, ``];
-    for (const t of tracks) {
-      artMdLines.push(`## ${t.title || 'Untitled'} — ${t.artist || 'Unknown'}`);
-      if (t.genre || t.mood) artMdLines.push(`- Mood/Genre: ${t.genre || t.mood}`);
+    const artMdLines = [`# Art Vinyl Archive`, ``, `Total Tracks: ${artTracks.length}`, ``];
+    for (const t of artTracks) {
+      artMdLines.push(`## ${t.title || 'Untitled'} — ${t.artist || 'Unknown'}${t.hidden ? ' [HIDDEN]' : ''}`);
+      if (t.mood || t.genre) artMdLines.push(`- Mood/Genre: ${t.mood || t.genre}`);
       if (t.audioUrl || t.url) artMdLines.push(`- Audio: ${t.audioUrl || t.url}`);
       if (t.coverUrl || t.cover) artMdLines.push(`- Cover: ${t.coverUrl || t.cover}`);
-      if (t.linerNotes || t.note || t.review) artMdLines.push(`\n${t.linerNotes || t.note || t.review}`);
-      artMdLines.push('');
+      if (t.review || t.linerNotes || t.note) artMdLines.push(`\n${t.review || t.linerNotes || t.note}`);
+      artMdLines.push('', '---', '');
     }
     entries.push({ path: 'art/playlist.md', content: artMdLines.join('\n') });
-    entries.push({ path: 'art/art-music.json', content: JSON.stringify(artData, null, 2) });
+    entries.push({ path: 'art/art-music-catalog.json', content: JSON.stringify(artTracks, null, 2) });
 
-    // 4. Profile & Friends (+ optional Private)
+    // 4. Profile, Friends & Private Friends Circle
     entries.push({ path: 'profile/site-config.json', content: JSON.stringify(siteCfg, null, 2) });
     entries.push({ path: 'profile/friends.json', content: JSON.stringify(friendsData, null, 2) });
     if (privateFriendsJson) {
       entries.push({ path: 'private/friends-circle.json', content: JSON.stringify(privateFriendsJson, null, 2) });
     }
 
-    // 5. Collect Media Inventory (sorted by date)
-    const mediaManifest = [];
-    const seenUrls = new Set();
-    const pushMedia = (url, category, dateVal, label) => {
-      const clean = backupStripPosterHint(url);
-      if (!clean || !/^https?:\/\//i.test(clean)) return;
-      if (seenUrls.has(clean)) return;
-      seenUrls.add(clean);
-      const dp = backupFormatDateParts(dateVal);
-      const ext = backupGuessExtFromUrl(clean);
-      mediaManifest.push({
-        url: clean,
-        category,
-        ym: dp.ym,
-        ymd: dp.ymd,
-        label: safeSeg(label, category),
-        ext,
-        isImage: backupIsImageUrl(clean)
-      });
-    };
-
-    for (const m of momentsRows) {
-      const urls = Array.isArray(m.media_urls) ? m.media_urls : [];
-      urls.forEach((rawUrl, idx) => {
-        pushMedia(rawUrl, 'moments', m.created_at, `moment-${m.id || idx + 1}-${idx + 1}`);
-        const pm = String(rawUrl || '').match(/#poster=([^&]+)/);
-        if (pm && pm[1]) {
-          try { pushMedia(decodeURIComponent(pm[1]), 'moments-poster', m.created_at, `poster-${m.id || idx + 1}-${idx + 1}`); } catch (_e) {}
-        }
-      });
-    }
-    for (const n of (notesVault.notes || [])) {
-      const noteUrls = backupExtractUrlsFromMarkdown(n.content);
-      noteUrls.forEach((u, idx) => {
-        if (backupIsImageUrl(u) || /\.(mp4|webm|mov|mp3|wav|m4a)(\?|$)/i.test(u)) {
-          pushMedia(u, 'notes', n.updatedAt, `note-${n.title || 'card'}-${idx + 1}`);
-        }
-      });
-    }
-    for (const t of tracks) {
-      if (t.coverUrl || t.cover) pushMedia(t.coverUrl || t.cover, 'art-cover', t.createdAt || t.updatedAt, `cover-${t.title || 'track'}`);
-      if (t.audioUrl || t.url) pushMedia(t.audioUrl || t.url, 'art-audio', t.createdAt || t.updatedAt, `audio-${t.title || 'track'}`);
-    }
-    if (siteCfg && siteCfg.avatarUrl) pushMedia(siteCfg.avatarUrl, 'profile', Date.now(), 'avatar');
-    if (siteCfg && siteCfg.backgroundUrl) pushMedia(siteCfg.backgroundUrl, 'profile', Date.now(), 'wallpaper');
-
-    const urlsTxt = mediaManifest.map(item => `${item.ymd}\t${item.category}\t${item.url}`).join('\n');
-    const shLines = [
-      '#!/usr/bin/env bash',
-      '# Rudy Blog Offline Media Downloader — downloads all media sorted by date',
-      'set -u',
-      'mkdir -p downloaded-media',
-      ...mediaManifest.map((item, i) => {
-        const dir = `downloaded-media/${item.ym}`;
-        const fname = `${item.ymd}_${String(i + 1).padStart(3, '0')}_${item.label}.${item.ext}`.replace(/'/g, '');
-        return `mkdir -p '${dir}' && echo "[${i + 1}/${mediaManifest.length}] ${fname}" && curl -fsSL '${item.url.replace(/'/g, '')}' -o '${dir}/${fname}' || echo "FAILED: ${item.url}"`;
-      }),
-      'echo "Done! All downloadable media saved under ./downloaded-media/"'
-    ];
-    entries.push({ path: 'media/media-urls.txt', content: urlsTxt });
-    entries.push({ path: 'media/download_media.sh', content: shLines.join('\n') + '\n' });
-
-    // 6. Optional: Pack Photos directly into ZIP sorted by date
-    const skippedPhotos = [];
-    let packedPhotosCount = 0;
-    if (backupIncludePhotos) {
-      const photoItems = mediaManifest.filter(item => item.isImage);
-      for (let i = 0; i < photoItems.length; i++) {
-        const item = photoItems[i];
-        setStatus(`Packing photo ${i + 1}/${photoItems.length} (${item.ymd})...`);
-        try {
-          const resp = await fetch(item.url, { mode: 'cors' });
-          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-          const buf = await resp.arrayBuffer();
-          const ext = backupGuessExtFromUrl(item.url, resp.headers.get('content-type') || '');
-          const zipPhotoPath = uniquePath(`photos/${item.ym}/${item.ymd}_${String(i + 1).padStart(3, '0')}_${item.label}.${ext}`);
-          entries.push({ path: zipPhotoPath, content: new Uint8Array(buf) });
-          packedPhotosCount += 1;
-        } catch (err) {
-          skippedPhotos.push(`${item.ymd}\t${item.url}\t(${err && err.message ? err.message : 'CORS/network'})`);
-        }
-      }
-      if (skippedPhotos.length > 0) {
-        entries.push({
-          path: 'media/skipped-photos.txt',
-          content: `These photos could not be fetched directly inside the browser (use media/download_media.sh in Terminal):\n\n${skippedPhotos.join('\n')}\n`
-        });
-      }
-    }
-
-    // 7. README summary
+    // 5. README summary
     entries.push({
       path: 'README.txt',
       content: [
-        'StudyEnglishWith.me — Full Website Backup',
+        'StudyEnglishWith.me — Text & Catalogs Emergency Archive',
         `Exported: ${new Date().toISOString()}`,
         '',
-        `Notes: ${notesVault.notes.length} (${notesVault.folders.length} folders)`,
+        `Notes: ${(notesVault.notes || []).length} (${(notesVault.folders || []).length} folders)`,
         `Moments: ${momentsRows.length} (${commentsRows.length} comments)`,
-        `Art Vinyl Tracks: ${tracks.length}`,
-        `Media URLs Indexed: ${mediaManifest.length}`,
-        `Photos Packed Directly: ${backupIncludePhotos ? `${packedPhotosCount} packed, ${skippedPhotos.length} skipped` : 'Off (use media/download_media.sh)'}`,
+        `Art Vinyl Tracks: ${artTracks.length}`,
         `Friends Circle Included: ${privateFriendsJson ? 'Yes' : 'No'}`,
         '',
-        'To download all photos, videos, and songs offline on Mac/Linux:',
-        '  bash media/download_media.sh'
+        'How to restore:',
+        '  Open Admin Settings -> Appearance -> Site Backup & Recovery -> Choose File',
+        '  Select this .zip (or any extracted .json file inside it).',
+        '',
+        'To download EVERY original song (.mp3/.wav), cover, photo, and video to your Mac:',
+        '  Double-click "双击一键备份全站.command" in your local blog folder.'
       ].join('\n')
     });
 
@@ -2064,13 +2016,233 @@ async function handleRunFullSiteBackupZip() {
     const blob = buildSiteZipBlob(entries);
     const dateTag = new Date().toISOString().slice(0, 10);
     triggerBlobDownload(blob, `rudy-blog-backup-${dateTag}.zip`);
-    const mb = (blob.size / (1024 * 1024)).toFixed(2);
-    setStatus(`Backup ready (${mb} MB · ${entries.length} files)!`);
+    const kb = (blob.size / 1024).toFixed(1);
+    setStatus(`✓ Archive ready (${kb} KB · ${entries.length} files)!`);
   } catch (err) {
     console.error('Full site backup failed:', err);
     setStatus(`Backup failed: ${err && err.message ? err.message : 'Error'}`);
   } finally {
     isFullBackupRunning = false;
+    if (isAdminSettingsModalOpen) renderAdminSettingsModalBody();
+  }
+}
+
+async function handleImportSiteBackupFile(event) {
+  if (!isAuthorAuthenticated || isBackupRestoreRunning) return;
+  const file = event && event.target && event.target.files ? event.target.files[0] : null;
+  if (!file) return;
+
+  isBackupRestoreRunning = true;
+  const setRestoreStatus = (msg) => {
+    backupRestoreStatusText = msg;
+    const el = document.getElementById('backup-restore-status');
+    if (el) el.textContent = msg;
+  };
+  setRestoreStatus(`Reading ${file.name}...`);
+  if (isAdminSettingsModalOpen) renderAdminSettingsModalBody();
+
+  try {
+    const token = typeof getAuthorAccessTokenSafe === 'function' ? await getAuthorAccessTokenSafe() : '';
+    if (!token) throw new Error('Please sign in as Admin first.');
+
+    let detectedNotes = null;
+    let detectedArt = null;
+    let detectedMoments = null;
+    let detectedComments = null;
+
+    const inspectJsonObj = (keyName, obj) => {
+      if (!obj) return;
+      const k = String(keyName || '').toLowerCase();
+      if (
+        (k.includes('work-notes') || k.includes('rudy-vault-backup') || (!detectedNotes && !Array.isArray(obj) && Array.isArray(obj.notes) && Array.isArray(obj.folders))) &&
+        !Array.isArray(obj) && Array.isArray(obj.notes)
+      ) {
+        detectedNotes = { folders: Array.isArray(obj.folders) ? obj.folders : [], notes: obj.notes, sortOrder: obj.sortOrder || 'manual' };
+        return;
+      }
+      if (k.includes('art-music') || (Array.isArray(obj) && obj[0] && (obj[0].audioUrl || obj[0].audioKey))) {
+        const arr = Array.isArray(obj) ? obj : (Array.isArray(obj.tracks) ? obj.tracks : null);
+        if (arr && arr.length > 0) detectedArt = arr;
+        return;
+      }
+      if (k.includes('comments.json') && Array.isArray(obj)) {
+        detectedComments = obj;
+        return;
+      }
+      if (k.includes('moments.json') && Array.isArray(obj)) {
+        detectedMoments = obj;
+        return;
+      }
+      if (!detectedMoments && Array.isArray(obj) && obj[0] && ('media_urls' in obj[0] || 'linked_note_id' in obj[0])) {
+        detectedMoments = obj;
+      }
+    };
+
+    const lowerFile = String(file.name || '').toLowerCase();
+    if (lowerFile.endsWith('.zip')) {
+      if (typeof extractZipJsonEntries !== 'function') {
+        throw new Error('ZIP reader unavailable — reload page.');
+      }
+      const buf = await file.arrayBuffer();
+      const map = await extractZipJsonEntries(buf);
+      Object.entries(map).forEach(([k, v]) => inspectJsonObj(k, v));
+    } else {
+      const text = await file.text();
+      const parsed = JSON.parse(text);
+      inspectJsonObj(file.name, parsed);
+    }
+
+    if (detectedNotes && isLegacySeedNotesPayload(detectedNotes)) {
+      detectedNotes = null;
+      throw new Error('Refused: this backup only contains the 4 old sample notes.');
+    }
+
+    const available = [];
+    if (detectedNotes && detectedNotes.notes.length > 0) available.push(`Notes (${detectedNotes.notes.length})`);
+    if (detectedArt && detectedArt.length > 0) available.push(`Art Vinyl (${detectedArt.length})`);
+    if (detectedMoments && detectedMoments.length > 0) available.push(`Moments (${detectedMoments.length}${detectedComments ? ` + ${detectedComments.length} comments` : ''})`);
+
+    if (available.length === 0) {
+      throw new Error('No recognizable Notes, Art Vinyl, or Moments JSON found in file.');
+    }
+
+    let doNotes = false;
+    let doArt = false;
+    let doMoments = false;
+    const sectionCount = (detectedNotes ? 1 : 0) + (detectedArt ? 1 : 0) + (detectedMoments ? 1 : 0);
+    if (sectionCount > 1) {
+      const choice = prompt(
+        `Detected inside ${file.name}:\n• ${available.join('\n• ')}\n\nType what to restore:\n  1 = Notes only (replaces cloud vault)\n  2 = Art Vinyl only (replaces catalog)\n  3 = Missing Moments & Comments only (safe merge)\n  4 = All of the above`,
+        '4'
+      );
+      if (choice === null) {
+        setRestoreStatus('Restore cancelled.');
+        return;
+      }
+      const c = choice.trim();
+      if (c === '1') doNotes = Boolean(detectedNotes);
+      else if (c === '2') doArt = Boolean(detectedArt);
+      else if (c === '3') doMoments = Boolean(detectedMoments);
+      else if (c === '4') {
+        doNotes = Boolean(detectedNotes);
+        doArt = Boolean(detectedArt);
+        doMoments = Boolean(detectedMoments);
+      } else {
+        setRestoreStatus('Invalid choice — restore cancelled.');
+        return;
+      }
+    } else {
+      const ok = confirm(`Restore from ${file.name}?\n\n• ${available.join('\n• ')}\n\nExisting cloud snapshots remain saved in R2.`);
+      if (!ok) {
+        setRestoreStatus('Restore cancelled.');
+        return;
+      }
+      doNotes = Boolean(detectedNotes);
+      doArt = Boolean(detectedArt);
+      doMoments = Boolean(detectedMoments);
+    }
+
+    const doneParts = [];
+    if (doNotes && detectedNotes) {
+      setRestoreStatus(`Restoring ${detectedNotes.notes.length} note(s)...`);
+      const wRes = await fetch(`${R2_UPLOAD_ENDPOINT}/work-notes`, {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+          'X-Confirm-Bulk-Shrink': '1'
+        },
+        body: JSON.stringify(detectedNotes)
+      });
+      const wJson = await wRes.json().catch(() => ({}));
+      if (!wRes.ok) throw new Error(wJson.error || `Notes restore failed (${wRes.status})`);
+      if (typeof loadFeatureModule === 'function') await loadFeatureModule('work').catch(() => {});
+      if (typeof wsFetchVaultFromR2 === 'function') await wsFetchVaultFromR2(true);
+      doneParts.push(`${detectedNotes.notes.length} notes`);
+    }
+
+    if (doArt && detectedArt) {
+      setRestoreStatus(`Restoring ${detectedArt.length} vinyl track(s)...`);
+      const aRes = await fetch(`${R2_UPLOAD_ENDPOINT}/art-music`, {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+          'X-Confirm-Bulk-Shrink': '1'
+        },
+        body: JSON.stringify(detectedArt)
+      });
+      const aJson = await aRes.json().catch(() => ({}));
+      if (!aRes.ok) throw new Error(aJson.error || `Art restore failed (${aRes.status})`);
+      if (typeof loadFeatureModule === 'function') await loadFeatureModule('art').catch(() => {});
+      if (typeof fetchArtVinylCatalog === 'function') await fetchArtVinylCatalog(true);
+      doneParts.push(`${detectedArt.length} tracks`);
+    }
+
+    if (doMoments && detectedMoments) {
+      setRestoreStatus('Merging missing Moments safely...');
+      const client = typeof ensureSupabaseClient === 'function' ? ensureSupabaseClient() : null;
+      if (!client) throw new Error('Supabase unavailable');
+      const existingMoments = await backupFetchAllSupabaseTable('moments', 'created_at');
+      const existingIds = new Set(existingMoments.map(r => String(r.id)));
+      const missingRows = detectedMoments
+        .filter(r => r && r.id !== undefined && !existingIds.has(String(r.id)))
+        .map(r => ({
+          id: r.id,
+          content: r.content || '',
+          location: r.location || '',
+          media_urls: Array.isArray(r.media_urls) ? r.media_urls : [],
+          media_type: r.media_type || 'image',
+          is_pinned: Boolean(r.is_pinned),
+          pinned_at: r.pinned_at || null,
+          likes_count: Number(r.likes_count) || 0,
+          linked_note_id: r.linked_note_id || null,
+          linked_track_id: r.linked_track_id || null,
+          is_hidden: Boolean(r.is_hidden),
+          created_at: r.created_at || new Date().toISOString()
+        }));
+      let insertedM = 0;
+      for (let i = 0; i < missingRows.length; i += 50) {
+        const batch = missingRows.slice(i, i + 50);
+        const { error } = await client.from('moments').insert(batch);
+        if (error) throw error;
+        insertedM += batch.length;
+      }
+
+      let insertedC = 0;
+      if (Array.isArray(detectedComments) && detectedComments.length > 0) {
+        const existingComments = await backupFetchAllSupabaseTable('moment_comments', 'created_at');
+        const existingCIds = new Set(existingComments.map(c => String(c.id)));
+        const missingC = detectedComments
+          .filter(c => c && c.id !== undefined && !existingCIds.has(String(c.id)))
+          .map(c => ({
+            id: c.id,
+            moment_key: c.moment_key,
+            author_name: c.author_name || 'Guest',
+            content: c.content || '',
+            status: c.status || 'approved',
+            created_at: c.created_at || new Date().toISOString()
+          }));
+        for (let i = 0; i < missingC.length; i += 50) {
+          const batch = missingC.slice(i, i + 50);
+          const { error } = await client.from('moment_comments').insert(batch);
+          if (error) throw error;
+          insertedC += batch.length;
+        }
+      }
+      if (typeof fetchLiveMoments === 'function') await fetchLiveMoments(true);
+      if (typeof fetchProfileHeatmapMomentsIndex === 'function') fetchProfileHeatmapMomentsIndex(true);
+      doneParts.push(`+${insertedM} missing moments${insertedC ? ` / +${insertedC} comments` : ''}`);
+    }
+
+    setRestoreStatus(`✓ Restored: ${doneParts.join(' · ')}`);
+    alert(`✓ Restore completed!\n\n${doneParts.join('\n')}`);
+  } catch (err) {
+    console.error('Backup restore failed:', err);
+    setRestoreStatus(`Restore failed: ${err && err.message ? err.message : 'Error'}`);
+    alert(`Restore failed: ${err && err.message ? err.message : 'Error'}`);
+  } finally {
+    isBackupRestoreRunning = false;
     if (isAdminSettingsModalOpen) renderAdminSettingsModalBody();
   }
 }
@@ -2693,5 +2865,15 @@ async function handleRestoreNotesBackupFromSettings() {
   }
   if (typeof wsRestoreVaultFromCloudBackup === 'function') {
     await wsRestoreVaultFromCloudBackup();
+  }
+}
+
+async function handleRestoreArtBackupFromSettings() {
+  if (!isAuthorAuthenticated) return;
+  if (typeof loadFeatureModule === 'function') {
+    await loadFeatureModule('art').catch(() => {});
+  }
+  if (typeof artRestoreCatalogFromCloudBackup === 'function') {
+    await artRestoreCatalogFromCloudBackup();
   }
 }

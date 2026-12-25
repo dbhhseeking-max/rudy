@@ -5,6 +5,8 @@
 // Yearning for Art — Cloudflare R2 Vinyl Archive & Top Dynamic Capsule State
 let artVinylTracks = [];
 let hasFetchedArtCatalog = false;
+let artHasSyncedAdminCatalog = false;
+let artFetchInFlight = false;
 let activeVinylId = null;
 let extractedVinylId = null; // Tracks which physical vinyl is currently sitting in the top player
 let isVinylPlaying = false;
@@ -1057,6 +1059,12 @@ function buildArtCoverFlowMetaHtml(track, idx, total) {
 }
 
 function buildArtHtml() {
+  if (
+    !hasFetchedArtCatalog ||
+    (isAuthorAuthenticated && (!artHasSyncedAdminCatalog || (typeof artNeedsAdminCatalogRefresh !== 'undefined' && artNeedsAdminCatalogRefresh)))
+  ) {
+    fetchArtVinylCatalog(true);
+  }
   const layoutMode = getEffectiveArtLayoutMode();
   const artMoodStats = getArtMoodStats();
   const moodDatalistHtml = artMoodStats.length > 0
@@ -2607,6 +2615,8 @@ function syncArtShelfPlayingState() {
 }
 
 async function fetchArtVinylCatalog(force = false) {
+  if (artFetchInFlight && !force) return;
+  artFetchInFlight = true;
   hasFetchedArtCatalog = true;
   try {
     const token = typeof getAuthorAccessTokenSafe === 'function' ? await getAuthorAccessTokenSafe() : '';
@@ -2620,6 +2630,14 @@ async function fetchArtVinylCatalog(force = false) {
     }
     const data = await res.json();
     if (Array.isArray(data)) {
+      if (token) {
+        artHasSyncedAdminCatalog = true;
+        if (typeof artNeedsAdminCatalogRefresh !== 'undefined') {
+          artNeedsAdminCatalogRefresh = false;
+        }
+      } else {
+        artHasSyncedAdminCatalog = false;
+      }
       artVinylTracks = isAuthorAuthenticated ? data : data.filter(t => t && !t.hidden);
       if (!activeVinylId && artVinylTracks.length > 0) {
         activeVinylId = artVinylTracks[0].id;
@@ -2646,23 +2664,34 @@ async function fetchArtVinylCatalog(force = false) {
   } catch (err) {
     hasFetchedArtCatalog = false;
     console.warn('Vinyl catalog sync skipped:', err);
+  } finally {
+    artFetchInFlight = false;
   }
 }
 
-async function saveArtVinylCatalogToR2(updatedTracks) {
+async function saveArtVinylCatalogToR2(updatedTracks, opts = {}) {
   const client = ensureSupabaseClient();
   if (!client || !isAuthorAuthenticated) {
     throw new Error('Author login required.');
   }
+  if (!opts.forceOverwrite && !artHasSyncedAdminCatalog) {
+    fetchArtVinylCatalog(true);
+    throw new Error('Cloud vinyl catalog is still syncing your Admin session — please click Save again in 1 second.');
+  }
   const { data: sessionData } = await client.auth.getSession();
   const accessToken = sessionData && sessionData.session ? sessionData.session.access_token : '';
 
+  const headers = {
+    'Authorization': `Bearer ${accessToken}`,
+    'Content-Type': 'application/json'
+  };
+  if (opts.forceOverwrite) {
+    headers['X-Confirm-Bulk-Shrink'] = '1';
+  }
+
   const res = await fetch(`${R2_UPLOAD_ENDPOINT}/art-music`, {
     method: 'PUT',
-    headers: {
-      'Authorization': `Bearer ${accessToken}`,
-      'Content-Type': 'application/json'
-    },
+    headers,
     body: JSON.stringify(updatedTracks)
   });
 
@@ -2671,6 +2700,84 @@ async function saveArtVinylCatalogToR2(updatedTracks) {
     throw new Error(json.error || `Catalog save failed (${res.status})`);
   }
   return json;
+}
+
+async function artRestoreCatalogFromCloudBackup() {
+  if (!isAuthorAuthenticated) return;
+  const token = typeof getAuthorAccessTokenSafe === 'function' ? await getAuthorAccessTokenSafe() : '';
+  if (!token) {
+    alert('Please sign in as Admin first.');
+    return;
+  }
+  try {
+    const checkRes = await fetch(`${R2_UPLOAD_ENDPOINT}/art-music-backup`, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: 'no-store'
+    });
+    const info = await checkRes.json().catch(() => ({}));
+    if (!checkRes.ok || !info.ok) {
+      alert(`Art backup check failed: ${info.error || 'Deploy latest worker.js first'}`);
+      return;
+    }
+    const slots = Array.isArray(info.slots) ? info.slots : [];
+    if (!info.exists || slots.length === 0) {
+      alert('No previous Art vinyl snapshot was found in R2 yet.');
+      return;
+    }
+
+    let chosenSlot = slots[0].slot;
+    if (slots.length > 1) {
+      const lines = slots.map(s => {
+        const ts = s.uploadedAt ? new Date(s.uploadedAt).toLocaleString() : 'Unknown time';
+        const sample = Array.isArray(s.sampleTitles) && s.sampleTitles.length ? s.sampleTitles.slice(0, 3).join(', ') : '';
+        return `${s.slot}. [${ts}] ${s.trackCount} track(s) — ${sample}`;
+      }).join('\n');
+      const rawPick = prompt(`Found ${slots.length} Art vinyl snapshot(s) in R2:\n\n${lines}\n\nEnter snapshot number to restore (default ${slots[0].slot}):`, String(slots[0].slot));
+      if (rawPick === null) return;
+      const num = Number(rawPick.trim());
+      if (slots.some(s => s.slot === num)) {
+        chosenSlot = num;
+      } else {
+        alert('Invalid snapshot number.');
+        return;
+      }
+    } else {
+      const s = slots[0];
+      const ts = s.uploadedAt ? new Date(s.uploadedAt).toLocaleString() : 'Unknown time';
+      const preview = Array.isArray(s.sampleTitles) ? s.sampleTitles.map(t => `• ${t}`).join('\n') : '';
+      const ok = confirm(`Found ${s.trackCount} track(s) in previous Art R2 backup (${ts}):\n\n${preview}\n\nRestore now?`);
+      if (!ok) return;
+    }
+
+    const restoreRes = await fetch(`${R2_UPLOAD_ENDPOINT}/art-music-restore`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ slot: chosenSlot })
+    });
+    const restored = await restoreRes.json().catch(() => ({}));
+    if (!restoreRes.ok || !restored.ok || !Array.isArray(restored.tracks)) {
+      alert(`Art restore failed: ${restored.error || 'Unknown error'}`);
+      return;
+    }
+    artVinylTracks = restored.tracks;
+    hasFetchedArtCatalog = true;
+    artHasSyncedAdminCatalog = true;
+    if (typeof artNeedsAdminCatalogRefresh !== 'undefined') artNeedsAdminCatalogRefresh = false;
+    if (!activeVinylId && artVinylTracks.length > 0) activeVinylId = artVinylTracks[0].id;
+    syncTopCapsuleVisuals();
+    if (currentView === 'chapter' && activeBookId === 'art') {
+      renderChapterContent('art');
+    } else if (typeof refreshProfileRightBentoWidget === 'function') {
+      refreshProfileRightBentoWidget();
+    }
+    if (typeof refreshMomentLinkedTrackSlots === 'function') refreshMomentLinkedTrackSlots();
+    alert(`✓ Restored ${restored.restoredCount} vinyl track(s) from R2 snapshot #${restored.slot || chosenSlot}!`);
+  } catch (err) {
+    alert(`Art restore error: ${err.message || err}`);
+  }
 }
 
 /**

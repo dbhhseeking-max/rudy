@@ -3627,15 +3627,40 @@ async function wsRestoreVaultFromCloudBackup() {
       alert('The previous R2 snapshot also contains only legacy sample notes. Please check your local .zip backup or Cloudflare R2 dashboard.');
       return;
     }
-    const preview = Array.isArray(info.sampleTitles) && info.sampleTitles.length > 0
-      ? info.sampleTitles.map(t => `• ${t}`).join('\n')
-      : '';
-    const ok = confirm(`Found ${info.noteCount} note(s) and ${info.folderCount || 0} folder(s) in previous R2 backup:\n\n${preview}\n\nRestore now and replace the current vault?`);
-    if (!ok) return;
+    const slots = Array.isArray(info.slots) ? info.slots.filter(s => s && !s.isLegacySeed) : [];
+    let chosenSlot = 1;
+    if (slots.length > 1) {
+      const lines = slots.map(s => {
+        const ts = s.uploadedAt ? new Date(s.uploadedAt).toLocaleString() : 'Unknown time';
+        const sample = Array.isArray(s.sampleTitles) && s.sampleTitles.length ? s.sampleTitles.slice(0, 3).join(', ') : '';
+        return `${s.slot}. [${ts}] ${s.noteCount} note(s), ${s.folderCount || 0} folder(s) — ${sample}`;
+      }).join('\n');
+      const rawPick = prompt(`Found ${slots.length} Notes snapshot(s) in R2:\n\n${lines}\n\nEnter snapshot number to restore (default ${slots[0].slot}):`, String(slots[0].slot));
+      if (rawPick === null) return;
+      const num = Number(rawPick.trim());
+      if (slots.some(s => s.slot === num)) {
+        chosenSlot = num;
+      } else {
+        alert('Invalid snapshot number.');
+        return;
+      }
+    } else {
+      const preview = Array.isArray(info.sampleTitles) && info.sampleTitles.length > 0
+        ? info.sampleTitles.map(t => `• ${t}`).join('\n')
+        : '';
+      const tsLabel = info.uploadedAt ? ` (${new Date(info.uploadedAt).toLocaleString()})` : '';
+      const ok = confirm(`Found ${info.noteCount} note(s) and ${info.folderCount || 0} folder(s) in previous R2 backup${tsLabel}:\n\n${preview}\n\nRestore now and replace the current vault?`);
+      if (!ok) return;
+      chosenSlot = slots[0] ? slots[0].slot : 1;
+    }
 
     const restoreRes = await fetch(`${R2_UPLOAD_ENDPOINT}/work-notes-restore`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${token}` }
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ slot: chosenSlot })
     });
     const restored = await restoreRes.json().catch(() => ({}));
     if (!restoreRes.ok || !restored.ok || !restored.vault) {

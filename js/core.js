@@ -63,8 +63,10 @@ function ensureSupabaseClient() {
   return supabaseClient;
 }
 
-const SITE_ASSET_VERSION = '20261225-1';
+const SITE_ASSET_VERSION = '20261225-2';
 let wsNeedsAdminVaultRefresh = false;
+let artNeedsAdminCatalogRefresh = false;
+let friendsNeedsAdminRefresh = false;
 
 function wrapWheelIndex(idx, total) {
   if (!total || total <= 0) return 0;
@@ -262,6 +264,7 @@ function extractR2KeyFromMediaUrl(url) {
     const key = decodeURIComponent(clean.slice(prefix.length));
     if (
       !key ||
+      /\.json$/i.test(key) ||
       key === 'art-music-catalog.json' ||
       key === 'work-notes-vault.json' ||
       key === 'work-notes-vault.prev.json' ||
@@ -1160,6 +1163,8 @@ async function handleAuthorLoginSubmit(event) {
     } else {
       isAuthorAuthenticated = true;
       wsNeedsAdminVaultRefresh = true;
+      artNeedsAdminCatalogRefresh = true;
+      friendsNeedsAdminRefresh = true;
       if (typeof syncButterflyBubbleUi === 'function') syncButterflyBubbleUi();
       if (typeof syncNoteLockStateUi === 'function') syncNoteLockStateUi();
       document.getElementById('author-password-input').value = '';
@@ -1206,6 +1211,10 @@ async function handleAuthorLogout() {
   if (typeof wsHasFetchedCloudVault !== 'undefined') wsHasFetchedCloudVault = false;
   if (typeof wsHasSyncedRealCloudVault !== 'undefined') wsHasSyncedRealCloudVault = false;
   wsNeedsAdminVaultRefresh = false;
+  artNeedsAdminCatalogRefresh = false;
+  friendsNeedsAdminRefresh = false;
+  if (typeof artHasSyncedAdminCatalog !== 'undefined') artHasSyncedAdminCatalog = false;
+  if (typeof friendsHasSyncedAdminList !== 'undefined') friendsHasSyncedAdminList = false;
   if (typeof fetchProfileHeatmapMomentsIndex === 'function') fetchProfileHeatmapMomentsIndex(true);
   if (typeof fetchLiveMoments === 'function') await fetchLiveMoments();
   if (typeof wsFetchVaultFromR2 === 'function') await wsFetchVaultFromR2(true);
@@ -1229,7 +1238,11 @@ async function initSupabaseSession() {
     if (!client) return;
     const { data } = await client.auth.getSession();
     isAuthorAuthenticated = Boolean(data && data.session);
-    if (isAuthorAuthenticated) wsNeedsAdminVaultRefresh = true;
+    if (isAuthorAuthenticated) {
+      wsNeedsAdminVaultRefresh = true;
+      artNeedsAdminCatalogRefresh = true;
+      friendsNeedsAdminRefresh = true;
+    }
     if (typeof syncButterflyBubbleUi === 'function') syncButterflyBubbleUi();
     if (typeof syncNoteLockStateUi === 'function') syncNoteLockStateUi();
     if (isAuthorAuthenticated) {
@@ -1251,9 +1264,18 @@ async function initSupabaseSession() {
         if (typeof syncButterflyBubbleUi === 'function') syncButterflyBubbleUi();
         if (typeof syncNoteLockStateUi === 'function') syncNoteLockStateUi();
         if (!isAuthorAuthenticated && typeof handleFriendsAuthLogout === 'function') {
+          artNeedsAdminCatalogRefresh = false;
+          friendsNeedsAdminRefresh = false;
+          if (typeof artHasSyncedAdminCatalog !== 'undefined') artHasSyncedAdminCatalog = false;
+          if (typeof friendsHasSyncedAdminList !== 'undefined') friendsHasSyncedAdminList = false;
           handleFriendsAuthLogout();
-        } else if (typeof fetchFriendsList === 'function') {
-          fetchFriendsList(true);
+        } else if (isAuthorAuthenticated) {
+          wsNeedsAdminVaultRefresh = true;
+          artNeedsAdminCatalogRefresh = true;
+          friendsNeedsAdminRefresh = true;
+          if (typeof fetchFriendsList === 'function') fetchFriendsList(true);
+          if (typeof wsFetchVaultFromR2 === 'function') wsFetchVaultFromR2(true);
+          if (typeof fetchArtVinylCatalog === 'function') fetchArtVinylCatalog(true);
         }
         if (typeof fetchMomentComments === 'function') await fetchMomentComments();
         if (currentView === 'chapter' && activeBookId) {
@@ -4106,6 +4128,77 @@ function buildSiteZipBlob(files) {
   ev.setUint16(20, 0, true);
 
   return new Blob([...localParts, ...centralParts, endRecord], { type: 'application/zip' });
+}
+
+/**
+ * Pure-JS ZIP reader that extracts all .json entries (supports STORE=0 & DEFLATE=8 via DecompressionStream).
+ */
+async function extractZipJsonEntries(arrayBuffer) {
+  const bytes = arrayBuffer instanceof Uint8Array ? arrayBuffer : new Uint8Array(arrayBuffer);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const decoder = new TextDecoder('utf-8');
+
+  let eocdOffset = -1;
+  const minOffset = Math.max(0, bytes.length - 65557);
+  for (let i = bytes.length - 22; i >= minOffset; i--) {
+    if (view.getUint32(i, true) === 0x06054b50) {
+      eocdOffset = i;
+      break;
+    }
+  }
+  if (eocdOffset === -1) {
+    throw new Error('Invalid ZIP file (End of Central Directory not found).');
+  }
+
+  const totalEntries = view.getUint16(eocdOffset + 10, true);
+  let cdOffset = view.getUint32(eocdOffset + 16, true);
+  const result = {};
+
+  for (let i = 0; i < totalEntries; i++) {
+    if (cdOffset + 46 > bytes.length || view.getUint32(cdOffset, true) !== 0x02014b50) break;
+    const method = view.getUint16(cdOffset + 10, true);
+    const compSize = view.getUint32(cdOffset + 20, true);
+    const nameLen = view.getUint16(cdOffset + 28, true);
+    const extraLen = view.getUint16(cdOffset + 30, true);
+    const commentLen = view.getUint16(cdOffset + 32, true);
+    const localOffset = view.getUint32(cdOffset + 42, true);
+    const entryName = decoder.decode(bytes.subarray(cdOffset + 46, cdOffset + 46 + nameLen));
+    cdOffset += 46 + nameLen + extraLen + commentLen;
+
+    const lowerName = entryName.toLowerCase();
+    if (!lowerName.endsWith('.json') || lowerName.startsWith('__macosx/') || entryName.endsWith('/')) {
+      continue;
+    }
+    if (localOffset + 30 > bytes.length || view.getUint32(localOffset, true) !== 0x04034b50) {
+      continue;
+    }
+    const localNameLen = view.getUint16(localOffset + 26, true);
+    const localExtraLen = view.getUint16(localOffset + 28, true);
+    const dataStart = localOffset + 30 + localNameLen + localExtraLen;
+    const rawSlice = bytes.subarray(dataStart, dataStart + compSize);
+
+    let text = '';
+    if (method === 0) {
+      text = decoder.decode(rawSlice);
+    } else if (method === 8) {
+      if (typeof DecompressionStream !== 'function') {
+        throw new Error('This browser cannot decompress deflated ZIP files — please extract the .json file first.');
+      }
+      const ds = new DecompressionStream('deflate-raw');
+      const stream = new Blob([rawSlice]).stream().pipeThrough(ds);
+      const decompBuf = await new Response(stream).arrayBuffer();
+      text = decoder.decode(new Uint8Array(decompBuf));
+    } else {
+      continue;
+    }
+
+    try {
+      result[lowerName] = JSON.parse(text);
+    } catch (_parseErr) {
+      console.warn('Skipping malformed JSON in ZIP:', entryName);
+    }
+  }
+  return result;
 }
 
 function sanitizeZipPathSegment(name, fallback = 'Untitled') {

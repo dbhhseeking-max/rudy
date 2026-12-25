@@ -17,6 +17,7 @@ let friendsList = (() => {
 })();
 
 let hasFetchedFriendsList = false;
+let friendsHasSyncedAdminList = false;
 let isFriendsSkyOpen = false;
 let friendsTransitionFrame = null;
 let friendsPhysicsFrame = null;
@@ -55,20 +56,34 @@ async function fetchFriendsList(force = false) {
   hasFetchedFriendsList = true;
   try {
     const headers = {};
-    const client = ensureSupabaseClient();
-    if (isAuthorAuthenticated && client) {
-      const { data: sData } = await client.auth.getSession();
-      const token = sData && sData.session ? sData.session.access_token : '';
-      if (token) headers['Authorization'] = `Bearer ${token}`;
+    const token = typeof getAuthorAccessTokenSafe === 'function'
+      ? await getAuthorAccessTokenSafe()
+      : '';
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
+    } else {
+      const client = ensureSupabaseClient();
+      if (isAuthorAuthenticated && client) {
+        const { data: sData } = await client.auth.getSession();
+        const fallbackToken = sData && sData.session ? sData.session.access_token : '';
+        if (fallbackToken) headers['Authorization'] = `Bearer ${fallbackToken}`;
+      }
     }
 
     const res = await fetch(`${R2_UPLOAD_ENDPOINT}/friends`, {
       headers,
       cache: 'no-store'
     });
-    if (!res.ok) return;
+    if (!res.ok) {
+      hasFetchedFriendsList = false;
+      return;
+    }
     const data = await res.json();
     if (Array.isArray(data)) {
+      friendsHasSyncedAdminList = Boolean(headers['Authorization']);
+      if (friendsHasSyncedAdminList && typeof friendsNeedsAdminRefresh !== 'undefined') {
+        friendsNeedsAdminRefresh = false;
+      }
       friendsList = data;
       persistFriendsPublicCacheOnly();
       if (isFriendsSkyOpen && !friendsTransitionFrame) {
@@ -76,24 +91,34 @@ async function fetchFriendsList(force = false) {
       }
     }
   } catch (err) {
+    hasFetchedFriendsList = false;
     console.warn('Friends list sync skipped:', err);
   }
 }
 
-async function saveFriendsListToR2(updatedFriends) {
+async function saveFriendsListToR2(updatedFriends, opts = {}) {
   const client = ensureSupabaseClient();
   if (!client || !isAuthorAuthenticated) {
     throw new Error('Author login required.');
   }
+  if (!opts.forceOverwrite && !friendsHasSyncedAdminList) {
+    fetchFriendsList(true);
+    throw new Error('Friends list is still syncing Admin details — please click Save again in 1 second.');
+  }
   const { data: sData } = await client.auth.getSession();
   const accessToken = sData && sData.session ? sData.session.access_token : '';
 
+  const headers = {
+    'Authorization': `Bearer ${accessToken}`,
+    'Content-Type': 'application/json'
+  };
+  if (opts.forceOverwrite) {
+    headers['X-Confirm-Bulk-Shrink'] = '1';
+  }
+
   const res = await fetch(`${R2_UPLOAD_ENDPOINT}/friends`, {
     method: 'PUT',
-    headers: {
-      'Authorization': `Bearer ${accessToken}`,
-      'Content-Type': 'application/json'
-    },
+    headers,
     body: JSON.stringify(updatedFriends)
   });
 
@@ -105,6 +130,7 @@ async function saveFriendsListToR2(updatedFriends) {
 }
 
 function handleFriendsAuthLogout() {
+  friendsHasSyncedAdminList = false;
   closeFriendDetailModal();
   friendsList = friendsList.map(f => ({
     id: f.id,
@@ -895,8 +921,11 @@ function openFriendsSkyFromProfile(event, skipTransition = false) {
   const transLayer = document.getElementById('friends-transition-layer');
   if (!overlay) return;
 
-  if (!hasFetchedFriendsList) {
-    fetchFriendsList();
+  if (
+    !hasFetchedFriendsList ||
+    (isAuthorAuthenticated && (!friendsHasSyncedAdminList || (typeof friendsNeedsAdminRefresh !== 'undefined' && friendsNeedsAdminRefresh)))
+  ) {
+    fetchFriendsList(true);
   }
 
   isFriendsSkyOpen = true;
