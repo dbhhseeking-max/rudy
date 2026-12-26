@@ -1,10 +1,10 @@
 /* ==========================================================================
-   MENTORS GALLERY — DARK MUSEUM EXHIBITION (PORTRAIT GALLERY & LEARNING PATH)
-   - Dedicated dark museum aesthetic (independent of Light/Dark toggle)
-   - Strictly ungrouped / bottom-up archive (no categories or discipline tags)
-   - Admin can switch Gallery / Path layout, edit exhibition title & subtitle,
-     reorder entries (↑/↓), hide drafts, and link Note entries
-   - Public dossier modal embeds linked Notes (primary) + subtle Moments backlinks
+   MENTORS GALLERY — GUIDING LIGHTS (iOS DARK FROSTED GLASS)
+   - Two layouts: Gallery (overview) / Path (vertical timeline w/ sticky years)
+   - Dedicated dark atmosphere matching the main site's 820px reading frame
+   - Grayscale portraits revealing full color on hover / focus / active
+   - Discreet admin ··· menus (zero forehead floating buttons, zero Edit Title link)
+   - Contact-card detail sheet with avatar FLIP open/close animation
    ========================================================================== */
 
 const MENTORS_PUBLIC_CACHE_KEY = 'rudy_mentors_public_v1';
@@ -35,11 +35,25 @@ let selectedMentorRemoveAvatar = false;
 let selectedMentorNoteIds = [];
 let mentorNotePickerOpen = false;
 let mentorNotePickerQuery = '';
-const MENTORS_LAYOUT_MODES = ['rail', 'gallery', 'path'];
+const MENTORS_LAYOUT_MODES = ['gallery', 'path'];
 let mentorsSessionLayoutMode = null; // visitor/admin in-memory preview; never persisted
 let isSavingMentorsDefaultLayout = false;
 let mentorsLastRenderedLayout = '';
-let mentorRailFocusIndex = 0;
+let activeMentorMenuKey = ''; // '' | 'topbar' | 'detail' | 'card:<id>'
+let mentorDetailCloseTimer = null;
+let mentorDetailAnimTimer = null;
+let mentorDetailTouchStart = null;
+let mentorDetailSwipeBound = false;
+
+const MENTOR_ICON_CHEVRON_LEFT = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>`;
+const MENTOR_ICON_PLUS = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>`;
+const MENTOR_ICON_MORE = `<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.9"/><circle cx="12" cy="12" r="1.9"/><circle cx="19" cy="12" r="1.9"/></svg>`;
+const MENTOR_ICON_PENCIL = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4 12.5-12.5z"/></svg>`;
+const MENTOR_ICON_CLOSE = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>`;
+
+function prefersMentorsReducedMotion() {
+  return Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+}
 
 function getMentorGalleryTitleSafe() {
   if (typeof getMentorsGalleryTitle === 'function') return getMentorsGalleryTitle();
@@ -53,10 +67,11 @@ function getMentorGallerySubtitleSafe() {
     : 'Those who lit the way along my self-study journey.';
 }
 
+// Enforce Gallery / Path strictly so legacy cloud-saved 'rail' falls back to 'gallery'
 function normalizeMentorsLayoutMode(val, fallback = 'gallery') {
-  if (typeof sanitizeMentorsLayoutMode === 'function') return sanitizeMentorsLayoutMode(val, fallback);
   const clean = typeof val === 'string' ? val.trim() : '';
-  return MENTORS_LAYOUT_MODES.includes(clean) ? clean : fallback;
+  if (clean === 'gallery' || clean === 'path') return clean;
+  return (fallback === 'gallery' || fallback === 'path') ? fallback : 'gallery';
 }
 
 // Admin-saved cloud default that every visitor lands on
@@ -83,6 +98,13 @@ function getMentorInitials(name) {
     return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
   }
   return clean.slice(0, 2).toUpperCase() || 'M';
+}
+
+function extractMentorYearLabel(discovered) {
+  const raw = String(discovered || '').trim();
+  if (!raw) return '';
+  const m = raw.match(/\b((?:19|20)\d{2})\b/);
+  return m ? m[1] : '';
 }
 
 function persistMentorsPublicCacheOnly() {
@@ -194,13 +216,14 @@ async function saveMentorsListToR2(updatedMentors, opts = {}) {
 function handleMentorsAuthLogout() {
   mentorsHasSyncedAdminList = false;
   isEditingMentorsHeaderMeta = false;
+  closeMentorAdminMenus();
   if (activeMentorEditorId) closeMentorEditorModal();
   mentorsList = mentorsList.filter(m => m && !m.hidden);
   persistMentorsPublicCacheOnly();
   if (activeMentorDetailId) {
     const stillVisible = mentorsList.find(m => m.id === activeMentorDetailId);
     if (!stillVisible) {
-      closeMentorDetailModal();
+      closeMentorDetailModal(true, true);
     } else {
       refreshActiveMentorDetailModal();
     }
@@ -211,6 +234,115 @@ function handleMentorsAuthLogout() {
   if (typeof refreshMomentLinkedMentorSlots === 'function') {
     refreshMomentLinkedMentorSlots();
   }
+}
+
+/* ========================================================================
+   ADMIN POPOVER MENU STATE (DISCREET ··· TRIGGERS)
+   ======================================================================== */
+function closeMentorAdminMenus() {
+  if (!activeMentorMenuKey) return;
+  activeMentorMenuKey = '';
+  document.querySelectorAll('.mentor-admin-popover').forEach(el => el.remove());
+  document.querySelectorAll('.mentor-person.is-menu-open').forEach(el => el.classList.remove('is-menu-open'));
+  document.querySelectorAll('[data-mentor-menu-btn][aria-expanded="true"]').forEach(el => {
+    el.setAttribute('aria-expanded', 'false');
+  });
+}
+
+function toggleMentorAdminMenu(key, event) {
+  if (event) {
+    if (typeof event.stopPropagation === 'function') event.stopPropagation();
+    if (typeof event.preventDefault === 'function') event.preventDefault();
+  }
+  if (!isAuthorAuthenticated) return;
+  if (activeMentorMenuKey === key) {
+    closeMentorAdminMenus();
+    return;
+  }
+  closeMentorAdminMenus();
+  activeMentorMenuKey = key;
+
+  const btn = event && event.currentTarget ? event.currentTarget : null;
+  const anchor = btn ? btn.closest('.mentor-menu-anchor') : null;
+  if (!btn || !anchor) return;
+
+  btn.setAttribute('aria-expanded', 'true');
+  const card = anchor.closest('.mentor-person');
+  if (card) card.classList.add('is-menu-open');
+
+  const popover = document.createElement('div');
+  popover.className = 'mentor-admin-popover';
+  popover.setAttribute('role', 'menu');
+  popover.onclick = (e) => e.stopPropagation();
+
+  if (key === 'topbar') {
+    const mode = getEffectiveMentorsLayoutMode();
+    const rawCloud = siteConfig && typeof siteConfig.mentorsLayoutMode === 'string'
+      ? siteConfig.mentorsLayoutMode.trim()
+      : 'gallery';
+    const isSavedDefault = mode === rawCloud;
+    const modeLabel = mode === 'path' ? 'Path' : 'Gallery';
+    popover.innerHTML = `
+      <button type="button" role="menuitem" class="mentor-popover-item" onclick="closeMentorAdminMenus(); toggleMentorsHeaderEditor(true)">
+        <span>Edit Title &amp; Subtitle</span>
+      </button>
+      <div class="mentor-popover-divider"></div>
+      <button type="button" role="menuitem" class="mentor-popover-item ${isSavedDefault ? 'is-muted' : ''}" ${isSavedDefault || isSavingMentorsDefaultLayout ? 'disabled' : ''} onclick="closeMentorAdminMenus(); setMentorsLayoutAsDefault()">
+        <span>${isSavingMentorsDefaultLayout ? 'Saving…' : (isSavedDefault ? `✓ ${modeLabel} is Default` : `Set ${modeLabel} as Default`)}</span>
+      </button>
+    `;
+  } else if (key === 'detail' && activeMentorDetailId) {
+    const m = mentorsList.find(x => String(x.id) === String(activeMentorDetailId));
+    if (!m) return;
+    const safeId = escapeHtmlSafely(m.id);
+    popover.innerHTML = `
+      <button type="button" role="menuitem" class="mentor-popover-item" onclick="closeMentorAdminMenus(); openMentorEditorModal('${safeId}')">
+        <span>Edit Mentor</span>
+      </button>
+      <button type="button" role="menuitem" class="mentor-popover-item" onclick="closeMentorAdminMenus(); toggleMentorHiddenState('${safeId}')">
+        <span>${m.hidden ? 'Make Public' : 'Hide Draft'}</span>
+      </button>
+      <div class="mentor-popover-divider"></div>
+      <button type="button" role="menuitem" class="mentor-popover-item is-danger" onclick="closeMentorAdminMenus(); deleteMentorEntry('${safeId}')">
+        <span>Delete</span>
+      </button>
+    `;
+  } else if (key.startsWith('card:')) {
+    const targetId = key.slice(5);
+    const fullIdx = mentorsList.findIndex(x => String(x.id) === String(targetId));
+    const m = fullIdx >= 0 ? mentorsList[fullIdx] : null;
+    if (!m) return;
+    const safeId = escapeHtmlSafely(m.id);
+    const isPath = getEffectiveMentorsLayoutMode() === 'path';
+    const prevLabel = isPath ? 'Move Up' : 'Move Earlier';
+    const nextLabel = isPath ? 'Move Down' : 'Move Later';
+    popover.innerHTML = `
+      <button type="button" role="menuitem" class="mentor-popover-item" onclick="closeMentorAdminMenus(); openMentorEditorModal('${safeId}')">
+        <span>Edit</span>
+      </button>
+      <div class="mentor-popover-divider"></div>
+      <button type="button" role="menuitem" class="mentor-popover-item" ${fullIdx <= 0 ? 'disabled' : ''} onclick="closeMentorAdminMenus(); moveMentorOrder('${safeId}', -1)">
+        <span>${prevLabel}</span>
+      </button>
+      <button type="button" role="menuitem" class="mentor-popover-item" ${fullIdx >= mentorsList.length - 1 ? 'disabled' : ''} onclick="closeMentorAdminMenus(); moveMentorOrder('${safeId}', 1)">
+        <span>${nextLabel}</span>
+      </button>
+      <button type="button" role="menuitem" class="mentor-popover-item" onclick="closeMentorAdminMenus(); toggleMentorHiddenState('${safeId}')">
+        <span>${m.hidden ? 'Make Public' : 'Hide Draft'}</span>
+      </button>
+      <div class="mentor-popover-divider"></div>
+      <button type="button" role="menuitem" class="mentor-popover-item is-danger" onclick="closeMentorAdminMenus(); deleteMentorEntry('${safeId}')">
+        <span>Delete</span>
+      </button>
+    `;
+  } else {
+    activeMentorMenuKey = '';
+    btn.setAttribute('aria-expanded', 'false');
+    if (card) card.classList.remove('is-menu-open');
+    return;
+  }
+
+  anchor.appendChild(popover);
 }
 
 /* ========================================================================
@@ -292,7 +424,7 @@ async function ensureMomentsForMentorBacklinks() {
 }
 
 /* ========================================================================
-   FULL-SCREEN DARK MUSEUM GALLERY
+   FULL-SCREEN GUIDING LIGHTS OVERLAY
    ======================================================================== */
 function openMentorsGalleryFromProfile(event, skipTransition = false, focusMentorId = '') {
   if (event && typeof event.preventDefault === 'function') {
@@ -304,7 +436,7 @@ function openMentorsGalleryFromProfile(event, skipTransition = false, focusMento
   isMentorsGalleryOpen = true;
   isEditingMentorsHeaderMeta = false;
   mentorsLastRenderedLayout = '';
-  mentorRailFocusIndex = 0;
+  closeMentorAdminMenus();
   document.body.classList.add('mentors-gallery-lock');
 
   overlay.classList.remove('hidden');
@@ -317,7 +449,7 @@ function openMentorsGalleryFromProfile(event, skipTransition = false, focusMento
   } else {
     overlay.style.opacity = '0';
     requestAnimationFrame(() => {
-      overlay.style.transition = 'opacity 0.34s cubic-bezier(0.22, 1, 0.36, 1)';
+      overlay.style.transition = 'opacity 0.32s cubic-bezier(0.22, 1, 0.36, 1)';
       overlay.style.opacity = '1';
     });
   }
@@ -325,7 +457,6 @@ function openMentorsGalleryFromProfile(event, skipTransition = false, focusMento
   if (typeof syncRouteHash === 'function') syncRouteHash(true);
   if (typeof updateDocumentTitle === 'function') updateDocumentTitle();
 
-  // Sync latest list from R2
   fetchMentorsList(true);
 
   if (focusMentorId) {
@@ -341,10 +472,11 @@ function closeMentorsGallery(fromRouteNav = false) {
   const overlay = document.getElementById('mentors-gallery-overlay');
   isMentorsGalleryOpen = false;
   isEditingMentorsHeaderMeta = false;
+  closeMentorAdminMenus();
   document.body.classList.remove('mentors-gallery-lock');
 
   if (activeMentorEditorId) closeMentorEditorModal(true);
-  if (activeMentorDetailId) closeMentorDetailModal(true);
+  if (activeMentorDetailId) closeMentorDetailModal(true, true);
 
   if (overlay) {
     overlay.style.transition = 'opacity 0.24s ease';
@@ -368,6 +500,7 @@ function closeMentorsGallery(fromRouteNav = false) {
 function setMentorsLayoutMode(mode) {
   const nextMode = normalizeMentorsLayoutMode(mode, getCloudMentorsLayoutMode());
   if (getEffectiveMentorsLayoutMode() === nextMode) return;
+  closeMentorAdminMenus();
   mentorsSessionLayoutMode = nextMode;
   renderMentorsGalleryStage();
 }
@@ -376,7 +509,10 @@ function setMentorsLayoutMode(mode) {
 async function setMentorsLayoutAsDefault() {
   if (!isAuthorAuthenticated || isSavingMentorsDefaultLayout) return;
   const mode = getEffectiveMentorsLayoutMode();
-  if (mode === getCloudMentorsLayoutMode()) return;
+  const rawCloud = siteConfig && typeof siteConfig.mentorsLayoutMode === 'string'
+    ? siteConfig.mentorsLayoutMode.trim()
+    : 'gallery';
+  if (mode === rawCloud) return;
   if (typeof saveSiteConfigToR2 !== 'function') return;
   isSavingMentorsDefaultLayout = true;
   renderMentorsGalleryStage();
@@ -393,6 +529,7 @@ async function setMentorsLayoutAsDefault() {
 
 function toggleMentorsHeaderEditor(open) {
   if (!isAuthorAuthenticated) return;
+  closeMentorAdminMenus();
   isEditingMentorsHeaderMeta = Boolean(open);
   renderMentorsGalleryStage();
   if (isEditingMentorsHeaderMeta) {
@@ -462,6 +599,41 @@ async function moveMentorOrder(mentorId, delta) {
   }
 }
 
+async function toggleMentorHiddenState(mentorId) {
+  if (!isAuthorAuthenticated) return;
+  const idx = mentorsList.findIndex(m => String(m.id) === String(mentorId));
+  if (idx < 0) return;
+  const prev = mentorsList;
+  const nextHidden = !mentorsList[idx].hidden;
+  const updated = mentorsList.map((m, i) => (
+    i === idx ? Object.assign({}, m, { hidden: nextHidden, updatedAt: new Date().toISOString() }) : m
+  ));
+  mentorsList = updated;
+  if (isMentorsGalleryOpen) renderMentorsGalleryStage();
+  if (activeMentorDetailId && String(activeMentorDetailId) === String(mentorId)) {
+    refreshActiveMentorDetailModal();
+  }
+  try {
+    const saved = await saveMentorsListToR2(updated);
+    if (saved && Array.isArray(saved.mentors)) {
+      mentorsList = saved.mentors;
+    }
+    persistMentorsPublicCacheOnly();
+    if (isMentorsGalleryOpen) renderMentorsGalleryStage();
+    if (activeMentorDetailId && String(activeMentorDetailId) === String(mentorId)) {
+      refreshActiveMentorDetailModal();
+    }
+    if (typeof refreshMomentLinkedMentorSlots === 'function') refreshMomentLinkedMentorSlots();
+  } catch (err) {
+    mentorsList = prev;
+    if (isMentorsGalleryOpen) renderMentorsGalleryStage();
+    if (activeMentorDetailId && String(activeMentorDetailId) === String(mentorId)) {
+      refreshActiveMentorDetailModal();
+    }
+    alert((err && err.message) || 'Failed to update visibility.');
+  }
+}
+
 function buildMentorPortraitMarkup(mentor, className = 'mentor-portrait-img') {
   const safeName = escapeHtmlSafely(mentor && mentor.name ? mentor.name : 'Mentor');
   const safeUrl = typeof sanitizeSafeMediaUrl === 'function' ? sanitizeSafeMediaUrl(mentor && mentor.avatarUrl, '') : '';
@@ -489,25 +661,27 @@ function buildMentorPortraitMarkup(mentor, className = 'mentor-portrait-img') {
 }
 
 function getMentorsGalleryColumnCount(count) {
-  if (count <= 4) return Math.max(1, count);
-  if (count === 5 || count === 6 || count === 9) return 3;
+  if (count <= 3) return Math.max(1, count);
   return 4;
 }
 
 function buildMentorOpenAttrs(safeId) {
-  return `role="button" tabindex="0" data-mentor-id="${safeId}" onclick="openMentorDetailModal('${safeId}', { fromGallery: true })" onkeydown="if (event.target === this && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); openMentorDetailModal('${safeId}', { fromGallery: true }); }"`;
+  return `role="button" tabindex="0" data-mentor-id="${safeId}" onclick="openMentorDetailModal('${safeId}', { fromGallery: true, triggerEl: this })" onkeydown="if (event.target === this && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); openMentorDetailModal('${safeId}', { fromGallery: true, triggerEl: this }); }"`;
 }
 
-function buildMentorAdminFloat(m, fullIdx, axis) {
+function buildMentorCardMenuButton(safeId, wrapClass) {
   if (!isAuthorAuthenticated) return '';
-  const safeId = escapeHtmlSafely(m.id);
-  const prevIcon = axis === 'x' ? '←' : '↑';
-  const nextIcon = axis === 'x' ? '→' : '↓';
   return `
-    <div class="mentor-admin-float" onclick="event.stopPropagation()">
-      <button type="button" onclick="event.stopPropagation(); moveMentorOrder('${safeId}', -1)" ${fullIdx <= 0 ? 'disabled' : ''} title="Move Earlier" class="mentor-admin-mini-btn">${prevIcon}</button>
-      <button type="button" onclick="event.stopPropagation(); moveMentorOrder('${safeId}', 1)" ${fullIdx >= mentorsList.length - 1 ? 'disabled' : ''} title="Move Later" class="mentor-admin-mini-btn">${nextIcon}</button>
-      <button type="button" onclick="event.stopPropagation(); openMentorEditorModal('${safeId}')" class="mentor-admin-mini-btn is-accent">Edit</button>
+    <div class="mentor-menu-anchor ${wrapClass}" onclick="event.stopPropagation()">
+      <button
+        type="button"
+        data-mentor-menu-btn
+        aria-haspopup="menu"
+        aria-expanded="false"
+        aria-label="Mentor actions"
+        onclick="toggleMentorAdminMenu('card:${safeId}', event)"
+        class="mentor-card-menu-btn"
+      >${MENTOR_ICON_MORE}</button>
     </div>
   `;
 }
@@ -520,10 +694,11 @@ function renderMentorsGalleryStage() {
   const root = document.getElementById('mentors-gallery-overlay');
   if (!root) return;
 
+  closeMentorAdminMenus();
+
   const visibleList = getVisibleMentorsList();
   const hiddenCount = isAuthorAuthenticated ? mentorsList.filter(m => m && m.hidden).length : 0;
   const layoutMode = getEffectiveMentorsLayoutMode();
-  const cloudLayoutMode = getCloudMentorsLayoutMode();
   const title = getMentorGalleryTitleSafe();
   const subtitle = getMentorGallerySubtitleSafe();
   const countNum = visibleList.length;
@@ -532,16 +707,14 @@ function renderMentorsGalleryStage() {
     ensureNotesVaultForMentors();
   }
 
-  // Preserve scroll positions across live re-renders of the same layout
+  // Preserve scroll position across live re-renders of the same layout
   const prevScroller = root.querySelector('.mentors-gallery-scroll');
-  const prevTrack = root.querySelector('#mentor-rail-track');
   const sameLayout = mentorsLastRenderedLayout === layoutMode;
   const restore = {
-    scrollTop: prevScroller && sameLayout ? prevScroller.scrollTop : 0,
-    railScrollLeft: prevTrack && sameLayout ? prevTrack.scrollLeft : null
+    scrollTop: prevScroller && sameLayout ? prevScroller.scrollTop : 0
   };
 
-  const segLabels = { rail: 'Rail', gallery: 'Gallery', path: 'Path' };
+  const segLabels = { gallery: 'Gallery', path: 'Path' };
   const segmentedHtml = `
     <div class="mentor-ios-segmented" role="group" aria-label="Layout">
       ${MENTORS_LAYOUT_MODES.map(mode => `
@@ -555,82 +728,91 @@ function renderMentorsGalleryStage() {
     </div>
   `;
 
-  let defaultPillHtml = '';
-  if (isAuthorAuthenticated) {
-    if (isSavingMentorsDefaultLayout) {
-      defaultPillHtml = `<span class="mentor-default-pill is-current">Saving…</span>`;
-    } else if (layoutMode !== cloudLayoutMode) {
-      defaultPillHtml = `<button type="button" onclick="setMentorsLayoutAsDefault()" class="mentor-default-pill" title="Make ${segLabels[layoutMode]} the layout visitors land on">Set Default</button>`;
-    } else {
-      defaultPillHtml = `<span class="mentor-default-pill is-current" title="Visitors land on this layout">Default</span>`;
-    }
-  }
-
   const topbarControls = `
     <div class="mentors-topbar-actions">
       ${segmentedHtml}
-      ${defaultPillHtml}
       ${isAuthorAuthenticated ? `
-        <button type="button" onclick="openMentorEditorModal('__new__')" class="mentor-ios-primary-btn" title="Add Mentor">
-          <span>+</span>
-          <span class="hidden sm:inline">Add</span>
-        </button>
+        <button
+          type="button"
+          onclick="openMentorEditorModal('__new__')"
+          class="mentor-topbar-icon-btn"
+          aria-label="Add Mentor"
+          title="Add Mentor"
+        >${MENTOR_ICON_PLUS}</button>
+        <div class="mentor-menu-anchor">
+          <button
+            type="button"
+            data-mentor-menu-btn
+            aria-haspopup="menu"
+            aria-expanded="false"
+            aria-label="Gallery options"
+            title="Gallery options"
+            onclick="toggleMentorAdminMenu('topbar', event)"
+            class="mentor-topbar-icon-btn"
+          >${MENTOR_ICON_MORE}</button>
+        </div>
       ` : ''}
-      <button type="button" onclick="closeMentorsGallery()" class="mentor-ios-secondary-btn" title="Back to Profile">
-        <span>←</span>
-        <span class="hidden sm:inline">Profile</span>
-      </button>
     </div>
   `;
 
   const headerHtml = isEditingMentorsHeaderMeta && isAuthorAuthenticated
     ? `
-      <form onsubmit="saveMentorsHeaderMeta(event)" class="mentor-header-edit-card space-y-3">
-        <div class="flex items-center justify-between">
-          <span class="text-xs font-semibold mentor-text-accent">Edit Header</span>
-          <span class="text-[11px] mentor-text-muted">Saved to cloud</span>
+      <form onsubmit="saveMentorsHeaderMeta(event)" class="mentor-header-edit-card">
+        <div class="mentor-header-edit-head">
+          <span class="mentor-header-edit-title">Edit Header</span>
+          <span class="mentor-header-edit-meta">Saved to cloud</span>
         </div>
-        <input
-          id="mentors-header-title-input"
-          type="text"
-          maxlength="60"
-          required
-          value="${escapeHtmlSafely(title)}"
-          placeholder="Guiding Lights"
-          class="mentor-input text-lg font-semibold"
-        />
-        <input
-          id="mentors-header-subtitle-input"
-          type="text"
-          maxlength="160"
-          value="${escapeHtmlSafely(subtitle)}"
-          placeholder="Those who lit the way along my self-study journey."
-          class="mentor-input"
-        />
-        <div class="flex items-center justify-end gap-2 pt-1">
+        <div class="mentor-header-edit-fields">
+          <input
+            id="mentors-header-title-input"
+            type="text"
+            maxlength="60"
+            required
+            value="${escapeHtmlSafely(title)}"
+            placeholder="Guiding Lights"
+            class="mentor-input is-title"
+          />
+          <input
+            id="mentors-header-subtitle-input"
+            type="text"
+            maxlength="160"
+            value="${escapeHtmlSafely(subtitle)}"
+            placeholder="Those who lit the way along my self-study journey."
+            class="mentor-input"
+          />
+        </div>
+        <div class="mentor-header-edit-actions">
           <button type="button" onclick="toggleMentorsHeaderEditor(false)" class="mentor-ios-secondary-btn">Cancel</button>
           <button id="btn-save-mentors-header" type="submit" class="mentor-ios-primary-btn">Save Title</button>
         </div>
       </form>
     `
     : `
-      <h1 class="mentors-header-title">${escapeHtmlSafely(title)}</h1>
+      <div class="mentors-header-title-row">
+        <h1 class="mentors-header-title">${escapeHtmlSafely(title)}</h1>
+        ${isAuthorAuthenticated ? `
+          <button
+            type="button"
+            onclick="toggleMentorsHeaderEditor(true)"
+            aria-label="Edit Title"
+            title="Edit Title"
+            class="mentors-title-edit-trigger"
+          >${MENTOR_ICON_PENCIL}</button>
+        ` : ''}
+      </div>
       ${subtitle ? `<p class="mentors-header-subtitle">${escapeHtmlSafely(subtitle)}</p>` : ''}
-      ${isAuthorAuthenticated ? `
-        <button type="button" onclick="toggleMentorsHeaderEditor(true)" class="mentors-header-edit-link">Edit Title</button>
-      ` : ''}
     `;
 
   let bodyHtml = '';
   if (visibleList.length === 0) {
     bodyHtml = `
-      <div class="mentor-empty-card rounded-3xl p-10 text-center space-y-4">
+      <div class="mentor-empty-card">
         <div class="mentor-empty-icon">✦</div>
-        <div class="space-y-1.5">
-          <h2 class="text-xl font-semibold mentor-text-primary">
+        <div>
+          <h2 class="mentor-empty-title">
             ${hasFetchedMentorsList ? 'No mentors yet' : 'Loading mentors...'}
           </h2>
-          <p class="text-xs mentor-text-muted">
+          <p class="mentor-empty-desc">
             ${hasFetchedMentorsList
               ? (isAuthorAuthenticated ? 'Add the first teacher who lit the way along your self-study journey.' : 'No portraits have been added yet.')
               : 'Fetching the latest archive from the cloud.'}
@@ -641,82 +823,74 @@ function renderMentorsGalleryStage() {
         ` : ''}
       </div>
     `;
-  } else if (layoutMode === 'rail') {
-    const lastIdx = visibleList.length - 1;
-    const itemsHtml = visibleList.map((m, idx) => {
-      const fullIdx = mentorsList.findIndex(x => x.id === m.id);
-      const safeId = escapeHtmlSafely(m.id);
-      const edgeCls = `${idx === 0 ? 'is-first' : ''} ${idx === lastIdx ? 'is-last' : ''}`;
-      return `
-        <div class="mentor-person mentor-rail-item ${edgeCls} ${m.hidden && isAuthorAuthenticated ? 'is-hidden-draft' : ''}" ${buildMentorOpenAttrs(safeId)}>
-          ${buildMentorAdminFloat(m, fullIdx, 'x')}
-          <div class="mentor-squircle-frame is-rail">
-            ${buildMentorPortraitMarkup(m, 'mentor-portrait-img mentor-portrait-reveal')}
-          </div>
-          <div class="mentor-rail-tick" aria-hidden="true">
-            <span class="mentor-rail-dot"></span>
-            ${m.discovered ? `<span class="mentor-rail-date">${escapeHtmlSafely(m.discovered)}</span>` : ''}
-          </div>
-          <div class="mentor-person-name">${escapeHtmlSafely(m.name)}</div>
-          ${m.epithet ? `<div class="mentor-person-sub">${escapeHtmlSafely(m.epithet)}</div>` : ''}
-          ${buildMentorDraftBadge(m)}
-        </div>
-      `;
-    }).join('');
-
-    bodyHtml = `
-      <div class="mentor-rail-shell">
-        <div id="mentor-rail-track" class="mentor-rail-track" tabindex="0" aria-label="Mentors timeline. Use left and right arrow keys to travel.">
-          <div class="mentor-rail-spacer" aria-hidden="true"></div>
-          ${itemsHtml}
-          <div class="mentor-rail-spacer" aria-hidden="true"></div>
-        </div>
-        ${visibleList.length > 1 ? `<p class="mentor-rail-hint">Scroll, drag or press ← → to travel through time</p>` : ''}
-      </div>
-    `;
   } else if (layoutMode === 'path') {
-    const rowsHtml = visibleList.map(m => {
-      const fullIdx = mentorsList.findIndex(x => x.id === m.id);
-      const visibleNotesCount = getVisibleLinkedNotesForMentor(m).length;
-      const safeId = escapeHtmlSafely(m.id);
-      return `
-        <div class="mentor-path-row">
-          <span class="mentor-path-node" aria-hidden="true"></span>
-          <div class="mentor-person mentor-path-item ${m.hidden && isAuthorAuthenticated ? 'is-hidden-draft' : ''}" ${buildMentorOpenAttrs(safeId)}>
-            <div class="mentor-squircle-frame is-path">
-              ${buildMentorPortraitMarkup(m, 'mentor-portrait-img mentor-portrait-reveal')}
-            </div>
-            <div class="mentor-path-text">
-              <div class="mentor-path-head">
-                <span class="mentor-person-name">${escapeHtmlSafely(m.name)}</span>
-                ${m.discovered ? `<span class="mentor-date-chip">${escapeHtmlSafely(m.discovered)}</span>` : ''}
-                ${buildMentorDraftBadge(m)}
+    const hasAnyYear = visibleList.some(m => Boolean(extractMentorYearLabel(m.discovered)));
+    const groups = [];
+    for (const m of visibleList) {
+      const year = hasAnyYear ? (extractMentorYearLabel(m.discovered) || 'Earlier') : '';
+      const lastGroup = groups[groups.length - 1];
+      if (!lastGroup || lastGroup.label !== year) {
+        groups.push({ label: year, items: [m] });
+      } else {
+        lastGroup.items.push(m);
+      }
+    }
+
+    const groupsHtml = groups.map(group => {
+      const rowsHtml = group.items.map(m => {
+        const visibleNotesCount = getVisibleLinkedNotesForMentor(m).length;
+        const safeId = escapeHtmlSafely(m.id);
+        const isActive = activeMentorDetailId && String(activeMentorDetailId) === String(m.id);
+        const snippet = (m.takeaway && m.takeaway.trim())
+          ? `“${m.takeaway.trim()}”`
+          : (m.bio && m.bio.trim() ? m.bio.trim() : '');
+        return `
+          <div class="mentor-path-row ${isActive ? 'is-active' : ''}">
+            <span class="mentor-path-node" aria-hidden="true"></span>
+            <div class="mentor-person mentor-path-item ${m.hidden && isAuthorAuthenticated ? 'is-hidden-draft' : ''}" ${buildMentorOpenAttrs(safeId)}>
+              <div class="mentor-squircle-frame is-path">
+                ${buildMentorPortraitMarkup(m, 'mentor-portrait-img mentor-portrait-reveal')}
               </div>
-              ${m.epithet ? `<div class="mentor-path-epithet">${escapeHtmlSafely(m.epithet)}</div>` : ''}
-              ${m.bio ? `<p class="mentor-path-bio mentor-clamp-2">${escapeHtmlSafely(m.bio)}</p>` : ''}
-              ${m.workTitle ? `<div class="mentor-path-work"><span class="mentor-text-accent">✦</span><span>${escapeHtmlSafely(m.workTitle)}</span></div>` : ''}
-              ${visibleNotesCount > 0 ? `<div class="mentor-path-notes">${visibleNotesCount} linked note${visibleNotesCount > 1 ? 's' : ''}</div>` : ''}
+              <div class="mentor-path-text">
+                <div class="mentor-path-head">
+                  <span class="mentor-person-name">${escapeHtmlSafely(m.name)}</span>
+                  ${m.discovered ? `<span class="mentor-date-chip">${escapeHtmlSafely(m.discovered)}</span>` : ''}
+                  ${buildMentorDraftBadge(m)}
+                </div>
+                ${m.epithet ? `<div class="mentor-path-epithet">${escapeHtmlSafely(m.epithet)}</div>` : ''}
+                ${snippet ? `<p class="mentor-path-quote mentor-clamp-2">${escapeHtmlSafely(snippet)}</p>` : ''}
+                ${m.workTitle ? `<div class="mentor-path-work"><span class="mentor-text-accent">✦</span><span>${escapeHtmlSafely(m.workTitle)}</span></div>` : ''}
+                ${visibleNotesCount > 0 ? `<div class="mentor-path-notes">${visibleNotesCount} linked note${visibleNotesCount > 1 ? 's' : ''}</div>` : ''}
+              </div>
+              ${buildMentorCardMenuButton(safeId, 'mentor-path-menu-wrap')}
             </div>
-            ${buildMentorAdminFloat(m, fullIdx, 'y')}
           </div>
+        `;
+      }).join('');
+
+      return `
+        <div class="mentor-path-year-group">
+          ${group.label ? `<div class="mentor-path-year-sticky">${escapeHtmlSafely(group.label)}</div>` : ''}
+          ${rowsHtml}
         </div>
       `;
     }).join('');
 
-    bodyHtml = `<div class="mentors-path-list">${rowsHtml}</div>`;
+    bodyHtml = `<div class="mentors-path-list">${groupsHtml}</div>`;
   } else {
     const cols = getMentorsGalleryColumnCount(visibleList.length);
     const cardsHtml = visibleList.map(m => {
-      const fullIdx = mentorsList.findIndex(x => x.id === m.id);
       const safeId = escapeHtmlSafely(m.id);
       const subLine = m.epithet
         ? escapeHtmlSafely(m.epithet)
-        : (m.discovered ? `Met · ${escapeHtmlSafely(m.discovered)}` : '');
+        : (m.discovered ? escapeHtmlSafely(m.discovered) : '');
       return `
         <div class="mentor-person mentor-gallery-item ${m.hidden && isAuthorAuthenticated ? 'is-hidden-draft' : ''}" ${buildMentorOpenAttrs(safeId)}>
-          ${buildMentorAdminFloat(m, fullIdx, 'x')}
-          <div class="mentor-squircle-frame is-gallery">
-            ${buildMentorPortraitMarkup(m, 'mentor-portrait-img mentor-portrait-reveal')}
+          <div class="mentor-portrait-stage">
+            <div class="mentor-squircle-frame is-gallery">
+              ${buildMentorPortraitMarkup(m, 'mentor-portrait-img mentor-portrait-reveal')}
+            </div>
+            ${buildMentorCardMenuButton(safeId, 'mentor-card-menu-wrap')}
           </div>
           <div class="mentor-person-name">${escapeHtmlSafely(m.name)}</div>
           ${subLine ? `<div class="mentor-person-sub">${subLine}</div>` : ''}
@@ -733,8 +907,14 @@ function renderMentorsGalleryStage() {
       <div class="mentors-gallery-topbar">
         <div class="mentors-topbar-inner">
           <div class="mentors-topbar-left">
-            <span class="mentors-topbar-title">${escapeHtmlSafely(title)}</span>
-            <span class="mentors-topbar-count">${countNum} ${countNum === 1 ? 'mentor' : 'mentors'}${hiddenCount > 0 ? ` · +${hiddenCount} hidden` : ''}</span>
+            <button type="button" onclick="closeMentorsGallery()" class="mentor-nav-back-btn" title="Back to Profile">
+              ${MENTOR_ICON_CHEVRON_LEFT}
+              <span>Profile</span>
+            </button>
+            <div class="mentors-topbar-scroll-meta">
+              <span class="mentors-topbar-title">${escapeHtmlSafely(title)}</span>
+              <span class="mentors-topbar-count">${countNum}${hiddenCount > 0 ? ` (+${hiddenCount})` : ''}</span>
+            </div>
           </div>
           ${topbarControls}
         </div>
@@ -756,189 +936,104 @@ function renderMentorsGalleryStage() {
 }
 
 /* ========================================================================
-   STAGE INTERACTIONS (Sticky Topbar Title + Rail X-Axis Navigation)
+   STAGE INTERACTIONS (Sticky Topbar Title Fade)
    ======================================================================== */
 function initMentorsStageInteractions(root, restore = {}) {
   const scroller = root.querySelector('.mentors-gallery-scroll');
   const topbar = root.querySelector('.mentors-gallery-topbar');
-  if (scroller) {
-    if (restore.scrollTop) scroller.scrollTop = restore.scrollTop;
-    const syncTopbar = () => {
-      if (topbar) topbar.classList.toggle('is-scrolled', scroller.scrollTop > 96);
-    };
-    scroller.addEventListener('scroll', syncTopbar, { passive: true });
-    syncTopbar();
-  }
-  const track = root.querySelector('#mentor-rail-track');
-  if (track) initMentorRail(track, restore.railScrollLeft);
-}
-
-function getMentorRailItems(track) {
-  return Array.from(track.querySelectorAll('.mentor-rail-item'));
-}
-
-function getMentorRailCenterIndex(track, items) {
-  const center = track.scrollLeft + track.clientWidth / 2;
-  let best = 0;
-  let bestDist = Infinity;
-  items.forEach((el, i) => {
-    const c = el.offsetLeft + el.offsetWidth / 2;
-    const d = Math.abs(c - center);
-    if (d < bestDist) {
-      bestDist = d;
-      best = i;
-    }
-  });
-  return best;
-}
-
-function setMentorRailFocus(track, idx) {
-  mentorRailFocusIndex = idx;
-  getMentorRailItems(track).forEach((el, i) => el.classList.toggle('is-focus', i === idx));
-}
-
-function initMentorRail(track, restoreLeft) {
-  const items = getMentorRailItems(track);
-  if (!items.length) return;
-  const reduceMotion = Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-  let lockUntil = 0;
-
-  const goTo = (index, smooth = true) => {
-    const list = getMentorRailItems(track);
-    if (!list.length) return;
-    const i = Math.max(0, Math.min(list.length - 1, index));
-    const el = list[i];
-    const left = el.offsetLeft + el.offsetWidth / 2 - track.clientWidth / 2;
-    lockUntil = performance.now() + 520;
-    track.scrollTo({ left, behavior: smooth && !reduceMotion ? 'smooth' : 'auto' });
-    setMentorRailFocus(track, i);
+  if (!scroller) return;
+  if (restore.scrollTop) scroller.scrollTop = restore.scrollTop;
+  const syncTopbar = () => {
+    if (topbar) topbar.classList.toggle('is-scrolled', scroller.scrollTop > 88);
   };
-  track._mentorRailGoTo = goTo;
-  track._mentorRailStep = (delta) => goTo(mentorRailFocusIndex + delta);
-
-  // Initial positioning (after layout so widths are measurable)
-  requestAnimationFrame(() => {
-    if (typeof restoreLeft === 'number') {
-      track.scrollLeft = restoreLeft;
-      setMentorRailFocus(track, getMentorRailCenterIndex(track, getMentorRailItems(track)));
-    } else {
-      goTo(Math.min(mentorRailFocusIndex, items.length - 1), false);
-    }
-  });
-
-  // Center detection → focus (color + scale) on the centered portrait
-  let raf = 0;
-  track.addEventListener('scroll', () => {
-    if (raf) return;
-    raf = requestAnimationFrame(() => {
-      raf = 0;
-      if (performance.now() < lockUntil) return;
-      setMentorRailFocus(track, getMentorRailCenterIndex(track, getMentorRailItems(track)));
-    });
-  }, { passive: true });
-
-  // Vertical mouse wheel → step one portrait along X (trackpad horizontal swipes stay native)
-  let wheelAcc = 0;
-  let wheelCooldownUntil = 0;
-  track.addEventListener('wheel', (e) => {
-    if (Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
-    const dir = e.deltaY > 0 ? 1 : -1;
-    const total = getMentorRailItems(track).length;
-    const idx = mentorRailFocusIndex;
-    if ((dir < 0 && idx <= 0) || (dir > 0 && idx >= total - 1)) {
-      wheelAcc = 0;
-      return; // let the page scroll naturally at the ends
-    }
-    e.preventDefault();
-    const now = performance.now();
-    if (now < wheelCooldownUntil) return;
-    wheelAcc += e.deltaY;
-    if (Math.abs(wheelAcc) < 24) return;
-    wheelAcc = 0;
-    wheelCooldownUntil = now + 380;
-    goTo(idx + dir);
-  }, { passive: false });
-
-  // Mouse press-and-drag (touch uses native momentum + scroll-snap)
-  let drag = null;
-  let suppressClick = false;
-  track.addEventListener('pointerdown', (e) => {
-    if (e.pointerType !== 'mouse' || e.button !== 0) return;
-    if (e.target.closest('button, a, input, textarea')) return;
-    drag = { x: e.clientX, left: track.scrollLeft, moved: false };
-    const onMove = (ev) => {
-      if (!drag) return;
-      const dx = ev.clientX - drag.x;
-      if (!drag.moved && Math.abs(dx) > 5) {
-        drag.moved = true;
-        track.classList.add('is-dragging');
-      }
-      if (drag.moved) {
-        ev.preventDefault();
-        track.scrollLeft = drag.left - dx;
-      }
-    };
-    const onUp = () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
-      const wasMoved = Boolean(drag && drag.moved);
-      drag = null;
-      if (!wasMoved) return;
-      suppressClick = true;
-      setTimeout(() => { suppressClick = false; }, 80);
-      track.classList.remove('is-dragging');
-      goTo(getMentorRailCenterIndex(track, getMentorRailItems(track)));
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp);
-  });
-  track.addEventListener('click', (e) => {
-    if (suppressClick) {
-      e.stopPropagation();
-      e.preventDefault();
-      suppressClick = false;
-    }
-  }, true);
-  track.addEventListener('dragstart', (e) => e.preventDefault());
-
-  // Keyboard Tab focus → bring portrait to center; Enter on the track opens the focused mentor
-  track.addEventListener('focusin', (e) => {
-    const item = e.target && e.target.classList && e.target.classList.contains('mentor-rail-item') ? e.target : null;
-    if (!item) return;
-    let isKeyboardFocus = true;
-    try { isKeyboardFocus = item.matches(':focus-visible'); } catch (_e) {}
-    if (isKeyboardFocus) goTo(getMentorRailItems(track).indexOf(item));
-  });
-  track.addEventListener('keydown', (e) => {
-    if (e.target !== track || (e.key !== 'Enter' && e.key !== ' ')) return;
-    const focused = getMentorRailItems(track)[mentorRailFocusIndex];
-    const id = focused ? focused.getAttribute('data-mentor-id') : '';
-    if (id) {
-      e.preventDefault();
-      openMentorDetailModal(id, { fromGallery: true });
-    }
-  });
+  scroller.addEventListener('scroll', syncTopbar, { passive: true });
+  syncTopbar();
 }
-
-document.addEventListener('keydown', (e) => {
-  if (!isMentorsGalleryOpen || activeMentorDetailId || activeMentorEditorId) return;
-  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
-  if (e.ctrlKey || e.metaKey || e.altKey) return;
-  const t = e.target;
-  const tag = t && t.tagName ? t.tagName.toUpperCase() : '';
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (t && t.isContentEditable)) return;
-  const lightbox = document.getElementById('image-lightbox-modal');
-  if (lightbox && !lightbox.classList.contains('hidden')) return;
-  const track = document.getElementById('mentor-rail-track');
-  if (!track || typeof track._mentorRailStep !== 'function') return;
-  e.preventDefault();
-  track._mentorRailStep(e.key === 'ArrowRight' ? 1 : -1);
-});
 
 /* ========================================================================
-   PUBLIC MENTOR DOSSIER READER MODAL (Primary Notes + Subtle Moments Backlinks)
+   AVATAR FLIP GEOMETRY HELPER
+   ======================================================================== */
+function findMentorAvatarRect(mentorId, triggerEl = null) {
+  const targetId = String(mentorId || '');
+  if (!targetId) return null;
+
+  let el = null;
+  if (triggerEl && triggerEl.isConnected) {
+    el = triggerEl.querySelector('.mentor-squircle-frame, .moment-mentor-thumb') || triggerEl;
+  }
+  if (!el && isMentorsGalleryOpen) {
+    const overlay = document.getElementById('mentors-gallery-overlay');
+    if (overlay) {
+      const cards = overlay.querySelectorAll('.mentor-person[data-mentor-id]');
+      for (const card of cards) {
+        if (card.getAttribute('data-mentor-id') === targetId) {
+          el = card.querySelector('.mentor-squircle-frame') || card;
+          break;
+        }
+      }
+    }
+  }
+  if (!el) {
+    const momentCards = document.querySelectorAll('.moment-mentor-card');
+    for (const card of momentCards) {
+      const onclickAttr = card.getAttribute('onclick') || '';
+      if (onclickAttr.includes(`'${targetId}'`) || onclickAttr.includes(`"${targetId}"`)) {
+        el = card.querySelector('.moment-mentor-thumb') || card;
+        break;
+      }
+    }
+  }
+  if (!el || typeof el.getBoundingClientRect !== 'function') return null;
+  const rect = el.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0 || rect.bottom <= 0 || rect.top >= window.innerHeight) {
+    return null;
+  }
+  return rect;
+}
+
+function bindMentorDetailSwipe() {
+  if (mentorDetailSwipeBound) return;
+  const panel = document.getElementById('mentor-detail-panel');
+  if (!panel) return;
+  mentorDetailSwipeBound = true;
+
+  panel.addEventListener('touchstart', (e) => {
+    if (!activeMentorDetailId || activeMentorEditorId) return;
+    if (!e.touches || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    mentorDetailTouchStart = { x: t.clientX, y: t.clientY };
+  }, { passive: true });
+
+  panel.addEventListener('touchend', (e) => {
+    if (!mentorDetailTouchStart || !activeMentorDetailId || activeMentorEditorId) {
+      mentorDetailTouchStart = null;
+      return;
+    }
+    const t = e.changedTouches && e.changedTouches[0];
+    const start = mentorDetailTouchStart;
+    mentorDetailTouchStart = null;
+    if (!t) return;
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+    if (Math.abs(dx) > 48 && Math.abs(dx) > 1.6 * Math.abs(dy)) {
+      stepMentorDetailModal(dx < 0 ? 1 : -1);
+    }
+  }, { passive: true });
+}
+
+function syncActiveMentorPathRow() {
+  if (!isMentorsGalleryOpen) return;
+  const overlay = document.getElementById('mentors-gallery-overlay');
+  if (!overlay) return;
+  const activeId = activeMentorDetailId ? String(activeMentorDetailId) : '';
+  overlay.querySelectorAll('.mentor-path-row').forEach(row => {
+    const item = row.querySelector('.mentor-person[data-mentor-id]');
+    row.classList.toggle('is-active', Boolean(activeId && item && item.getAttribute('data-mentor-id') === activeId));
+  });
+}
+
+/* ========================================================================
+   PUBLIC MENTOR DOSSIER READER MODAL (Contact-Card Hero + FLIP Motion)
    ======================================================================== */
 function openMentorDetailModal(mentorId, opts = {}) {
   const mentor = mentorsList.find(m => String(m.id) === String(mentorId));
@@ -946,25 +1041,100 @@ function openMentorDetailModal(mentorId, opts = {}) {
   if (mentor.hidden && !isAuthorAuthenticated) return;
 
   const modal = document.getElementById('mentor-detail-modal');
-  if (!modal) return;
+  const panel = document.getElementById('mentor-detail-panel');
+  if (!modal || !panel) return;
+
+  if (mentorDetailCloseTimer) {
+    clearTimeout(mentorDetailCloseTimer);
+    mentorDetailCloseTimer = null;
+  }
+  if (mentorDetailAnimTimer) {
+    clearTimeout(mentorDetailAnimTimer);
+    mentorDetailAnimTimer = null;
+  }
+
+  closeMentorAdminMenus();
+  bindMentorDetailSwipe();
 
   const wasHidden = modal.classList.contains('hidden');
+  const srcRect = wasHidden ? findMentorAvatarRect(mentor.id, opts.triggerEl || null) : null;
+  const stepDir = typeof opts.stepDir === 'number' ? opts.stepDir : 0;
+
   activeMentorDetailId = mentor.id;
   if (typeof opts.fromGallery === 'boolean') {
     mentorDetailOpenedFromGallery = opts.fromGallery;
   }
 
   refreshActiveMentorDetailModal();
+  syncActiveMentorPathRow();
 
   modal.classList.remove('hidden');
   modal.classList.add('flex');
+
+  const reduceMotion = prefersMentorsReducedMotion();
+  if (wasHidden) {
+    if (!reduceMotion) {
+      panel.style.transition = 'none';
+      panel.style.transform = '';
+      panel.style.opacity = '1';
+      modal.style.transition = 'none';
+      modal.style.opacity = '0';
+
+      const panelRect = panel.getBoundingClientRect();
+      let dx = 0;
+      let dy = 16;
+      let scale = 0.94;
+      if (srcRect && panelRect.width > 0 && panelRect.height > 0) {
+        dx = (srcRect.left + srcRect.width / 2) - (panelRect.left + panelRect.width / 2);
+        dy = (srcRect.top + srcRect.height / 2) - (panelRect.top + panelRect.height / 2);
+        scale = Math.max(0.18, Math.min(0.65, srcRect.width / panelRect.width));
+      }
+
+      panel.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scale(${scale.toFixed(3)})`;
+      panel.style.opacity = '0';
+      // Force reflow before enabling transitions
+      void panel.offsetWidth;
+
+      requestAnimationFrame(() => {
+        modal.style.transition = 'opacity 0.26s ease';
+        modal.style.opacity = '1';
+        panel.style.transition = 'transform 0.36s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.24s ease';
+        panel.style.transform = 'translate3d(0, 0, 0) scale(1)';
+        panel.style.opacity = '1';
+        mentorDetailAnimTimer = setTimeout(() => {
+          panel.style.transition = '';
+          panel.style.transform = '';
+          panel.style.opacity = '';
+          modal.style.transition = '';
+          mentorDetailAnimTimer = null;
+        }, 390);
+      });
+    } else {
+      modal.style.opacity = '1';
+      panel.style.transform = '';
+      panel.style.opacity = '';
+    }
+  } else if (stepDir !== 0 && !reduceMotion) {
+    const stage = panel.querySelector('.mentor-sheet-animate-stage');
+    if (stage) {
+      stage.style.transition = 'none';
+      stage.style.transform = `translate3d(${stepDir * 16}px, 0, 0)`;
+      stage.style.opacity = '0.45';
+      void stage.offsetWidth;
+      requestAnimationFrame(() => {
+        stage.style.transition = 'transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease';
+        stage.style.transform = 'translate3d(0, 0, 0)';
+        stage.style.opacity = '1';
+      });
+    }
+  }
+
   if (wasHidden && typeof pushOverlayHistoryMarker === 'function') {
     pushOverlayHistoryMarker('mentor-detail');
   }
   if (typeof syncRouteHash === 'function') syncRouteHash(false);
   if (typeof updateDocumentTitle === 'function') updateDocumentTitle();
 
-  // Lazily hydrate Notes (if linked) and Moments (for subtle backlinks)
   if (Array.isArray(mentor.linkedNoteIds) && mentor.linkedNoteIds.length > 0 && (typeof wsVault === 'undefined' || !wsVault)) {
     ensureNotesVaultForMentors();
   }
@@ -973,9 +1143,23 @@ function openMentorDetailModal(mentorId, opts = {}) {
   }
 }
 
-function closeMentorDetailModal(fromPopstate = false) {
+function closeMentorDetailModal(fromPopstate = false, immediate = false) {
+  const closingId = activeMentorDetailId;
   activeMentorDetailId = null;
+  closeMentorAdminMenus();
+  syncActiveMentorPathRow();
+
   const modal = document.getElementById('mentor-detail-modal');
+  const panel = document.getElementById('mentor-detail-panel');
+  if (mentorDetailCloseTimer) {
+    clearTimeout(mentorDetailCloseTimer);
+    mentorDetailCloseTimer = null;
+  }
+  if (mentorDetailAnimTimer) {
+    clearTimeout(mentorDetailAnimTimer);
+    mentorDetailAnimTimer = null;
+  }
+
   if (!modal || modal.classList.contains('hidden')) {
     if (typeof discardOverlayHistoryMarker === 'function') discardOverlayHistoryMarker('mentor-detail');
     return;
@@ -985,10 +1169,44 @@ function closeMentorDetailModal(fromPopstate = false) {
   } else if (typeof popOverlayHistoryMarker === 'function') {
     popOverlayHistoryMarker('mentor-detail');
   }
-  modal.classList.add('hidden');
-  modal.classList.remove('flex');
   if (typeof syncRouteHash === 'function') syncRouteHash(false);
   if (typeof updateDocumentTitle === 'function') updateDocumentTitle();
+
+  const finalizeHide = () => {
+    modal.classList.add('hidden');
+    modal.classList.remove('flex');
+    modal.style.opacity = '';
+    modal.style.transition = '';
+    if (panel) {
+      panel.style.transform = '';
+      panel.style.opacity = '';
+      panel.style.transition = '';
+    }
+    mentorDetailCloseTimer = null;
+  };
+
+  if (immediate || !panel || prefersMentorsReducedMotion()) {
+    finalizeHide();
+    return;
+  }
+
+  const targetRect = findMentorAvatarRect(closingId);
+  const panelRect = panel.getBoundingClientRect();
+  let dx = 0;
+  let dy = 12;
+  let scale = 0.94;
+  if (targetRect && panelRect.width > 0 && panelRect.height > 0) {
+    dx = (targetRect.left + targetRect.width / 2) - (panelRect.left + panelRect.width / 2);
+    dy = (targetRect.top + targetRect.height / 2) - (panelRect.top + panelRect.height / 2);
+    scale = Math.max(0.18, Math.min(0.65, targetRect.width / panelRect.width));
+  }
+
+  modal.style.transition = 'opacity 0.24s ease';
+  modal.style.opacity = '0';
+  panel.style.transition = 'transform 0.28s cubic-bezier(0.32, 0.72, 0, 1), opacity 0.22s ease';
+  panel.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scale(${scale.toFixed(3)})`;
+  panel.style.opacity = '0';
+  mentorDetailCloseTimer = setTimeout(finalizeHide, 285);
 }
 
 function stepMentorDetailModal(delta) {
@@ -997,7 +1215,22 @@ function stepMentorDetailModal(delta) {
   const idx = visible.findIndex(m => String(m.id) === String(activeMentorDetailId));
   if (idx < 0) return;
   const nextIdx = (idx + delta + visible.length) % visible.length;
-  openMentorDetailModal(visible[nextIdx].id, { fromGallery: mentorDetailOpenedFromGallery });
+  openMentorDetailModal(visible[nextIdx].id, {
+    fromGallery: mentorDetailOpenedFromGallery,
+    stepDir: delta >= 0 ? 1 : -1
+  });
+}
+
+function jumpMentorDetailModal(targetId) {
+  const visible = getVisibleMentorsList();
+  if (!activeMentorDetailId || visible.length <= 1) return;
+  const curIdx = visible.findIndex(m => String(m.id) === String(activeMentorDetailId));
+  const nextIdx = visible.findIndex(m => String(m.id) === String(targetId));
+  if (nextIdx < 0 || nextIdx === curIdx) return;
+  openMentorDetailModal(visible[nextIdx].id, {
+    fromGallery: mentorDetailOpenedFromGallery,
+    stepDir: nextIdx > curIdx ? 1 : -1
+  });
 }
 
 function refreshActiveMentorDetailModal() {
@@ -1008,14 +1241,16 @@ function refreshActiveMentorDetailModal() {
   const visIdx = visible.findIndex(m => String(m.id) === String(activeMentorDetailId));
   const mentor = visIdx >= 0 ? visible[visIdx] : mentorsList.find(m => String(m.id) === String(activeMentorDetailId));
   if (!mentor || (mentor.hidden && !isAuthorAuthenticated)) {
-    closeMentorDetailModal(true);
+    closeMentorDetailModal(true, true);
     return;
   }
 
-  const safeId = escapeHtmlSafely(mentor.id);
   const safeName = escapeHtmlSafely(mentor.name);
   const safeAvatarUrl = typeof sanitizeSafeMediaUrl === 'function' ? sanitizeSafeMediaUrl(mentor.avatarUrl, '') : '';
+  const hasBio = Boolean(mentor.bio && mentor.bio.trim());
   const hasResearch = Boolean((mentor.workTitle && mentor.workTitle.trim()) || (mentor.workDesc && mentor.workDesc.trim()));
+  const hasTakeaway = Boolean(mentor.takeaway && mentor.takeaway.trim());
+  const isSingleTakeaway = hasTakeaway && !hasBio && !hasResearch;
   const notesLocked = typeof isNoteSectionLockedForCurrentUser === 'function' && isNoteSectionLockedForCurrentUser();
   const linkedNotes = notesLocked ? [] : getVisibleLinkedNotesForMentor(mentor);
   const hasPendingNotes = !notesLocked && Array.isArray(mentor.linkedNoteIds) && mentor.linkedNoteIds.length > 0 && (typeof wsVault === 'undefined' || !wsVault);
@@ -1026,27 +1261,27 @@ function refreshActiveMentorDetailModal() {
 
   const notesSectionHtml = (linkedNotes.length > 0 || hasPendingNotes)
     ? `
-      <div class="space-y-2.5 pt-1">
-        <div class="flex items-center justify-between gap-2">
-          <h3 class="text-[11px] font-semibold tracking-wider uppercase mentor-text-muted">Notes Inspired by Them</h3>
+      <div class="mentor-detail-section">
+        <div class="mentor-section-head">
+          <h3 class="mentor-section-eyebrow">Notes Inspired by Them</h3>
           ${linkedNotes.length > 0 ? `<span class="mentor-index-pill">${linkedNotes.length}</span>` : ''}
         </div>
         ${hasPendingNotes
-          ? `<p class="text-xs mentor-text-muted">Loading linked notes...</p>`
-          : `<div class="space-y-2">
+          ? `<p class="mentor-note-picker-empty">Loading linked notes...</p>`
+          : `<div class="mentor-notes-list">
               ${linkedNotes.map(n => `
                 <button
                   type="button"
                   onclick="openNoteFromMentor('${escapeHtmlSafely(n.id)}')"
-                  class="mentor-note-chip w-full text-left flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-xl cursor-pointer"
+                  class="mentor-note-chip"
                 >
-                  <div class="flex items-center gap-2 min-w-0">
-                    <span class="mentor-text-accent text-xs shrink-0" aria-hidden="true">↗</span>
-                    ${n.zettelId ? `<span class="font-mono-code text-[10px] px-1.5 py-0.5 rounded bg-white/10 mentor-text-accent shrink-0">${escapeHtmlSafely(n.zettelId)}</span>` : ''}
-                    <span class="text-sm font-medium mentor-text-primary truncate">${escapeHtmlSafely(n.title)}</span>
-                    ${n.isHidden && isAuthorAuthenticated ? `<span class="rudy-hidden-badge shrink-0">🔒</span>` : ''}
+                  <div class="mentor-note-chip-main">
+                    <span class="mentor-text-accent" aria-hidden="true">↗</span>
+                    ${n.zettelId ? `<span class="mentor-note-zettel">${escapeHtmlSafely(n.zettelId)}</span>` : ''}
+                    <span class="mentor-note-title truncate">${escapeHtmlSafely(n.title)}</span>
+                    ${n.isHidden && isAuthorAuthenticated ? `<span class="rudy-hidden-badge">🔒</span>` : ''}
                   </div>
-                  <span class="text-[11px] mentor-text-muted shrink-0">Note</span>
+                  <span class="mentor-note-kind">Note</span>
                 </button>
               `).join('')}
             </div>`
@@ -1055,14 +1290,11 @@ function refreshActiveMentorDetailModal() {
     `
     : '';
 
-  // Deliberately quiet & compact so Notes remain the visual centerpiece
   const momentsBacklinksHtml = backlinkedMoments.length > 0
     ? `
-      <div class="pt-4 mt-2 border-t border-white/[0.08] space-y-2">
-        <div class="text-[11px] font-semibold tracking-wider uppercase mentor-text-muted">
-          Moments · ${backlinkedMoments.length}
-        </div>
-        <div class="flex flex-wrap gap-1.5">
+      <div class="mentor-moments-backlinks">
+        <div class="mentor-section-eyebrow">Moments · ${backlinkedMoments.length}</div>
+        <div class="mentor-moments-chips">
           ${backlinkedMoments.slice(0, 8).map(p => {
             const rawSnippet = String(p.rawContent || '').replace(/\s+/g, ' ').trim();
             const snippet = rawSnippet ? (rawSnippet.length > 28 ? rawSnippet.slice(0, 28) + '…' : rawSnippet) : 'View moment';
@@ -1071,11 +1303,11 @@ function refreshActiveMentorDetailModal() {
               <button
                 type="button"
                 onclick="openMomentFromMentor('${escapeHtmlSafely(String(p.dbId || ''))}')"
-                class="mentor-moment-backlink-chip inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] cursor-pointer max-w-full"
+                class="mentor-moment-backlink-chip"
               >
                 ${p.isHidden && isAuthorAuthenticated ? `<span aria-hidden="true">🔒</span>` : ''}
                 <span class="truncate">${escapeHtmlSafely(label)}</span>
-                <span class="opacity-60 shrink-0" aria-hidden="true">↗</span>
+                <span class="mentor-icon-muted" aria-hidden="true">↗</span>
               </button>
             `;
           }).join('')}
@@ -1084,92 +1316,123 @@ function refreshActiveMentorDetailModal() {
     `
     : '';
 
-  panel.innerHTML = `
-    <div class="flex items-center justify-between px-5 sm:px-7 py-4 border-b border-white/[0.08] shrink-0">
-      <div class="flex items-center gap-2 min-w-0">
-        <span class="text-xs font-semibold mentor-text-muted truncate">
-          ${escapeHtmlSafely(getMentorGalleryTitleSafe())}
-        </span>
-        ${mentor.hidden && isAuthorAuthenticated ? `<span class="rudy-hidden-badge">🔒 Hidden</span>` : ''}
-      </div>
-      <div class="flex items-center gap-2 shrink-0">
-        ${isAuthorAuthenticated ? `
+  const takeawayHtml = hasTakeaway
+    ? (isSingleTakeaway
+      ? `
+        <div class="mentor-takeaway-featured">
+          <h3 class="mentor-section-eyebrow" style="margin-bottom:6px;">What I Learned</h3>
+          <p class="mentor-takeaway-quote-text whitespace-pre-line">${escapeHtmlSafely(mentor.takeaway)}</p>
+        </div>
+      `
+      : `
+        <div class="mentor-detail-section">
+          <h3 class="mentor-section-eyebrow">What I Learned</h3>
+          <p class="mentor-takeaway-inline whitespace-pre-line">${escapeHtmlSafely(mentor.takeaway)}</p>
+        </div>
+      `)
+    : '';
+
+  const paginationCenterHtml = visible.length <= 16
+    ? `
+      <div class="mentor-page-dots" role="tablist" aria-label="Mentors">
+        ${visible.map((m, i) => `
           <button
             type="button"
-            onclick="openMentorEditorModal('${safeId}')"
-            class="mentor-admin-mini-btn is-accent"
-          >Edit</button>
+            role="tab"
+            aria-selected="${i === visIdx ? 'true' : 'false'}"
+            aria-label="${escapeHtmlSafely(m.name)}"
+            title="${escapeHtmlSafely(m.name)}"
+            onclick="jumpMentorDetailModal('${escapeHtmlSafely(m.id)}')"
+            class="mentor-page-dot ${i === visIdx ? 'is-active' : ''}"
+          ></button>
+        `).join('')}
+      </div>
+    `
+    : `<span class="mentor-page-count-fallback">${String(visIdx + 1).padStart(2, '0')} / ${String(visible.length).padStart(2, '0')}</span>`;
+
+  panel.innerHTML = `
+    <div class="mentor-sheet-top-chrome">
+      <div>${mentor.hidden && isAuthorAuthenticated ? `<span class="rudy-hidden-badge">🔒 Hidden</span>` : ''}</div>
+      <div class="mentor-sheet-chrome-actions">
+        ${isAuthorAuthenticated ? `
+          <div class="mentor-menu-anchor">
+            <button
+              type="button"
+              data-mentor-menu-btn
+              aria-haspopup="menu"
+              aria-expanded="false"
+              aria-label="Mentor options"
+              onclick="toggleMentorAdminMenu('detail', event)"
+              class="mentor-sheet-icon-btn"
+            >${MENTOR_ICON_MORE}</button>
+          </div>
         ` : ''}
         <button
           type="button"
           onclick="closeMentorDetailModal()"
           aria-label="Close dossier"
-          class="w-8 h-8 rounded-full flex items-center justify-center border border-white/12 bg-white/[0.06] mentor-text-muted hover:text-white hover:bg-white/[0.12] transition cursor-pointer"
-        >✕</button>
+          class="mentor-sheet-icon-btn"
+        >${MENTOR_ICON_CLOSE}</button>
       </div>
     </div>
 
-    <div class="overflow-y-auto max-h-[76vh]">
-      <div class="mentor-detail-hero">
-        <div
-          ${safeAvatarUrl ? `onclick="if (typeof openImageLightbox === 'function') openImageLightbox(['${escapeHtmlSafely(safeAvatarUrl)}'], 0, '${safeName}');"` : ''}
-          class="mentor-squircle-frame is-detail ${safeAvatarUrl ? 'cursor-zoom-in' : ''}"
-        >
-          ${buildMentorPortraitMarkup(mentor, 'mentor-portrait-img')}
+    <div class="mentor-sheet-scroll">
+      <div class="mentor-sheet-animate-stage">
+        <div class="mentor-detail-hero">
+          <div
+            ${safeAvatarUrl ? `onclick="if (typeof openImageLightbox === 'function') openImageLightbox(['${escapeHtmlSafely(safeAvatarUrl)}'], 0, '${safeName}');"` : ''}
+            class="mentor-squircle-frame is-detail ${safeAvatarUrl ? 'cursor-zoom-in' : ''}"
+          >
+            ${buildMentorPortraitMarkup(mentor, 'mentor-portrait-img')}
+          </div>
+          <h2 class="mentor-detail-name">${safeName}</h2>
+          ${mentor.epithet ? `<p class="mentor-detail-epithet">${escapeHtmlSafely(mentor.epithet)}</p>` : ''}
+          ${mentor.discovered ? `<span class="mentor-met-pill">Met · ${escapeHtmlSafely(mentor.discovered)}</span>` : ''}
         </div>
-        <div class="min-w-0 flex-1">
-          <h2 class="text-2xl sm:text-3xl font-bold tracking-tight mentor-text-primary leading-tight">${safeName}</h2>
-          ${mentor.epithet ? `<p class="text-sm mentor-text-muted mt-1">${escapeHtmlSafely(mentor.epithet)}</p>` : ''}
-          ${mentor.discovered ? `<p class="mentor-met-label">Met · ${escapeHtmlSafely(mentor.discovered)}</p>` : ''}
+
+        <div class="mentor-detail-sections">
+          ${hasBio ? `
+            <div class="mentor-detail-section">
+              <h3 class="mentor-section-eyebrow">Biography</h3>
+              <p class="mentor-body-text whitespace-pre-line">${escapeHtmlSafely(mentor.bio)}</p>
+            </div>
+          ` : ''}
+
+          ${hasResearch ? `
+            <div class="mentor-landmark-inset">
+              <div class="mentor-section-eyebrow is-accent">✦ Greatest Research</div>
+              ${mentor.workTitle ? `<div class="mentor-landmark-title">${escapeHtmlSafely(mentor.workTitle)}</div>` : ''}
+              ${mentor.workDesc ? `<p class="mentor-body-text whitespace-pre-line">${escapeHtmlSafely(mentor.workDesc)}</p>` : ''}
+            </div>
+          ` : ''}
+
+          ${takeawayHtml}
+          ${notesSectionHtml}
+          ${momentsBacklinksHtml}
         </div>
-      </div>
-
-      <div class="p-5 sm:p-7 flex flex-col gap-5">
-        ${mentor.bio ? `
-          <div class="space-y-1.5">
-            <h3 class="text-[11px] font-semibold tracking-wider uppercase mentor-text-muted">Biography</h3>
-            <p class="text-sm mentor-text-secondary leading-7 whitespace-pre-line">${escapeHtmlSafely(mentor.bio)}</p>
-          </div>
-        ` : ''}
-
-        ${hasResearch ? `
-          <div class="mentor-landmark-inset p-4 sm:p-5 space-y-2">
-            <div class="text-[11px] font-semibold tracking-wider uppercase mentor-text-accent">✦ Greatest Research</div>
-            ${mentor.workTitle ? `<div class="text-lg font-semibold mentor-text-primary leading-snug">${escapeHtmlSafely(mentor.workTitle)}</div>` : ''}
-            ${mentor.workDesc ? `<p class="text-sm mentor-text-secondary leading-relaxed whitespace-pre-line">${escapeHtmlSafely(mentor.workDesc)}</p>` : ''}
-          </div>
-        ` : ''}
-
-        ${mentor.takeaway ? `
-          <div class="space-y-1.5">
-            <h3 class="text-[11px] font-semibold tracking-wider uppercase mentor-text-muted">What I Learned</h3>
-            <p class="text-sm mentor-text-secondary leading-7 whitespace-pre-line">${escapeHtmlSafely(mentor.takeaway)}</p>
-          </div>
-        ` : ''}
-
-        ${notesSectionHtml}
-        ${momentsBacklinksHtml}
       </div>
     </div>
 
     ${prevMentor && nextMentor ? `
-      <div class="flex items-center justify-between px-5 sm:px-7 py-3.5 border-t border-white/[0.08] bg-black/20 shrink-0">
+      <div class="mentor-sheet-footer">
         <button
           type="button"
           onclick="stepMentorDetailModal(-1)"
-          class="mentor-ios-secondary-btn"
+          class="mentor-nav-ghost-pill"
+          title="${escapeHtmlSafely(prevMentor.name)}"
         >
-          <span>←</span>
-          <span class="truncate" style="max-width:160px;">${escapeHtmlSafely(prevMentor.name)}</span>
+          <span aria-hidden="true">‹</span>
+          <span class="mentor-nav-ghost-label truncate">${escapeHtmlSafely(prevMentor.name)}</span>
         </button>
-        <span class="font-mono-code text-[11px] mentor-text-muted">${String(visIdx + 1).padStart(2, '0')} / ${String(visible.length).padStart(2, '0')}</span>
+        ${paginationCenterHtml}
         <button
           type="button"
           onclick="stepMentorDetailModal(1)"
-          class="mentor-ios-secondary-btn"
+          class="mentor-nav-ghost-pill"
+          title="${escapeHtmlSafely(nextMentor.name)}"
         >
-          <span class="truncate" style="max-width:160px;">${escapeHtmlSafely(nextMentor.name)}</span>
-          <span>→</span>
+          <span class="mentor-nav-ghost-label truncate">${escapeHtmlSafely(nextMentor.name)}</span>
+          <span aria-hidden="true">›</span>
         </button>
       </div>
     ` : ''}
@@ -1179,7 +1442,7 @@ function refreshActiveMentorDetailModal() {
 async function openNoteFromMentor(noteId) {
   if (!noteId) return;
   if (typeof isNoteSectionLockedForCurrentUser === 'function' && isNoteSectionLockedForCurrentUser()) return;
-  if (activeMentorDetailId) closeMentorDetailModal(true);
+  if (activeMentorDetailId) closeMentorDetailModal(true, true);
   if (isMentorsGalleryOpen) closeMentorsGallery(true);
   if (typeof openGlobalSearchResult === 'function') {
     await openGlobalSearchResult('work', noteId);
@@ -1188,7 +1451,7 @@ async function openNoteFromMentor(noteId) {
 
 async function openMomentFromMentor(momentDbId) {
   if (!momentDbId) return;
-  if (activeMentorDetailId) closeMentorDetailModal(true);
+  if (activeMentorDetailId) closeMentorDetailModal(true, true);
   if (isMentorsGalleryOpen) closeMentorsGallery(true);
   if (typeof openGlobalSearchResult === 'function') {
     await openGlobalSearchResult('moment', momentDbId);
@@ -1196,10 +1459,45 @@ async function openMomentFromMentor(momentDbId) {
 }
 
 /* ========================================================================
+   GLOBAL KEYBOARD & OUTSIDE-CLICK HANDLERS
+   ======================================================================== */
+document.addEventListener('click', (e) => {
+  if (!activeMentorMenuKey) return;
+  if (e.target && e.target.closest && (e.target.closest('.mentor-admin-popover') || e.target.closest('[data-mentor-menu-btn]'))) {
+    return;
+  }
+  closeMentorAdminMenus();
+});
+
+// Capture Escape to dismiss an open popover before closing the modal/overlay underneath
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && activeMentorMenuKey) {
+    closeMentorAdminMenus();
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }
+}, true);
+
+// Arrow Left/Right navigation inside the mentor detail dossier modal
+document.addEventListener('keydown', (e) => {
+  if (!activeMentorDetailId || activeMentorEditorId) return;
+  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const t = e.target;
+  const tag = t && t.tagName ? t.tagName.toUpperCase() : '';
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (t && t.isContentEditable)) return;
+  const lightbox = document.getElementById('image-lightbox-modal');
+  if (lightbox && !lightbox.classList.contains('hidden')) return;
+  e.preventDefault();
+  stepMentorDetailModal(e.key === 'ArrowRight' ? 1 : -1);
+});
+
+/* ========================================================================
    ADMIN ADD / EDIT MENTOR MODAL (Photo Upload + Multi-Note Picker + Hidden)
    ======================================================================== */
 function openMentorEditorModal(idOrNew) {
   if (!isAuthorAuthenticated) return;
+  closeMentorAdminMenus();
   const modal = document.getElementById('mentor-editor-modal');
   if (!modal) return;
 
@@ -1326,7 +1624,7 @@ function buildMentorNotePickerOptionsHtml() {
   const notes = (typeof wsVault !== 'undefined' && wsVault && Array.isArray(wsVault.notes)) ? wsVault.notes : [];
   if (notes.length === 0) {
     const loading = typeof wsHasFetchedCloudVault !== 'undefined' && !wsHasFetchedCloudVault;
-    return `<p class="px-3 py-2 text-[11px] font-mono-code mentor-text-muted">${loading ? 'Loading Notes vault...' : 'No notes found in Note section.'}</p>`;
+    return `<p class="mentor-note-picker-empty font-mono-code">${loading ? 'Loading Notes vault...' : 'No notes found in Note section.'}</p>`;
   }
   const q = mentorNotePickerQuery.trim().toLowerCase();
   const matched = notes.filter(n => {
@@ -1335,7 +1633,7 @@ function buildMentorNotePickerOptionsHtml() {
   }).slice(0, 30);
 
   if (matched.length === 0) {
-    return `<p class="px-3 py-2 text-[11px] font-mono-code mentor-text-muted">No matching notes.</p>`;
+    return `<p class="mentor-note-picker-empty font-mono-code">No matching notes.</p>`;
   }
 
   return matched.map(n => {
@@ -1348,12 +1646,12 @@ function buildMentorNotePickerOptionsHtml() {
         onclick="toggleMentorLinkedNote('${escapeHtmlSafely(id)}')"
         class="mentor-note-picker-opt ${active ? 'is-active' : ''}"
       >
-        <span class="truncate flex items-center gap-1.5 min-w-0">
-          ${n.zettelId ? `<span class="font-mono-code text-[10px] mentor-text-accent shrink-0">${escapeHtmlSafely(n.zettelId)}</span>` : ''}
+        <span class="mentor-note-picker-opt-main truncate">
+          ${n.zettelId ? `<span class="mentor-note-zettel">${escapeHtmlSafely(n.zettelId)}</span>` : ''}
           <span class="truncate">${escapeHtmlSafely(n.title || 'Untitled')}</span>
-          ${isHidden ? `<span class="text-[10px] text-amber-300 shrink-0">🔒</span>` : ''}
+          ${isHidden ? `<span class="mentor-note-picker-lock">🔒</span>` : ''}
         </span>
-        <span class="font-mono-code text-[11px] shrink-0 ${active ? 'mentor-text-accent' : 'mentor-text-muted'}">${active ? '✓' : '+'}</span>
+        <span class="mentor-note-picker-state font-mono-code ${active ? 'is-active' : ''}">${active ? '✓' : '+'}</span>
       </button>
     `;
   }).join('');
@@ -1373,31 +1671,31 @@ function renderMentorNotePickerSection() {
     return `
       <span class="mentor-note-pill-selected">
         <span class="truncate" style="max-width:200px;">${escapeHtmlSafely(label)}</span>
-        <button type="button" onclick="toggleMentorLinkedNote('${escapeHtmlSafely(nid)}')" class="mentor-text-muted hover:text-white cursor-pointer" aria-label="Remove note">×</button>
+        <button type="button" onclick="toggleMentorLinkedNote('${escapeHtmlSafely(nid)}')" class="mentor-note-pill-remove" aria-label="Remove note">×</button>
       </span>
     `;
   }).join('');
 
   host.innerHTML = `
-    <div class="flex items-center justify-between gap-2">
-      <span class="text-xs mentor-text-muted">Embedded Notes (${selectedMentorNoteIds.length})</span>
+    <div class="mentor-editor-notes-head">
+      <span class="mentor-field-label">Embedded Notes (${selectedMentorNoteIds.length})</span>
       <button
         type="button"
         onclick="toggleMentorNotePicker()"
         class="mentor-admin-mini-btn is-accent"
       >${mentorNotePickerOpen ? 'Hide Picker' : '+ Link Notes'}</button>
     </div>
-    ${pillsHtml ? `<div class="flex flex-wrap gap-1.5 pt-1">${pillsHtml}</div>` : ''}
+    ${pillsHtml ? `<div class="mentor-selected-pills">${pillsHtml}</div>` : ''}
     ${mentorNotePickerOpen ? `
-      <div class="mt-2 p-2.5 rounded-xl bg-black/45 border border-white/12 space-y-2">
+      <div class="mentor-note-picker-panel">
         <input
           type="text"
           value="${escapeHtmlSafely(mentorNotePickerQuery)}"
           oninput="handleMentorNoteSearch(this.value)"
           placeholder="Search notes by title or Zettel ID..."
-          class="mentor-input text-xs py-1.5"
+          class="mentor-input is-compact"
         />
-        <div id="mentor-note-picker-options" class="max-h-44 overflow-y-auto space-y-1">
+        <div id="mentor-note-picker-options" class="mentor-note-picker-list">
           ${buildMentorNotePickerOptionsHtml()}
         </div>
       </div>
@@ -1413,90 +1711,90 @@ function renderMentorEditorModalBody(existing, isNew) {
   const hasPhoto = Boolean(safeAvatarUrl);
 
   panel.innerHTML = `
-    <div class="flex items-center justify-between px-5 sm:px-7 py-4 border-b border-white/[0.08] shrink-0">
+    <div class="mentor-editor-header">
       <div>
-        <span class="text-[11px] font-semibold tracking-wider uppercase mentor-text-accent">Mentors Archive</span>
-        <h2 class="text-xl font-bold tracking-tight mentor-text-primary mt-0.5">${isNew ? 'Add Mentor' : `Edit · ${escapeHtmlSafely(m.name)}`}</h2>
+        <div class="mentor-section-eyebrow is-accent">Mentors Archive</div>
+        <h2 class="mentor-editor-title">${isNew ? 'Add Mentor' : `Edit · ${escapeHtmlSafely(m.name)}`}</h2>
       </div>
       <button
         type="button"
         onclick="closeMentorEditorModal()"
         aria-label="Close editor"
-        class="w-8 h-8 rounded-full flex items-center justify-center border border-white/12 bg-white/[0.06] mentor-text-muted hover:text-white hover:bg-white/[0.12] cursor-pointer"
-      >✕</button>
+        class="mentor-sheet-icon-btn"
+      >${MENTOR_ICON_CLOSE}</button>
     </div>
 
-    <form onsubmit="handleMentorFormSubmit(event)" class="p-5 sm:p-7 space-y-4 overflow-y-auto max-h-[78vh]">
-      <div class="flex flex-col sm:flex-row items-start sm:items-center gap-4 p-3.5 rounded-2xl bg-white/[0.03] border border-white/[0.08]">
-        <div class="mentor-squircle-frame is-editor flex items-center justify-center">
+    <form onsubmit="handleMentorFormSubmit(event)" class="mentor-editor-form">
+      <div class="mentor-editor-avatar-box">
+        <div class="mentor-squircle-frame is-editor">
           <img id="mentor-editor-avatar-preview" src="${escapeHtmlSafely(safeAvatarUrl)}" alt="" class="mentor-portrait-img ${hasPhoto ? '' : 'hidden'}" />
           <div id="mentor-editor-avatar-fallback" class="mentor-portrait-fallback ${hasPhoto ? 'hidden' : ''}"><span>${escapeHtmlSafely(getMentorInitials(m.name || 'M'))}</span></div>
         </div>
-        <div class="space-y-2 min-w-0">
-          <div class="text-xs font-semibold mentor-text-primary">Portrait Photo</div>
-          <p class="text-[11px] mentor-text-muted leading-relaxed">Displayed as a crisp iOS rounded-square avatar, framed toward the face.</p>
-          <div class="flex flex-wrap items-center gap-2">
+        <div class="mentor-editor-avatar-meta">
+          <div class="mentor-editor-avatar-title">Portrait Photo</div>
+          <p class="mentor-editor-avatar-hint">Displayed as a rounded-square portrait, framed toward the face.</p>
+          <div class="mentor-editor-avatar-actions">
             <label class="mentor-ios-secondary-btn">
               <span>Upload Photo</span>
               <input type="file" accept="image/*" onchange="handleMentorAvatarPick(event)" class="sr-only" />
             </label>
-            <button id="mentor-editor-remove-photo" type="button" onclick="removeMentorEditorAvatar()" class="text-[11px] mentor-text-muted hover:text-rose-300 px-2 py-1 cursor-pointer ${hasPhoto ? '' : 'hidden'}">
+            <button id="mentor-editor-remove-photo" type="button" onclick="removeMentorEditorAvatar()" class="mentor-editor-remove-photo ${hasPhoto ? '' : 'hidden'}">
               Remove
             </button>
           </div>
         </div>
       </div>
 
-      <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-        <label class="block sm:col-span-2 space-y-1">
-          <span class="text-xs mentor-text-muted">Name *</span>
+      <div class="mentor-editor-grid">
+        <label class="mentor-field">
+          <span class="mentor-field-label">Name *</span>
           <input id="mentor-field-name" type="text" required maxlength="60" value="${escapeHtmlSafely(m.name || '')}" placeholder="e.g. Richard Feynman" class="mentor-input" />
         </label>
-        <label class="block space-y-1">
-          <span class="text-xs mentor-text-muted">Date Met (optional)</span>
-          <input id="mentor-field-discovered" type="text" maxlength="32" value="${escapeHtmlSafely(m.discovered || '')}" placeholder="e.g. 2023-08-14 or 2023.08 or 2023" class="mentor-input" />
+        <label class="mentor-field">
+          <span class="mentor-field-label">Date Met (optional)</span>
+          <input id="mentor-field-discovered" type="text" maxlength="32" value="${escapeHtmlSafely(m.discovered || '')}" placeholder="e.g. Aug 19, 2024" class="mentor-input" />
         </label>
       </div>
 
-      <label class="block space-y-1">
-        <span class="text-xs mentor-text-muted">One-line Role / Epithet (optional)</span>
+      <label class="mentor-field">
+        <span class="mentor-field-label">One-line Role / Epithet (optional)</span>
         <input id="mentor-field-epithet" type="text" maxlength="100" value="${escapeHtmlSafely(m.epithet || '')}" placeholder="e.g. Physicist & First-Principles Teacher" class="mentor-input" />
       </label>
 
-      <label class="block space-y-1">
-        <span class="text-xs mentor-text-muted">Biography (optional)</span>
-        <textarea id="mentor-field-bio" rows="3" maxlength="1600" placeholder="Who they are and why they matter..." class="mentor-input resize-y">${escapeHtmlSafely(m.bio || '')}</textarea>
+      <label class="mentor-field">
+        <span class="mentor-field-label">Biography (optional)</span>
+        <textarea id="mentor-field-bio" rows="3" maxlength="1600" placeholder="Who they are and why they matter..." class="mentor-input is-textarea">${escapeHtmlSafely(m.bio || '')}</textarea>
       </label>
 
-      <div class="mentor-landmark-inset p-3.5 space-y-2.5">
-        <div class="text-[11px] font-semibold tracking-wider uppercase mentor-text-accent">Greatest Research (Optional)</div>
+      <div class="mentor-landmark-inset">
+        <div class="mentor-section-eyebrow is-accent">Greatest Research (Optional)</div>
         <input id="mentor-field-work-title" type="text" maxlength="160" value="${escapeHtmlSafely(m.workTitle || '')}" placeholder="Research / landmark work title" class="mentor-input" />
-        <textarea id="mentor-field-work-desc" rows="2" maxlength="1200" placeholder="Brief summary of this work..." class="mentor-input resize-y">${escapeHtmlSafely(m.workDesc || '')}</textarea>
+        <textarea id="mentor-field-work-desc" rows="2" maxlength="1200" placeholder="Brief summary of this work..." class="mentor-input is-textarea">${escapeHtmlSafely(m.workDesc || '')}</textarea>
       </div>
 
-      <label class="block space-y-1">
-        <span class="text-xs mentor-text-muted">What I Learned (optional)</span>
-        <textarea id="mentor-field-takeaway" rows="2" maxlength="1200" placeholder="Personal reflection or takeaway..." class="mentor-input resize-y">${escapeHtmlSafely(m.takeaway || '')}</textarea>
+      <label class="mentor-field">
+        <span class="mentor-field-label">What I Learned (optional)</span>
+        <textarea id="mentor-field-takeaway" rows="2" maxlength="1200" placeholder="Personal reflection or takeaway..." class="mentor-input is-textarea">${escapeHtmlSafely(m.takeaway || '')}</textarea>
       </label>
 
-      <div id="mentor-editor-notes-section" class="p-3.5 rounded-2xl bg-white/[0.03] border border-white/[0.08] space-y-2"></div>
+      <div id="mentor-editor-notes-section" class="mentor-editor-notes-box"></div>
 
-      <label class="inline-flex items-center gap-2 text-xs mentor-text-secondary cursor-pointer select-none pt-1">
+      <label class="mentor-checkbox-row select-none">
         <input id="mentor-field-hidden" type="checkbox" ${m.hidden ? 'checked' : ''} style="accent-color:#0a84ff;" />
         <span>🔒 Hidden (Draft — only visible to Admin)</span>
       </label>
 
-      <p id="mentor-editor-status" class="font-mono-code text-[11px] min-h-[16px] mentor-text-accent"></p>
+      <p id="mentor-editor-status" class="mentor-editor-status font-mono-code"></p>
 
-      <div class="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.08]">
+      <div class="mentor-editor-footer">
         ${!isNew ? `
           <button
             type="button"
             onclick="deleteMentorEntry('${escapeHtmlSafely(m.id)}')"
-            class="px-3.5 py-2 rounded-full text-xs font-medium text-rose-300 border border-rose-400/30 hover:bg-rose-500/12 transition cursor-pointer"
+            class="mentor-delete-btn"
           >Delete</button>
         ` : '<span></span>'}
-        <div class="flex items-center gap-2">
+        <div class="mentor-editor-footer-right">
           <button
             type="button"
             onclick="closeMentorEditorModal()"
@@ -1530,7 +1828,7 @@ async function handleMentorFormSubmit(event) {
   }
   if (statusEl) {
     statusEl.textContent = selectedMentorAvatarFile ? 'Uploading portrait & saving to R2...' : 'Saving mentor to R2...';
-    statusEl.className = 'font-mono-code text-[11px] min-h-[16px] mentor-text-accent';
+    statusEl.className = 'mentor-editor-status font-mono-code';
   }
 
   try {
@@ -1578,7 +1876,6 @@ async function handleMentorFormSubmit(event) {
     mentorsList = (saved && Array.isArray(saved.mentors)) ? saved.mentors : updatedList;
     persistMentorsPublicCacheOnly();
 
-    // Clean up replaced portrait object safely (never deletes .json)
     if (shouldDeleteOldKey && !/\.json$/i.test(oldAvatarKey)) {
       const token = await getAuthorAccessTokenSafe();
       if (token) {
@@ -1597,7 +1894,7 @@ async function handleMentorFormSubmit(event) {
   } catch (err) {
     if (statusEl) {
       statusEl.textContent = (err && err.message) || 'Failed to save mentor.';
-      statusEl.className = 'font-mono-code text-[11px] min-h-[16px] text-rose-400';
+      statusEl.className = 'mentor-editor-status is-error font-mono-code';
     }
     if (saveBtn) {
       saveBtn.disabled = false;
@@ -1627,7 +1924,7 @@ async function deleteMentorEntry(mentorId) {
       }
     }
     if (activeMentorDetailId && String(activeMentorDetailId) === String(mentorId)) {
-      closeMentorDetailModal(true);
+      closeMentorDetailModal(true, true);
     }
     closeMentorEditorModal();
     if (isMentorsGalleryOpen) renderMentorsGalleryStage();
@@ -1636,12 +1933,3 @@ async function deleteMentorEntry(mentorId) {
     alert((err && err.message) || 'Failed to delete mentor.');
   }
 }
-
-window.addEventListener('resize', () => {
-  if (!isMentorsGalleryOpen) return;
-  // Re-center the focused portrait on the Rail after viewport changes
-  const track = document.getElementById('mentor-rail-track');
-  if (track && typeof track._mentorRailGoTo === 'function') {
-    track._mentorRailGoTo(mentorRailFocusIndex, false);
-  }
-});
