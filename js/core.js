@@ -63,7 +63,7 @@ function ensureSupabaseClient() {
   return supabaseClient;
 }
 
-const SITE_ASSET_VERSION = '20261226-3';
+const SITE_ASSET_VERSION = '20261226-4';
 let wsNeedsAdminVaultRefresh = false;
 let artNeedsAdminCatalogRefresh = false;
 let mentorsNeedsAdminRefresh = false;
