@@ -1462,6 +1462,171 @@ function ensureArtCatalogForMoments() {
   if (typeof hasFetchedArtCatalog !== 'undefined' && !hasFetchedArtCatalog && typeof fetchArtVinylCatalog === 'function') {
     fetchArtVinylCatalog();
   }
+  if (typeof hasFetchedPodcastCatalog !== 'undefined' && !hasFetchedPodcastCatalog && typeof fetchArtPodcastCatalog === 'function') {
+    fetchArtPodcastCatalog();
+  }
+}
+
+let momentAudioPickerKind = 'music'; // 'music' | 'podcast'
+let momentPodcastStartInput = '';
+
+function parseMomentLinkedAudioRef(rawRef) {
+  const clean = String(rawRef || '').trim();
+  if (!clean) return { kind: 'music', id: '', startSec: null, startLabel: '' };
+  const atIdx = clean.indexOf('@');
+  const id = (atIdx >= 0 ? clean.slice(0, atIdx) : clean).trim();
+  const rawTs = atIdx >= 0 ? clean.slice(atIdx + 1).trim() : '';
+  const isPodcast = /^ep-/i.test(id);
+  let startSec = null;
+  let startLabel = '';
+  if (isPodcast && rawTs) {
+    if (typeof parseTimestampToSeconds === 'function') {
+      startSec = parseTimestampToSeconds(rawTs);
+    } else if (/^\d+$/.test(rawTs)) {
+      startSec = Number(rawTs);
+    } else {
+      const parts = rawTs.split(':').map(Number);
+      if (parts.length === 2 && parts.every(Number.isFinite)) startSec = parts[0] * 60 + parts[1];
+      if (parts.length === 3 && parts.every(Number.isFinite)) startSec = parts[0] * 3600 + parts[1] * 60 + parts[2];
+    }
+    if (startSec !== null && startSec >= 0) {
+      startLabel = typeof formatPodcastTimestamp === 'function'
+        ? formatPodcastTimestamp(startSec)
+        : rawTs;
+    }
+  }
+  return { kind: isPodcast ? 'podcast' : 'music', id, startSec, startLabel };
+}
+
+function getMomentPodcastById(epId) {
+  if (!epId || typeof artPodcastEpisodes === 'undefined' || !Array.isArray(artPodcastEpisodes)) return null;
+  return artPodcastEpisodes.find(e => e && String(e.id) === String(epId)) || null;
+}
+
+function setMomentAudioPickerKind(kind, mode) {
+  momentAudioPickerKind = kind === 'podcast' ? 'podcast' : 'music';
+  if (momentAudioPickerKind === 'podcast') ensureArtCatalogForMoments();
+  const opts = document.getElementById(`${mode}-moment-track-options`);
+  if (opts) opts.innerHTML = buildMomentTrackPickerOptionsHtml(mode, mode === 'edit' ? editMomentTrackSearch : composerTrackSearch);
+  const tsWrap = document.getElementById(`${mode}-moment-pod-ts-wrap`);
+  if (tsWrap) tsWrap.classList.toggle('hidden', momentAudioPickerKind !== 'podcast');
+  document.querySelectorAll(`.js-moment-audio-tab-${mode}`).forEach(btn => {
+    const match = btn.getAttribute('data-audio-kind') === momentAudioPickerKind;
+    btn.classList.toggle('is-active', match);
+  });
+}
+
+function selectMomentLinkedPodcast(mode, epId) {
+  const tsEl = document.getElementById(`${mode}-moment-pod-ts-input`);
+  const rawTs = (tsEl ? tsEl.value : momentPodcastStartInput).trim();
+  let ref = String(epId || '');
+  if (ref && rawTs) {
+    const sec = typeof parseTimestampToSeconds === 'function' ? parseTimestampToSeconds(rawTs) : null;
+    if (sec !== null && sec > 0) {
+      const formatted = typeof formatPodcastTimestamp === 'function' ? formatPodcastTimestamp(sec) : rawTs;
+      ref = `${ref}@${formatted}`;
+    }
+  }
+  momentPodcastStartInput = '';
+  selectMomentLinkedTrack(mode, ref);
+}
+
+async function playArtPodcastFromMoment(epId, startSec = null) {
+  if (!epId) return;
+  if (typeof loadFeatureModule === 'function') {
+    await loadFeatureModule('art').catch(() => {});
+  }
+  if (typeof selectPodcastEpisode === 'function') {
+    selectPodcastEpisode(epId, true, startSec);
+  }
+}
+
+async function openArtPodcastFromMoment(epId, startSec = null) {
+  if (!epId) return;
+  if (typeof loadFeatureModule === 'function') {
+    await loadFeatureModule('art').catch(() => {});
+  }
+  if (typeof openPodcastEpisodeDetail === 'function') {
+    openPodcastEpisodeDetail(epId, { startSec });
+  }
+}
+
+function buildMomentLinkedPodcastCardHtml(refInfo, momentKey) {
+  const ep = getMomentPodcastById(refInfo.id);
+  const safeEpId = escapeHtmlSafely(refInfo.id);
+  const safeMomentKey = escapeHtmlSafely(momentKey);
+
+  if (!ep) {
+    const stillLoading = typeof hasFetchedPodcastCatalog !== 'undefined' && !hasFetchedPodcastCatalog;
+    if (stillLoading) ensureArtCatalogForMoments();
+    if (!stillLoading && !isAuthorAuthenticated) return '';
+    return `
+      <div
+        data-moment-track-slot="${safeEpId}${refInfo.startLabel ? '@' + escapeHtmlSafely(refInfo.startLabel) : ''}"
+        data-moment-key="${safeMomentKey}"
+        class="moment-podcast-card"
+      >
+        <span class="moment-podcast-empty">🎙 ${stillLoading ? 'Loading linked podcast...' : 'Linked episode is no longer in Podcast archive.'}</span>
+      </div>
+    `;
+  }
+  if (ep.hidden && !isAuthorAuthenticated) return '';
+
+  const isThisPlaying =
+    typeof activeAudioKind !== 'undefined' && activeAudioKind === 'podcast' &&
+    typeof isVinylPlaying !== 'undefined' && Boolean(isVinylPlaying) &&
+    typeof activePodcastId !== 'undefined' && String(activePodcastId) === String(ep.id);
+
+  const safeTitle = escapeHtmlSafely(ep.title || 'Untitled Episode');
+  const safeCover = typeof sanitizeSafeMediaUrl === 'function' ? sanitizeSafeMediaUrl(ep.coverUrl) : '';
+  const durStr = ep.durationSec && typeof formatPodcastDurationMin === 'function' ? formatPodcastDurationMin(ep.durationSec) : '';
+  const badgeStr = refInfo.startLabel ? `PODCAST · FROM ${refInfo.startLabel}` : `PODCAST${durStr ? ` · ${durStr}` : ''}`;
+  const startArg = refInfo.startSec !== null && Number.isFinite(refInfo.startSec) ? refInfo.startSec : 'null';
+
+  const coverHtml = safeCover
+    ? `<img src="${escapeHtmlSafely(safeCover)}" alt="${safeTitle}" loading="lazy" decoding="async" class="w-full h-full object-cover" />`
+    : `<div class="moment-podcast-cover-fallback">🎙</div>`;
+
+  const playIconSvg = isThisPlaying
+    ? `<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"></rect><rect x="14" y="4" width="4" height="16" rx="1"></rect></svg>`
+    : `<svg class="w-3.5 h-3.5 translate-x-[1px]" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg>`;
+
+  return `
+    <div
+      data-moment-track-slot="${safeEpId}${refInfo.startLabel ? '@' + escapeHtmlSafely(refInfo.startLabel) : ''}"
+      data-moment-key="${safeMomentKey}"
+      class="moment-podcast-card ${isThisPlaying ? 'is-playing' : ''}"
+    >
+      <button
+        type="button"
+        onclick="playArtPodcastFromMoment('${safeEpId}', ${startArg})"
+        aria-label="${isThisPlaying ? 'Pause' : 'Play'} ${safeTitle}"
+        class="moment-podcast-cover"
+      >${coverHtml}</button>
+      <div class="moment-podcast-body">
+        <div class="moment-podcast-kicker-row">
+          <span class="moment-podcast-kicker">${escapeHtmlSafely(badgeStr)}</span>
+          ${ep.hidden && isAuthorAuthenticated ? `<span class="rudy-hidden-badge shrink-0">🔒 Hidden</span>` : ''}
+        </div>
+        <div class="moment-podcast-title">${safeTitle}</div>
+        ${ep.summary ? `<div class="moment-podcast-sub">${escapeHtmlSafely(ep.summary)}</div>` : ''}
+      </div>
+      <div class="moment-podcast-actions">
+        <button
+          type="button"
+          onclick="playArtPodcastFromMoment('${safeEpId}', ${startArg})"
+          aria-label="${isThisPlaying ? 'Pause' : 'Play'} ${safeTitle}"
+          class="moment-podcast-play-btn ${isThisPlaying ? 'is-playing' : ''}"
+        >${playIconSvg}</button>
+        <button
+          type="button"
+          onclick="openArtPodcastFromMoment('${safeEpId}', ${startArg})"
+          class="moment-podcast-transcript-btn"
+          title="Open episode & transcript"
+        >Transcript ↗</button>
+      </div>
+    </div>
+  `;
 }
 
 function getMomentArtTrackById(trackId) {
@@ -1471,6 +1636,10 @@ function getMomentArtTrackById(trackId) {
 
 function buildMomentLinkedTrackCardHtml(trackId, momentKey) {
   if (!trackId) return '';
+  const refInfo = parseMomentLinkedAudioRef(trackId);
+  if (refInfo.kind === 'podcast') {
+    return buildMomentLinkedPodcastCardHtml(refInfo, momentKey);
+  }
   const track = getMomentArtTrackById(trackId);
   const safeTrackId = escapeHtmlSafely(trackId);
   const safeMomentKey = escapeHtmlSafely(momentKey);
@@ -1654,6 +1823,45 @@ function handleMomentTrackSearchInput(mode, query) {
 }
 
 function buildMomentTrackPickerOptionsHtml(mode, searchQuery) {
+  if (momentAudioPickerKind === 'podcast') {
+    const stillLoading = typeof hasFetchedPodcastCatalog !== 'undefined' && !hasFetchedPodcastCatalog;
+    const eps = (typeof artPodcastEpisodes !== 'undefined' && Array.isArray(artPodcastEpisodes)) ? artPodcastEpisodes : [];
+    if (stillLoading && eps.length === 0) {
+      return `<p class="px-2.5 py-2 text-[11px] font-mono-code text-white/40">Loading Podcast catalog...</p>`;
+    }
+    const q = String(searchQuery || '').trim().toLowerCase();
+    const matched = eps.filter((ep) => {
+      if (!q) return true;
+      return (
+        String(ep.title || '').toLowerCase().includes(q) ||
+        String(ep.episodeNumber || '').toLowerCase().includes(q) ||
+        String(ep.summary || '').toLowerCase().includes(q)
+      );
+    }).slice(0, 20);
+    if (matched.length === 0) {
+      return `<p class="px-2.5 py-2 text-[11px] font-mono-code text-white/40">No matching podcast episodes found.</p>`;
+    }
+    return matched.map((ep) => {
+      const safeCover = typeof sanitizeSafeMediaUrl === 'function' ? sanitizeSafeMediaUrl(ep.coverUrl) : '';
+      const thumb = safeCover
+        ? `<img src="${escapeHtmlSafely(safeCover)}" alt="" class="w-6 h-6 rounded-md object-cover shrink-0 border border-white/15" />`
+        : `<span class="w-6 h-6 rounded-md bg-white/[0.06] border border-white/12 flex items-center justify-center text-[10px] text-[#0a84ff] shrink-0">🎙</span>`;
+      const durStr = ep.durationSec && typeof formatPodcastDurationMin === 'function' ? formatPodcastDurationMin(ep.durationSec) : '';
+      return `
+        <button
+          type="button"
+          onclick="selectMomentLinkedPodcast('${mode}', '${escapeHtmlSafely(ep.id)}')"
+          class="w-full text-left px-2.5 py-1.5 rounded-lg hover:bg-white/[0.06] flex items-center justify-between gap-2 text-xs transition cursor-pointer"
+        >
+          <span class="flex items-center gap-2 min-w-0">
+            ${thumb}
+            <span class="truncate text-[#f3f1ec]">${escapeHtmlSafely(ep.title || 'Untitled Episode')}</span>
+          </span>
+          <span class="font-mono-code text-[10px] text-white/40 shrink-0">${escapeHtmlSafely(ep.episodeNumber || durStr || 'EP')}</span>
+        </button>
+      `;
+    }).join('');
+  }
   const stillLoading = typeof hasFetchedArtCatalog !== 'undefined' && !hasFetchedArtCatalog;
   const tracks = (typeof artVinylTracks !== 'undefined' && Array.isArray(artVinylTracks)) ? artVinylTracks : [];
   if (stillLoading && tracks.length === 0) {
@@ -1696,20 +1904,22 @@ function buildMomentTrackPickerOptionsHtml(mode, searchQuery) {
 }
 
 function buildMomentTrackPickerUi(mode, selectedTrackId, isOpen, searchQuery) {
-  const selectedTrack = selectedTrackId ? getMomentArtTrackById(selectedTrackId) : null;
-  if (selectedTrackId && !selectedTrack) ensureArtCatalogForMoments();
-  const chipLabel = selectedTrack
-    ? `${selectedTrack.title || 'Untitled'}${selectedTrack.artist ? ` · ${selectedTrack.artist}` : ''}`
-    : selectedTrackId;
+  const refInfo = parseMomentLinkedAudioRef(selectedTrackId);
+  const selectedTrack = selectedTrackId && refInfo.kind === 'music' ? getMomentArtTrackById(refInfo.id) : null;
+  const selectedPod = selectedTrackId && refInfo.kind === 'podcast' ? getMomentPodcastById(refInfo.id) : null;
+  if (selectedTrackId && !selectedTrack && !selectedPod) ensureArtCatalogForMoments();
+  const chipLabel = refInfo.kind === 'podcast'
+    ? `🎙 ${selectedPod ? (selectedPod.title || 'Episode') : refInfo.id}${refInfo.startLabel ? ` @ ${refInfo.startLabel}` : ''}`
+    : `♪ ${selectedTrack ? `${selectedTrack.title || 'Untitled'}${selectedTrack.artist ? ` · ${selectedTrack.artist}` : ''}` : selectedTrackId}`;
 
   const chipHtml = selectedTrackId
     ? `
       <div class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-[#0a84ff]/40 bg-[#0a84ff]/12 text-[11px] font-mono-code text-[#0a84ff]">
-        <span class="truncate max-w-[220px]">♪ ${escapeHtmlSafely(chipLabel)}</span>
+        <span class="truncate max-w-[240px]">${escapeHtmlSafely(chipLabel)}</span>
         <button
           type="button"
           onclick="selectMomentLinkedTrack('${mode}', '')"
-          title="Remove linked song"
+          title="Remove linked audio"
           class="text-white/60 hover:text-rose-300 cursor-pointer pl-1"
         >✕</button>
       </div>
@@ -1719,20 +1929,35 @@ function buildMomentTrackPickerUi(mode, selectedTrackId, isOpen, searchQuery) {
   const drawerHtml = isOpen
     ? `
       <div class="rounded-xl border border-white/15 bg-black/55 p-2.5 space-y-2">
-        <div class="flex items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <div class="moment-audio-kind-seg">
+            <button type="button" data-audio-kind="music" onclick="setMomentAudioPickerKind('music', '${mode}')" class="js-moment-audio-tab-${mode} moment-audio-kind-btn ${momentAudioPickerKind === 'music' ? 'is-active' : ''}">Music</button>
+            <button type="button" data-audio-kind="podcast" onclick="setMomentAudioPickerKind('podcast', '${mode}')" class="js-moment-audio-tab-${mode} moment-audio-kind-btn ${momentAudioPickerKind === 'podcast' ? 'is-active' : ''}">Podcast</button>
+          </div>
           <input
             id="${mode}-track-search"
             type="text"
             value="${escapeHtmlSafely(searchQuery)}"
             oninput="handleMomentTrackSearchInput('${mode}', this.value)"
-            placeholder="Search Art songs by title, artist, or genre..."
-            class="flex-1 min-w-0 rounded-lg bg-black/50 border border-white/15 px-2.5 py-1.5 text-xs text-[#f3f1ec] placeholder-white/35 focus:outline-none focus:border-[#0a84ff]"
+            placeholder="Search songs or podcast episodes..."
+            class="flex-1 min-w-[140px] rounded-lg bg-black/50 border border-white/15 px-2.5 py-1.5 text-xs text-[#f3f1ec] placeholder-white/35 focus:outline-none focus:border-[#0a84ff]"
           />
           <button
             type="button"
             onclick="toggleMomentTrackPicker('${mode}')"
             class="px-2 py-1 rounded border border-white/15 font-mono-code text-[10px] text-white/55 hover:text-white cursor-pointer"
           >Close</button>
+        </div>
+        <div id="${mode}-moment-pod-ts-wrap" class="flex items-center gap-2 ${momentAudioPickerKind === 'podcast' ? '' : 'hidden'}">
+          <span class="font-mono-code text-[10px] text-white/50">Start at (optional):</span>
+          <input
+            id="${mode}-moment-pod-ts-input"
+            type="text"
+            value="${escapeHtmlSafely(momentPodcastStartInput)}"
+            oninput="momentPodcastStartInput = this.value"
+            placeholder="e.g. 04:12"
+            class="w-24 rounded-lg bg-black/50 border border-white/15 px-2 py-1 text-[11px] font-mono-code text-[#f3f1ec] placeholder-white/35 focus:outline-none focus:border-[#0a84ff]"
+          />
         </div>
         <div id="${mode}-moment-track-options" class="max-h-44 overflow-y-auto divide-y divide-white/5">
           ${buildMomentTrackPickerOptionsHtml(mode, searchQuery)}
@@ -2687,7 +2912,7 @@ function buildMomentDetailPageHtml(momentId, allPosts, canonicalTagMap) {
                   ? 'border-[#e4d4a7]/55 bg-[#e4d4a7]/15 text-[#e4d4a7]'
                   : 'border-white/15 bg-white/[0.04] hover:bg-white/[0.08] text-white/80'
               }"
-            >+ SONG</button>
+            >+ AUDIO</button>
             <button
               type="button"
               onclick="toggleMomentMentorPicker('edit')"
@@ -3020,7 +3245,7 @@ function buildMomentsFeedHtml() {
                   : 'border-white/15 bg-white/[0.04] hover:bg-white/[0.08] text-white/80'
               }"
             >
-              <span>+ ATTACH SONG</span>
+              <span>+ ATTACH AUDIO</span>
             </button>
 
             <button
@@ -3555,7 +3780,7 @@ function buildMomentsFeedHtml() {
                         ? 'border-[#e4d4a7]/55 bg-[#e4d4a7]/15 text-[#e4d4a7]'
                         : 'border-white/15 bg-white/[0.04] hover:bg-white/[0.08] text-white/80'
                     }"
-                  >+ SONG</button>
+                  >+ AUDIO</button>
                   <button
                     type="button"
                     onclick="toggleMomentMentorPicker('edit')"

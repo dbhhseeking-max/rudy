@@ -86,6 +86,20 @@ function parseRouteFromHash() {
   }
   if (['profile', 'work', 'moment', 'art'].includes(head)) {
     const subId = parts.slice(1).join('/');
+    if (head === 'art') {
+      const seg1 = (parts[1] || '').toLowerCase();
+      if (seg1 === 'podcast') {
+        const epId = parts.slice(2).join('/');
+        return {
+          view: 'chapter',
+          bookId: 'art',
+          artTab: 'podcast',
+          podcastId: epId ? decodeURIComponent(epId) : null,
+          noteId: null
+        };
+      }
+      return { view: 'chapter', bookId: 'art', artTab: 'music', podcastId: null, noteId: null };
+    }
     return {
       view: 'chapter',
       bookId: head,
@@ -129,6 +143,17 @@ function updateDocumentTitle() {
       : 'Moment — StudyEnglishWith.me';
     return;
   }
+  if (activeBookId === 'art' && typeof artActiveTab !== 'undefined' && artActiveTab === 'podcast') {
+    if (typeof activePodcastDetailId !== 'undefined' && activePodcastDetailId && typeof artPodcastEpisodes !== 'undefined' && Array.isArray(artPodcastEpisodes)) {
+      const ep = artPodcastEpisodes.find(e => e && String(e.id) === String(activePodcastDetailId));
+      if (ep && ep.title && (!ep.hidden || isAuthorAuthenticated)) {
+        document.title = `${ep.title} · Podcast — StudyEnglishWith.me`;
+        return;
+      }
+    }
+    document.title = 'Podcast · Dreaming in Art — StudyEnglishWith.me';
+    return;
+  }
   const book = BOOKS_DATA.find(b => b.id === activeBookId);
   document.title = book
     ? `${book.title} — StudyEnglishWith.me`
@@ -155,6 +180,10 @@ function syncRouteHash(push = true) {
       }
     } else if (activeBookId === 'moment' && typeof activeMomentDetailId !== 'undefined' && activeMomentDetailId) {
       targetHash = `#moment/${encodeURIComponent(activeMomentDetailId)}`;
+    } else if (activeBookId === 'art' && typeof artActiveTab !== 'undefined' && artActiveTab === 'podcast') {
+      targetHash = (typeof activePodcastDetailId !== 'undefined' && activePodcastDetailId)
+        ? `#art/podcast/${encodeURIComponent(activePodcastDetailId)}`
+        : '#art/podcast';
     } else {
       targetHash = `#${activeBookId}`;
     }
@@ -235,6 +264,14 @@ async function applyRouteFromHash(route, isInitialLoad = false) {
           pendingDeepLinkMomentId = route.noteId || null;
         }
       }
+      if (route.bookId === 'art') {
+        if (typeof artActiveTab !== 'undefined') {
+          artActiveTab = route.artTab === 'podcast' ? 'podcast' : 'music';
+        }
+        if (typeof activePodcastDetailId !== 'undefined') {
+          activePodcastDetailId = route.artTab === 'podcast' ? (route.podcastId || null) : null;
+        }
+      }
       if (route.bookId === 'work' && route.noteId) {
         if (typeof wsPendingDeepLinkNoteId !== 'undefined') {
           wsPendingDeepLinkNoteId = route.noteId;
@@ -278,9 +315,17 @@ async function applyRouteFromHash(route, isInitialLoad = false) {
       } else {
         if (route.bookId === 'moment' && !route.noteId && typeof activeMomentDetailId !== 'undefined' && activeMomentDetailId && typeof closeMomentDetail === 'function' && currentView === 'chapter' && activeBookId === 'moment') {
           closeMomentDetail({ fromHashChange: true });
+        } else if (route.bookId === 'art' && currentView === 'chapter' && activeBookId === 'art' && route.artTab === 'podcast' && !route.podcastId && typeof activePodcastDetailId !== 'undefined' && activePodcastDetailId && typeof closePodcastEpisodeDetail === 'function') {
+          closePodcastEpisodeDetail({ fromHashChange: true });
         } else {
           await switchChapterDirectly(route.bookId);
-          if (route.bookId === 'moment' && route.noteId && typeof focusMomentCardById === 'function') {
+          if (route.bookId === 'art' && route.artTab === 'podcast' && typeof setArtTab === 'function') {
+            if (route.podcastId && typeof openPodcastEpisodeDetail === 'function') {
+              openPodcastEpisodeDetail(route.podcastId, { skipRoute: true });
+            } else {
+              setArtTab('podcast', { skipRoute: true });
+            }
+          } else if (route.bookId === 'moment' && route.noteId && typeof focusMomentCardById === 'function') {
             setTimeout(() => focusMomentCardById(route.noteId, { openDetail: true }), 120);
           } else if (route.bookId === 'work' && !route.noteId && typeof zkActiveCardId !== 'undefined' && zkActiveCardId && typeof zkCloseCard === 'function') {
             zkCloseCard({ fromHashChange: true });
@@ -319,7 +364,9 @@ function syncDesktopStageBoxMode() {
   let shouldFixDesktopHeight = false;
   if (currentView === 'chapter') {
     if (activeBookId === 'art') {
+      const isMusicTab = typeof artActiveTab === 'undefined' || artActiveTab === 'music';
       shouldFixDesktopHeight =
+        isMusicTab &&
         !(typeof artUploadDrawerOpen !== 'undefined' && artUploadDrawerOpen) &&
         !(typeof artGenresExpanded !== 'undefined' && artGenresExpanded) &&
         !(typeof editingVinylReviewId !== 'undefined' && editingVinylReviewId);
@@ -341,7 +388,9 @@ function syncMobileWheelScreenLock() {
   let shouldLock = false;
   if (currentView === 'chapter') {
     if (activeBookId === 'art') {
+      const isMusicTab = typeof artActiveTab === 'undefined' || artActiveTab === 'music';
       shouldLock =
+        isMusicTab &&
         !(typeof artUploadDrawerOpen !== 'undefined' && artUploadDrawerOpen) &&
         !(typeof artGenresExpanded !== 'undefined' && artGenresExpanded) &&
         !(typeof editingVinylReviewId !== 'undefined' && editingVinylReviewId);
@@ -2626,6 +2675,11 @@ function handleFolioCloseAction() {
       syncFolioCloseButtonTooltip();
       return;
     }
+    if (activeBookId === 'art' && typeof artActiveTab !== 'undefined' && artActiveTab === 'podcast' && typeof activePodcastDetailId !== 'undefined' && activePodcastDetailId && typeof closePodcastEpisodeDetail === 'function') {
+      closePodcastEpisodeDetail();
+      syncFolioCloseButtonTooltip();
+      return;
+    }
   }
   returnToBookshelf();
 }
@@ -3253,6 +3307,9 @@ function openGlobalSearchModal() {
       if (typeof hasFetchedArtCatalog !== 'undefined' && !hasFetchedArtCatalog && typeof fetchArtVinylCatalog === 'function') {
         fetches.push(Promise.resolve(fetchArtVinylCatalog()).catch(() => {}).finally(refreshIfOpen));
       }
+      if (typeof hasFetchedPodcastCatalog !== 'undefined' && !hasFetchedPodcastCatalog && typeof fetchArtPodcastCatalog === 'function') {
+        fetches.push(Promise.resolve(fetchArtPodcastCatalog()).catch(() => {}).finally(refreshIfOpen));
+      }
       if (typeof hasFetchedMentorsList !== 'undefined' && !hasFetchedMentorsList && typeof fetchMentorsList === 'function') {
         fetches.push(Promise.resolve(fetchMentorsList()).catch(() => {}).finally(refreshIfOpen));
       }
@@ -3541,6 +3598,29 @@ function handleGlobalSearchInput(rawQuery) {
       }
     }
 
+    if (typeof artPodcastEpisodes !== 'undefined' && Array.isArray(artPodcastEpisodes)) {
+      let pCount = 0;
+      for (const ep of artPodcastEpisodes) {
+        if (!ep || (ep.hidden && !isAuthorAuthenticated)) continue;
+        const hay = `${ep.episodeNumber || ''} ${ep.title || ''} ${ep.subtitle || ''} ${ep.summary || ''} ${ep.host || ''} ${ep.transcriptRaw || ''}`.toLowerCase();
+        if (hay.includes(q)) {
+          hits.push({
+            kind: 'podcast',
+            group: 'Podcast',
+            badge: ep.hidden ? '🔒 PODCAST' : '🎙 PODCAST',
+            badgeClass: ep.hidden
+              ? 'text-amber-300 border-amber-400/35 bg-amber-500/12'
+              : 'text-[#0a84ff] border-[#0a84ff]/35 bg-[#0a84ff]/12',
+            id: ep.id,
+            title: `${ep.episodeNumber ? ep.episodeNumber + ' · ' : ''}${ep.title || 'Untitled Episode'}`,
+            snippet: String(ep.summary || ep.subtitle || ep.transcriptRaw || '').replace(/\s+/g, ' ').slice(0, 90)
+          });
+          pCount += 1;
+          if (pCount >= 6) break;
+        }
+      }
+    }
+
     if (typeof mentorsList !== 'undefined' && Array.isArray(mentorsList)) {
       let mtCount = 0;
       const gName = typeof getMentorsGalleryTitle === 'function' ? getMentorsGalleryTitle() : 'Guiding Lights';
@@ -3630,10 +3710,24 @@ async function openGlobalSearchResult(kind, id) {
     }
     return;
   }
+  if (kind === 'podcast') {
+    if (typeof ensureBookModulesLoaded === 'function') {
+      await ensureBookModulesLoaded('art').catch(() => {});
+    }
+    if (typeof hasFetchedPodcastCatalog !== 'undefined' && !hasFetchedPodcastCatalog && typeof fetchArtPodcastCatalog === 'function') {
+      await Promise.resolve(fetchArtPodcastCatalog()).catch(() => {});
+    }
+    if (id && typeof openPodcastEpisodeDetail === 'function') {
+      openPodcastEpisodeDetail(id);
+    }
+    return;
+  }
   if (kind === 'art') {
     if (typeof hasFetchedArtCatalog !== 'undefined' && !hasFetchedArtCatalog && typeof fetchArtVinylCatalog === 'function') {
       await Promise.resolve(fetchArtVinylCatalog()).catch(() => {});
     }
+    if (typeof artActiveTab !== 'undefined') artActiveTab = 'music';
+    if (typeof activePodcastDetailId !== 'undefined') activePodcastDetailId = null;
     if (typeof selectedArtMood !== 'undefined') selectedArtMood = 'ALL';
     if (typeof artHiddenOnly !== 'undefined') artHiddenOnly = false;
     if (id && typeof artActiveFocusTrackId !== 'undefined') artActiveFocusTrackId = id;

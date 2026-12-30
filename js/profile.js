@@ -875,6 +875,11 @@ function renderAdminSettingsModalBody() {
                 onclick="handleRestoreArtBackupFromSettings()"
                 class="admin-pill-btn is-subtle shrink-0"
               >♻ Art</button>
+              <button
+                type="button"
+                onclick="handleRestorePodcastBackupFromSettings()"
+                class="admin-pill-btn is-subtle shrink-0"
+              >♻ Podcast</button>
             </div>
           </div>
         </div>
@@ -1885,11 +1890,13 @@ async function handleRunFullSiteBackupZip() {
 
     setStatus('Fetching Art vinyl, Profile, Mentors & Private...');
     let artTracks = [];
+    let podcastEpisodes = [];
     let siteCfg = typeof siteConfig !== 'undefined' && siteConfig ? siteConfig : {};
     let mentorsData = [];
     let privateFriendsJson = null;
-    const [aRes, cRes, mRes, pRes] = await Promise.all([
+    const [aRes, podRes, cRes, mRes, pRes] = await Promise.all([
       fetch(`${R2_UPLOAD_ENDPOINT}/art-music`, { headers: authHeaders, cache: 'no-store' }).catch(() => null),
+      fetch(`${R2_UPLOAD_ENDPOINT}/art-podcast`, { headers: authHeaders, cache: 'no-store' }).catch(() => null),
       fetch(`${R2_UPLOAD_ENDPOINT}/site-config`, { cache: 'no-store' }).catch(() => null),
       fetch(`${R2_UPLOAD_ENDPOINT}/mentors`, { headers: authHeaders, cache: 'no-store' }).catch(() => null),
       accessToken
@@ -1899,6 +1906,10 @@ async function handleRunFullSiteBackupZip() {
     if (aRes && aRes.ok) {
       const ad = await aRes.json().catch(() => []);
       artTracks = Array.isArray(ad) ? ad : (Array.isArray(ad && ad.tracks) ? ad.tracks : []);
+    }
+    if (podRes && podRes.ok) {
+      const pd = await podRes.json().catch(() => []);
+      podcastEpisodes = Array.isArray(pd) ? pd : [];
     }
     if (cRes && cRes.ok) siteCfg = await cRes.json().catch(() => siteCfg);
     if (mRes && mRes.ok) mentorsData = await mRes.json().catch(() => mentorsData);
@@ -1985,6 +1996,28 @@ async function handleRunFullSiteBackupZip() {
     entries.push({ path: 'art/playlist.md', content: artMdLines.join('\n') });
     entries.push({ path: 'art/art-music-catalog.json', content: JSON.stringify(artTracks, null, 2) });
 
+    // 3b. Podcast Archive & Transcripts
+    entries.push({ path: 'podcast/art-podcast-catalog.json', content: JSON.stringify(podcastEpisodes, null, 2) });
+    for (const ep of podcastEpisodes) {
+      const epTag = ep.episodeNumber ? `${safeSeg(ep.episodeNumber, 'ep')}-` : '';
+      const epTitle = safeSeg(ep.title || 'Episode');
+      const epMd = [
+        `# ${ep.episodeNumber ? `${ep.episodeNumber} · ` : ''}${ep.title || 'Untitled Episode'}${ep.hidden ? ' [HIDDEN]' : ''}`,
+        ep.subtitle ? `*${ep.subtitle}*` : '',
+        ep.host ? `- Host: ${ep.host}` : '',
+        ep.publishedAt ? `- Date: ${ep.publishedAt}` : '',
+        ep.audioUrl ? `- Audio: ${ep.audioUrl}` : '',
+        ep.coverUrl ? `- Cover: ${ep.coverUrl}` : '',
+        '',
+        ep.summary || '',
+        '',
+        '## Transcript',
+        '',
+        ep.transcriptRaw || ''
+      ].join('\n');
+      entries.push({ path: uniquePath(`podcast/episodes/${epTag}${epTitle}.md`), content: epMd });
+    }
+
     // 4. Profile, Mentors & Private Friends Circle
     entries.push({ path: 'profile/site-config.json', content: JSON.stringify(siteCfg, null, 2) });
     entries.push({ path: 'mentors/mentors-list.json', content: JSON.stringify(mentorsData, null, 2) });
@@ -2060,6 +2093,7 @@ async function handleImportSiteBackupFile(event) {
 
     let detectedNotes = null;
     let detectedArt = null;
+    let detectedPodcast = null;
     let detectedMoments = null;
     let detectedComments = null;
 
@@ -2071,6 +2105,10 @@ async function handleImportSiteBackupFile(event) {
         !Array.isArray(obj) && Array.isArray(obj.notes)
       ) {
         detectedNotes = { folders: Array.isArray(obj.folders) ? obj.folders : [], notes: obj.notes, sortOrder: obj.sortOrder || 'manual' };
+        return;
+      }
+      if (k.includes('art-podcast') || (Array.isArray(obj) && obj[0] && 'transcriptRaw' in obj[0])) {
+        if (Array.isArray(obj) && obj.length > 0) detectedPodcast = obj;
         return;
       }
       if (k.includes('art-music') || (Array.isArray(obj) && obj[0] && (obj[0].audioUrl || obj[0].audioKey))) {
@@ -2113,19 +2151,21 @@ async function handleImportSiteBackupFile(event) {
     const available = [];
     if (detectedNotes && detectedNotes.notes.length > 0) available.push(`Notes (${detectedNotes.notes.length})`);
     if (detectedArt && detectedArt.length > 0) available.push(`Art Vinyl (${detectedArt.length})`);
+    if (detectedPodcast && detectedPodcast.length > 0) available.push(`Podcast (${detectedPodcast.length})`);
     if (detectedMoments && detectedMoments.length > 0) available.push(`Moments (${detectedMoments.length}${detectedComments ? ` + ${detectedComments.length} comments` : ''})`);
 
     if (available.length === 0) {
-      throw new Error('No recognizable Notes, Art Vinyl, or Moments JSON found in file.');
+      throw new Error('No recognizable Notes, Art Vinyl, Podcast, or Moments JSON found in file.');
     }
 
     let doNotes = false;
     let doArt = false;
+    let doPodcast = false;
     let doMoments = false;
-    const sectionCount = (detectedNotes ? 1 : 0) + (detectedArt ? 1 : 0) + (detectedMoments ? 1 : 0);
+    const sectionCount = (detectedNotes ? 1 : 0) + (detectedArt ? 1 : 0) + (detectedPodcast ? 1 : 0) + (detectedMoments ? 1 : 0);
     if (sectionCount > 1) {
       const choice = prompt(
-        `Detected inside ${file.name}:\n• ${available.join('\n• ')}\n\nType what to restore:\n  1 = Notes only (replaces cloud vault)\n  2 = Art Vinyl only (replaces catalog)\n  3 = Missing Moments & Comments only (safe merge)\n  4 = All of the above`,
+        `Detected inside ${file.name}:\n• ${available.join('\n• ')}\n\nType what to restore:\n  1 = Notes only (replaces cloud vault)\n  2 = Art Vinyl only (replaces catalog)\n  3 = Missing Moments & Comments only (safe merge)\n  4 = All of the above\n  5 = Podcast only (replaces catalog)`,
         '4'
       );
       if (choice === null) {
@@ -2136,9 +2176,11 @@ async function handleImportSiteBackupFile(event) {
       if (c === '1') doNotes = Boolean(detectedNotes);
       else if (c === '2') doArt = Boolean(detectedArt);
       else if (c === '3') doMoments = Boolean(detectedMoments);
+      else if (c === '5') doPodcast = Boolean(detectedPodcast);
       else if (c === '4') {
         doNotes = Boolean(detectedNotes);
         doArt = Boolean(detectedArt);
+        doPodcast = Boolean(detectedPodcast);
         doMoments = Boolean(detectedMoments);
       } else {
         setRestoreStatus('Invalid choice — restore cancelled.');
@@ -2152,6 +2194,7 @@ async function handleImportSiteBackupFile(event) {
       }
       doNotes = Boolean(detectedNotes);
       doArt = Boolean(detectedArt);
+      doPodcast = Boolean(detectedPodcast);
       doMoments = Boolean(detectedMoments);
     }
 
@@ -2190,6 +2233,24 @@ async function handleImportSiteBackupFile(event) {
       if (typeof loadFeatureModule === 'function') await loadFeatureModule('art').catch(() => {});
       if (typeof fetchArtVinylCatalog === 'function') await fetchArtVinylCatalog(true);
       doneParts.push(`${detectedArt.length} tracks`);
+    }
+
+    if (doPodcast && detectedPodcast) {
+      setRestoreStatus(`Restoring ${detectedPodcast.length} podcast episode(s)...`);
+      const pRes = await fetch(`${R2_UPLOAD_ENDPOINT}/art-podcast`, {
+        method: 'PUT',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+          'X-Confirm-Bulk-Shrink': '1'
+        },
+        body: JSON.stringify(detectedPodcast)
+      });
+      const pJson = await pRes.json().catch(() => ({}));
+      if (!pRes.ok) throw new Error(pJson.error || `Podcast restore failed (${pRes.status})`);
+      if (typeof loadFeatureModule === 'function') await loadFeatureModule('art').catch(() => {});
+      if (typeof fetchArtPodcastCatalog === 'function') await fetchArtPodcastCatalog(true);
+      doneParts.push(`${detectedPodcast.length} podcast episodes`);
     }
 
     if (doMoments && detectedMoments) {
@@ -2889,5 +2950,15 @@ async function handleRestoreArtBackupFromSettings() {
   }
   if (typeof artRestoreCatalogFromCloudBackup === 'function') {
     await artRestoreCatalogFromCloudBackup();
+  }
+}
+
+async function handleRestorePodcastBackupFromSettings() {
+  if (!isAuthorAuthenticated) return;
+  if (typeof loadFeatureModule === 'function') {
+    await loadFeatureModule('art').catch(() => {});
+  }
+  if (typeof artRestorePodcastCatalogFromCloudBackup === 'function') {
+    await artRestorePodcastCatalogFromCloudBackup();
   }
 }

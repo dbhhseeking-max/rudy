@@ -60,6 +60,41 @@ let artReviewModalHideTimer = null;
 let artWheelSuppressClickUntil = 0;
 const artPreloadedCoverUrls = new Set();
 
+// Podcast & Shared Audio Kind State (shares #vinyl-audio-engine safely)
+let artActiveTab = 'music'; // 'music' | 'podcast'
+let activeAudioKind = 'music'; // 'music' | 'podcast'
+let artPodcastEpisodes = [];
+let hasFetchedPodcastCatalog = false;
+let artHasSyncedAdminPodcasts = false;
+let podcastFetchInFlight = false;
+let activePodcastId = null;
+let activePodcastDetailId = null;
+let podcastHiddenOnly = false;
+let podcastUploadDrawerOpen = false;
+let editingPodcastEpisodeId = null;
+let podcastOpenMenuId = null;
+let podcastPlaybackRate = 1.0;
+const PODCAST_RATES = [1, 1.25, 1.5, 2];
+const PODCAST_PROGRESS_KEY = 'rudy_podcast_progress_v1';
+let selectedPodcastAudioFile = null;
+let selectedPodcastCoverFile = null;
+let selectedEditPodcastCoverFile = null;
+let newPodcastHidden = false;
+let newPodcastLinkedNoteIds = [];
+let editPodcastLinkedNoteIds = [];
+let podcastNoteSearch = '';
+let podcastNotePickerOpen = false;
+let editPodcastNotePickerOpen = false;
+let podcastTranscriptAutoFollow = true;
+let podcastIgnoreScrollUntil = 0;
+let podcastActiveParaIdx = -1;
+let podcastLastProgressSaveMs = 0;
+let podcastChapterMenuOpen = false;
+let podcastDocClickBound = false;
+let podcastScrollListenerBound = false;
+let podcastCurrentCoverRgb = '10, 132, 255';
+let podcastPendingStartSec = null;
+
 function artPreloadNeighborCovers(visible, activeIdx) {
   if (!Array.isArray(visible) || visible.length <= 1) return;
   const total = visible.length;
@@ -590,6 +625,19 @@ function handleEditVinylCoverPick(event, trackId) {
 function syncArtMediaSession(track) {
   if (!('mediaSession' in navigator) || typeof MediaMetadata === 'undefined') return;
   try {
+    if (activeAudioKind === 'podcast' && activePodcastId) {
+      const ep = artPodcastEpisodes.find(e => String(e.id) === String(activePodcastId));
+      if (!ep) return;
+      const safeCover = sanitizeSafeMediaUrl(ep.coverUrl);
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: ep.title || 'Untitled Episode',
+        artist: ep.host || 'Rudy',
+        album: ep.subtitle || 'Podcast · StudyEnglishWith.me',
+        artwork: safeCover ? [{ src: safeCover }] : []
+      });
+      navigator.mediaSession.playbackState = isVinylPlaying ? 'playing' : 'paused';
+      return;
+    }
     if (!track) {
       navigator.mediaSession.metadata = null;
       return;
@@ -605,9 +653,8 @@ function syncArtMediaSession(track) {
   } catch (_e) {}
 }
 
-function ensureMediaSessionActionHandlers() {
-  if (mediaSessionHandlersBound || !('mediaSession' in navigator)) return;
-  mediaSessionHandlersBound = true;
+function syncMediaSessionHandlersForKind() {
+  if (!('mediaSession' in navigator)) return;
   const audio = document.getElementById('vinyl-audio-engine');
   try {
     navigator.mediaSession.setActionHandler('play', () => {
@@ -616,15 +663,34 @@ function ensureMediaSessionActionHandlers() {
     navigator.mediaSession.setActionHandler('pause', () => {
       if (isVinylPlaying) toggleVinylPlayPause();
     });
-    navigator.mediaSession.setActionHandler('previoustrack', () => playAdjacentVinyl(-1));
-    navigator.mediaSession.setActionHandler('nexttrack', () => playAdjacentVinyl(1));
     navigator.mediaSession.setActionHandler('seekto', (details) => {
       if (audio && Number.isFinite(details && details.seekTime) && Number.isFinite(audio.duration)) {
         audio.currentTime = Math.max(0, Math.min(audio.duration, details.seekTime));
         syncVinylProgressOnly(true);
       }
     });
+    if (activeAudioKind === 'podcast') {
+      navigator.mediaSession.setActionHandler('previoustrack', null);
+      navigator.mediaSession.setActionHandler('nexttrack', null);
+      navigator.mediaSession.setActionHandler('seekbackward', (details) => {
+        seekPodcastByDelta(-Math.abs((details && details.seekOffset) || 15));
+      });
+      navigator.mediaSession.setActionHandler('seekforward', (details) => {
+        seekPodcastByDelta(Math.abs((details && details.seekOffset) || 15));
+      });
+    } else {
+      navigator.mediaSession.setActionHandler('seekbackward', null);
+      navigator.mediaSession.setActionHandler('seekforward', null);
+      navigator.mediaSession.setActionHandler('previoustrack', () => playAdjacentVinyl(-1));
+      navigator.mediaSession.setActionHandler('nexttrack', () => playAdjacentVinyl(1));
+    }
   } catch (_e) {}
+}
+
+function ensureMediaSessionActionHandlers() {
+  if (!('mediaSession' in navigator)) return;
+  mediaSessionHandlersBound = true;
+  syncMediaSessionHandlersForKind();
 }
 
 /**
@@ -1065,6 +1131,20 @@ function buildArtHtml() {
   ) {
     fetchArtVinylCatalog(true);
   }
+  if (
+    !hasFetchedPodcastCatalog ||
+    (isAuthorAuthenticated && (!artHasSyncedAdminPodcasts || (typeof podcastNeedsAdminCatalogRefresh !== 'undefined' && podcastNeedsAdminCatalogRefresh)))
+  ) {
+    fetchArtPodcastCatalog(true);
+  }
+
+  if (artActiveTab === 'podcast') {
+    if (activePodcastDetailId) {
+      return buildPodcastDetailViewHtml(activePodcastDetailId);
+    }
+    return buildPodcastListViewHtml();
+  }
+
   const layoutMode = getEffectiveArtLayoutMode();
   const artMoodStats = getArtMoodStats();
   const moodDatalistHtml = artMoodStats.length > 0
@@ -1111,6 +1191,7 @@ function buildArtHtml() {
   const toolbarHtml = `
     <div class="art-toolbar">
       <div class="art-toolbar-group">
+        ${buildArtModeSegmentedHtml('music')}
         <button
           type="button"
           onclick="setArtMoodFilter('ALL')"
@@ -1724,6 +1805,14 @@ function artPlayFocusedTrack() {
 function initArtStageInteractions() {
   ensureArtDocClickListener();
   if (typeof syncMobileWheelScreenLock === 'function') syncMobileWheelScreenLock();
+  if (artActiveTab === 'podcast') {
+    if (activePodcastDetailId) {
+      initPodcastDetailInteractions();
+    } else {
+      ensurePodcastDocClickListener();
+    }
+    return;
+  }
   const mode = getEffectiveArtLayoutMode();
 
   const accentTrack = getArtTrackForRulerAccent();
@@ -2061,6 +2150,13 @@ function syncTopVinylDockForRoute() {
   if (!dock) return;
 
   const isOnArt = currentView === 'chapter' && activeBookId === 'art';
+  const isOnActivePodcastDetail =
+    isOnArt &&
+    artActiveTab === 'podcast' &&
+    Boolean(activePodcastDetailId) &&
+    activeAudioKind === 'podcast' &&
+    String(activePodcastDetailId) === String(activePodcastId);
+
   // Leaving Art -> auto-collapse player into compact bottom-left spinning orb; entering Art -> expand dock
   if (lastVinylDockRouteWasArt && !isOnArt && !isTopVinylCollapsed) {
     isTopVinylCollapsed = true;
@@ -2070,8 +2166,12 @@ function syncTopVinylDockForRoute() {
   }
   lastVinylDockRouteWasArt = isOnArt;
 
-  const shouldShow = isOnArt || isVinylPlaying;
+  const isOnPodcastList = isOnArt && artActiveTab === 'podcast' && !activePodcastDetailId;
+  const shouldShow = isOnActivePodcastDetail
+    ? false
+    : (isOnArt ? (activeAudioKind === 'podcast' ? isVinylPlaying || Boolean(activePodcastId) : !isOnPodcastList || isVinylPlaying) : isVinylPlaying);
   document.body.classList.toggle('has-top-vinyl-dock', Boolean(shouldShow));
+  dock.classList.toggle('is-podcast-mode', activeAudioKind === 'podcast');
 
   if (gotoArtBtn) {
     gotoArtBtn.classList.toggle('hidden', isOnArt);
@@ -2106,6 +2206,10 @@ function setTopVinylCollapsed(collapsed) {
 }
 
 function toggleTurntableSheet(open, fromPopstate = false) {
+  if (open && activeAudioKind === 'podcast' && activePodcastId) {
+    openPodcastEpisodeDetail(activePodcastId);
+    return;
+  }
   const prevOpen = isTurntableSheetOpen;
   isTurntableSheetOpen = Boolean(open);
   document.body.classList.toggle('has-turntable-sheet-open', isTurntableSheetOpen);
@@ -2250,6 +2354,47 @@ function syncTopCapsuleVisuals() {
   if (expandedEl) expandedEl.classList.toggle('hidden', isTopVinylCollapsed);
   if (collapsedEl) collapsedEl.classList.toggle('hidden', !isTopVinylCollapsed);
 
+  const dockEl = document.getElementById('top-vinyl-dock');
+  if (dockEl) dockEl.classList.toggle('is-podcast-mode', activeAudioKind === 'podcast');
+
+  if (activeAudioKind === 'podcast' && activePodcastId) {
+    const ep = artPodcastEpisodes.find(e => String(e.id) === String(activePodcastId)) || null;
+    document.querySelectorAll('.js-track-title').forEach(el => {
+      el.textContent = ep ? (ep.title || 'Untitled Episode') : 'Podcast';
+    });
+    const subEl = document.getElementById('top-pill-sub');
+    if (subEl) {
+      const rateLbl = `${podcastPlaybackRate % 1 === 0 ? podcastPlaybackRate : podcastPlaybackRate.toFixed(2).replace(/0$/, '')}×`;
+      subEl.textContent = isVinylPlaying ? `PODCAST · ${rateLbl}` : 'PODCAST · PAUSED';
+    }
+    const accent = sanitizeHexColor(ep && ep.accent, '#0a84ff');
+    const safeCoverUrl = sanitizeSafeMediaUrl(ep && ep.coverUrl);
+    const labelKey = `pod::${ep ? ep.id : 'none'}::${safeCoverUrl}::${accent}`;
+    const labelHtml = safeCoverUrl
+      ? `<img src="${escapeHtmlSafely(safeCoverUrl)}" alt="" class="w-full h-full object-cover" />`
+      : `<span class="w-full h-full block" style="background: linear-gradient(145deg, ${accent}, #111827);"></span>`;
+    document.querySelectorAll('.js-disc-label').forEach(el => {
+      if (el.dataset.renderedLabelKey !== labelKey) {
+        el.dataset.renderedLabelKey = labelKey;
+        el.innerHTML = labelHtml;
+      }
+    });
+    document.querySelectorAll('.js-spin-disc').forEach(el => el.classList.remove('is-spinning'));
+    document.querySelectorAll('.js-play-btn').forEach(el => {
+      el.innerHTML = getVinylPlaySvg(isVinylPlaying);
+    });
+    const orbDot = document.getElementById('top-orb-status-dot');
+    if (orbDot) {
+      orbDot.className = isVinylPlaying
+        ? 'w-2 h-2 rounded-full bg-[#0a84ff]'
+        : 'w-2 h-2 rounded-full bg-white/35';
+    }
+    syncVinylProgressOnly(true);
+    syncVinylSleepTimerUi();
+    syncArtMediaSession(null);
+    return;
+  }
+
   const track = artVinylTracks.find(t => t.id === activeVinylId) || artVinylTracks[0] || null;
   const isLoaded = Boolean(track && extractedVinylId === track.id);
 
@@ -2370,6 +2515,10 @@ function syncVinylProgressOnly(force = false) {
   if (barEl) barEl.value = pct.toFixed(1);
   if (curEl) curEl.textContent = formatVinylTime(cur);
   if (durEl) durEl.textContent = formatVinylTime(dur);
+
+  if (activeAudioKind === 'podcast' && activePodcastId) {
+    syncPodcastLiveUi(cur, dur, pct);
+  }
 }
 
 function hexToRgbTriplet(hex) {
@@ -2960,16 +3109,21 @@ function selectVinylTrack(trackId, autoPlay = true) {
   if (!track || !audio) return;
 
   // Clicking the already loaded record toggles Play/Pause
-  if (activeVinylId === trackId && extractedVinylId === trackId && audio.dataset.trackId === track.id && Boolean(audio.src)) {
+  if (activeAudioKind === 'music' && activeVinylId === trackId && extractedVinylId === trackId && audio.dataset.trackId === track.id && Boolean(audio.src)) {
     toggleVinylPlayPause();
     return;
   }
 
+  // Always switch cleanly back to Music mode & reset playbackRate to 1.0x
+  activeAudioKind = 'music';
+  podcastPendingStartSec = null;
+  audio.playbackRate = 1.0;
   activeVinylId = track.id;
   audio.muted = false;
   if (!Number.isFinite(audio.volume) || audio.volume <= 0) {
     audio.volume = 0.85;
   }
+  syncMediaSessionHandlersForKind();
 
   const engine = ensureCapsuleHaloEngine();
   const canTryCorsWebAudio = !webAudioDisabledForSession && !(engine && engine.useFallback);
@@ -3003,7 +3157,7 @@ function selectVinylTrack(trackId, autoPlay = true) {
   }
 
   // Return any previously loaded record sleeve back to shelf visually
-  if (currentView === 'chapter' && activeBookId === 'art') {
+  if (currentView === 'chapter' && activeBookId === 'art' && artActiveTab === 'music') {
     document.querySelectorAll('.vinyl-card').forEach(c => {
       if (c.getAttribute('data-vinyl-card') !== track.id) {
         c.classList.remove('is-in-player', 'is-playing', 'is-pulling', 'border-[#e4d4a7]/45', 'bg-[#e4d4a7]/[0.04]');
@@ -3017,10 +3171,27 @@ function selectVinylTrack(trackId, autoPlay = true) {
 
   syncTopCapsuleVisuals();
   syncArtShelfPlayingState();
+  syncPodcastPlayingUi();
 }
 
 function toggleVinylPlayPause() {
   const audio = document.getElementById('vinyl-audio-engine');
+  if (activeAudioKind === 'podcast' && activePodcastId) {
+    const ep = artPodcastEpisodes.find(e => String(e.id) === String(activePodcastId));
+    if (!audio || !ep) return;
+    if (audio.dataset.trackId !== `pod:${ep.id}` || !audio.src) {
+      selectPodcastEpisode(ep.id, true);
+      return;
+    }
+    if (audio.paused) {
+      audio.muted = false;
+      audio.playbackRate = podcastPlaybackRate;
+      audio.play().catch(err => console.warn('Podcast playback error:', err));
+    } else {
+      audio.pause();
+    }
+    return;
+  }
   const track = artVinylTracks.find(t => t.id === activeVinylId) || artVinylTracks[0];
   if (!audio || !track) return;
 
@@ -3031,6 +3202,7 @@ function toggleVinylPlayPause() {
 
   if (audio.paused) {
     audio.muted = false;
+    audio.playbackRate = 1.0;
     const engine = ensureCapsuleHaloEngine();
     if (engine && !webAudioDisabledForSession && !engine.useFallback) {
       engine.prepareContextOnUserGesture();
@@ -3042,6 +3214,10 @@ function toggleVinylPlayPause() {
 }
 
 function playAdjacentVinyl(direction) {
+  if (activeAudioKind === 'podcast') {
+    seekPodcastByDelta(direction < 0 ? -15 : 15);
+    return;
+  }
   if (artVinylTracks.length === 0) return;
   const visible = currentView === 'chapter' && activeBookId === 'art' ? getVisibleArtTracks() : artVinylTracks;
   const list = visible.length > 0 ? visible : artVinylTracks;
@@ -3343,17 +3519,19 @@ function bindVinylAudioEngineEvents() {
 
   audio.addEventListener('play', () => {
     isVinylPlaying = true;
+    audio.playbackRate = activeAudioKind === 'podcast' ? podcastPlaybackRate : 1.0;
     ensureMediaSessionActionHandlers();
     syncTopVinylDockForRoute();
     syncTopCapsuleVisuals();
     syncArtShelfPlayingState();
+    syncPodcastPlayingUi();
   });
 
   // Only attempt Web Audio spectrum binding once audio has actually started decoding & playing
   audio.addEventListener('playing', () => {
     isVinylPlaying = true;
     const engine = ensureCapsuleHaloEngine();
-    if (engine) {
+    if (engine && activeAudioKind === 'music') {
       engine.tryBindMediaSourceSafely();
     }
     syncTopCapsuleHaloState();
@@ -3363,6 +3541,7 @@ function bindVinylAudioEngineEvents() {
     isVinylPlaying = false;
     syncTopCapsuleVisuals();
     syncArtShelfPlayingState();
+    syncPodcastPlayingUi();
   });
 
   audio.addEventListener('timeupdate', () => {
@@ -3370,6 +3549,19 @@ function bindVinylAudioEngineEvents() {
   });
 
   audio.addEventListener('loadedmetadata', () => {
+    if (activeAudioKind === 'podcast') {
+      audio.playbackRate = podcastPlaybackRate;
+      if (podcastPendingStartSec !== null && Number.isFinite(podcastPendingStartSec) && Number.isFinite(audio.duration)) {
+        const clamped = Math.max(0, Math.min(Math.max(0, audio.duration - 1), podcastPendingStartSec));
+        podcastPendingStartSec = null;
+        try { audio.currentTime = clamped; } catch (_e) {}
+      }
+      if (activePodcastId && Number.isFinite(audio.duration) && audio.duration > 0) {
+        savePodcastProgressLocal(activePodcastId, audio.currentTime || 0, audio.duration);
+      }
+    } else {
+      audio.playbackRate = 1.0;
+    }
     syncVinylProgressOnly(true);
   });
 
@@ -3379,6 +3571,17 @@ function bindVinylAudioEngineEvents() {
       isVinylPlaying = false;
       syncTopCapsuleVisuals();
       syncArtShelfPlayingState();
+      syncPodcastPlayingUi();
+      return;
+    }
+    if (activeAudioKind === 'podcast') {
+      if (activePodcastId && Number.isFinite(audio.duration) && audio.duration > 0) {
+        savePodcastProgressLocal(activePodcastId, audio.duration, audio.duration);
+      }
+      isVinylPlaying = false;
+      syncTopCapsuleVisuals();
+      syncArtShelfPlayingState();
+      syncPodcastPlayingUi();
       return;
     }
     if (vinylLoopMode === 'one') {
@@ -3770,7 +3973,11 @@ function syncTopCapsuleHaloState() {
   if (!engine) return;
   const dock = document.getElementById('top-vinyl-dock');
   const dockVisible = dock && !dock.classList.contains('hidden');
-  const isOnArt = currentView === 'chapter' && activeBookId === 'art';
+  if (activeAudioKind === 'podcast') {
+    engine.stop();
+    return;
+  }
+  const isOnArt = currentView === 'chapter' && activeBookId === 'art' && artActiveTab === 'music';
   if (isVinylPlaying && (dockVisible || isOnArt)) {
     const targetCanvas = dockVisible
       ? document.getElementById(isTopVinylCollapsed ? 'top-orb-halo-canvas' : 'top-capsule-halo-canvas')
@@ -3779,4 +3986,1847 @@ function syncTopCapsuleHaloState() {
     return;
   }
   engine.stop();
+}
+
+
+/* ==========================================================================
+   ART PODCAST & TRANSCRIPT ENGINE (MATCHES iOS GLASS MOCKUPS 1–4)
+   - Separate R2 catalog: art-podcast-catalog.json (+ 3 rolling snapshots)
+   - Shares #vinyl-audio-engine safely (auto resets playbackRate on Music)
+   - Zero-seed empty state & Admin-Verified Fetch-Before-Write铁闸
+   - Transcript supports [MM:SS], ## Chapter Title [MM:SS], Speaker:, .srt/.vtt
+   ========================================================================== */
+
+function getPodcastProgressMap() {
+  try {
+    const raw = localStorage.getItem(PODCAST_PROGRESS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch (_e) {
+    return {};
+  }
+}
+
+function getPodcastSavedProgress(epId) {
+  if (!epId) return { time: 0, duration: 0 };
+  const map = getPodcastProgressMap();
+  const entry = map[String(epId)];
+  if (!entry || typeof entry !== 'object') return { time: 0, duration: 0 };
+  return {
+    time: Number.isFinite(Number(entry.time)) ? Math.max(0, Number(entry.time)) : 0,
+    duration: Number.isFinite(Number(entry.duration)) ? Math.max(0, Number(entry.duration)) : 0
+  };
+}
+
+function savePodcastProgressLocal(epId, timeSec, durationSec) {
+  if (!epId) return;
+  try {
+    const map = getPodcastProgressMap();
+    const cleanTime = Number.isFinite(Number(timeSec)) ? Math.max(0, Number(timeSec)) : 0;
+    const prev = map[String(epId)] || {};
+    const cleanDur = Number.isFinite(Number(durationSec)) && Number(durationSec) > 0
+      ? Number(durationSec)
+      : (Number(prev.duration) || 0);
+    map[String(epId)] = {
+      time: Math.round(cleanTime * 10) / 10,
+      duration: Math.round(cleanDur * 10) / 10,
+      updatedAt: Date.now()
+    };
+    localStorage.setItem(PODCAST_PROGRESS_KEY, JSON.stringify(map));
+  } catch (_e) {}
+}
+
+function formatPodcastTimestamp(sec) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  const hrs = Math.floor(s / 3600);
+  const mins = Math.floor((s % 3600) / 60);
+  const rem = s % 60;
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+  }
+  return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
+}
+
+function formatPodcastDateShort(rawDate) {
+  const str = String(rawDate || '').trim();
+  if (!str) return '';
+  const m = str.match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (m) {
+    const months = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC'];
+    const mo = months[Math.max(0, Math.min(11, parseInt(m[2], 10) - 1))];
+    return `${mo} ${m[3]}, ${m[1]}`;
+  }
+  return str.toUpperCase();
+}
+
+function formatPodcastDurationMin(durationSec) {
+  const s = Math.max(0, Math.round(Number(durationSec) || 0));
+  if (!s) return '';
+  const mins = Math.max(1, Math.round(s / 60));
+  return `${mins} MIN`;
+}
+
+function parseTimestampToSeconds(rawTs) {
+  const clean = String(rawTs || '').trim().replace(/[[\]()]/g, '').replace(',', '.');
+  if (!clean) return null;
+  if (/^\d+(\.\d+)?$/.test(clean)) return Math.max(0, Number(clean));
+  const parts = clean.split(':').map(p => Number(p.trim()));
+  if (parts.some(n => !Number.isFinite(n) || n < 0)) return null;
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  return null;
+}
+
+function getVisiblePodcastEpisodes() {
+  if (!Array.isArray(artPodcastEpisodes) || artPodcastEpisodes.length === 0) return [];
+  const base = isAuthorAuthenticated
+    ? artPodcastEpisodes.slice()
+    : artPodcastEpisodes.filter(ep => ep && !ep.hidden);
+  if (isAuthorAuthenticated && podcastHiddenOnly) {
+    return base.filter(ep => Boolean(ep && ep.hidden));
+  }
+  return base;
+}
+
+function getPodcastEpisodeById(epId) {
+  if (!epId || !Array.isArray(artPodcastEpisodes)) return null;
+  return artPodcastEpisodes.find(e => e && String(e.id) === String(epId)) || null;
+}
+
+function parsePodcastTranscript(rawText) {
+  const source = String(rawText || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  if (!source.trim()) return { chapters: [], paragraphs: [] };
+
+  const lines = source.split('\n');
+  const chapters = [];
+  const paragraphs = [];
+  let currentChapterIdx = -1;
+  let lastSpeaker = '';
+
+  const flushParagraph = (bufLines, explicitTs, explicitSpeaker) => {
+    const joined = bufLines.join(' ').replace(/\s+/g, ' ').trim();
+    if (!joined) return;
+    const spk = explicitSpeaker || '';
+    const showSpeaker = Boolean(spk && spk.toLowerCase() !== lastSpeaker.toLowerCase());
+    if (spk) lastSpeaker = spk;
+    paragraphs.push({
+      index: paragraphs.length,
+      time: explicitTs !== null && Number.isFinite(explicitTs) ? explicitTs : null,
+      speaker: spk,
+      showSpeaker,
+      text: joined,
+      chapterIdx: currentChapterIdx
+    });
+  };
+
+  let curLines = [];
+  let curTs = null;
+  let curSpeaker = '';
+
+  const commitCur = () => {
+    if (curLines.length > 0) {
+      flushParagraph(curLines, curTs, curSpeaker);
+      curLines = [];
+      curTs = null;
+      curSpeaker = '';
+    }
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i];
+    const line = rawLine.trim();
+    if (!line) {
+      commitCur();
+      continue;
+    }
+
+    // Chapter heading: ## Title [MM:SS] or ## MM:SS Title
+    const chMatch = line.match(/^#{1,3}\s+(.+)$/);
+    if (chMatch) {
+      commitCur();
+      let chTitle = chMatch[1].trim();
+      let chTime = null;
+      const tailTs = chTitle.match(/\s*[\[(]?(\d{1,2}:\d{2}(?::\d{2})?)[\])]?\s*$/);
+      const headTs = chTitle.match(/^[\[(]?(\d{1,2}:\d{2}(?::\d{2})?)[\])]?\s+(.+)$/);
+      if (headTs) {
+        chTime = parseTimestampToSeconds(headTs[1]);
+        chTitle = headTs[2].trim();
+      } else if (tailTs) {
+        chTime = parseTimestampToSeconds(tailTs[1]);
+        chTitle = chTitle.slice(0, tailTs.index).trim();
+      }
+      currentChapterIdx = chapters.length;
+      chapters.push({
+        index: currentChapterIdx,
+        title: chTitle || `Chapter ${currentChapterIdx + 1}`,
+        time: chTime,
+        firstParaIndex: paragraphs.length
+      });
+      continue;
+    }
+
+    // Timestamped line: [01:23] Speaker: text  OR  01:23 Speaker: text  OR  [01:23] text
+    const tsMatch = line.match(/^[\[(]?(\d{1,2}:\d{2}(?::\d{2})?(?:[.,]\d{1,3})?)[\])]?(?:\s+|[-–—]\s*)(.*)$/);
+    if (tsMatch) {
+      commitCur();
+      curTs = parseTimestampToSeconds(tsMatch[1]);
+      let rest = (tsMatch[2] || '').trim();
+      const spkMatch = rest.match(/^([A-Za-z\u4e00-\u9fa5][A-Za-z0-9\u4e00-\u9fa5 .&'-]{0,24})[:：]\s+(.+)$/);
+      if (spkMatch && !/^(https?|chapter|episode|ep)$/i.test(spkMatch[1].trim())) {
+        curSpeaker = spkMatch[1].trim();
+        rest = spkMatch[2].trim();
+      }
+      if (rest) curLines.push(rest);
+      continue;
+    }
+
+    // Plain speaker-prefixed line without timestamp starting a new paragraph
+    if (curLines.length === 0) {
+      const spkMatch = line.match(/^([A-Za-z\u4e00-\u9fa5][A-Za-z0-9\u4e00-\u9fa5 .&'-]{0,24})[:：]\s+(.+)$/);
+      if (spkMatch && !/^(https?|chapter|episode|ep)$/i.test(spkMatch[1].trim())) {
+        curSpeaker = spkMatch[1].trim();
+        curLines.push(spkMatch[2].trim());
+        continue;
+      }
+    }
+    curLines.push(line);
+  }
+  commitCur();
+
+  // Fill chapter timestamps from their first timestamped paragraph if missing
+  for (const ch of chapters) {
+    if (ch.time === null) {
+      const p = paragraphs.find(item => item.chapterIdx === ch.index && item.time !== null);
+      if (p) ch.time = p.time;
+    }
+  }
+  return { chapters, paragraphs };
+}
+
+function parseSubtitleFileToTranscript(rawContent, fileName = '') {
+  const lower = String(fileName || '').toLowerCase();
+  const text = String(rawContent || '').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  const isVtt = lower.endsWith('.vtt') || /^WEBVTT/i.test(text.trim());
+  const isSrt = lower.endsWith('.srt') || /\d{2}:\d{2}:\d{2},\d{3}\s*-->/.test(text);
+
+  if (!isVtt && !isSrt) {
+    return text.trim();
+  }
+
+  const blocks = text.split(/\n{2,}/);
+  const cues = [];
+  for (const block of blocks) {
+    const lines = block.split('\n').map(l => l.trim()).filter(Boolean);
+    if (!lines.length) continue;
+    if (/^(WEBVTT|NOTE|STYLE|REGION)\b/i.test(lines[0])) continue;
+    const arrowIdx = lines.findIndex(l => l.includes('-->'));
+    if (arrowIdx === -1) continue;
+    const timeLine = lines[arrowIdx];
+    const startRaw = timeLine.split('-->')[0].trim();
+    const startSec = parseTimestampToSeconds(startRaw);
+    if (startSec === null) continue;
+    const bodyText = lines
+      .slice(arrowIdx + 1)
+      .join(' ')
+      .replace(/<[^>]+>/g, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!bodyText) continue;
+    cues.push(`[${formatPodcastTimestamp(startSec)}] ${bodyText}`);
+  }
+  return cues.join('\n');
+}
+
+function mergeShortTranscriptLines(rawText) {
+  const parsed = parsePodcastTranscript(rawText);
+  if (!parsed.paragraphs.length) return rawText;
+
+  const out = [];
+  const emittedChapters = new Set();
+  let bucket = [];
+  let bucketStartTs = null;
+  let bucketSpeaker = '';
+  let bucketSentenceCount = 0;
+
+  const flushBucket = () => {
+    if (!bucket.length) return;
+    const text = bucket.join(' ').replace(/\s+/g, ' ').trim();
+    const prefix = bucketStartTs !== null ? `[${formatPodcastTimestamp(bucketStartTs)}] ` : '';
+    const spk = bucketSpeaker ? `${bucketSpeaker}: ` : '';
+    out.push(`${prefix}${spk}${text}`);
+    bucket = [];
+    bucketStartTs = null;
+    bucketSpeaker = '';
+    bucketSentenceCount = 0;
+  };
+
+  for (const p of parsed.paragraphs) {
+    if (p.chapterIdx >= 0 && !emittedChapters.has(p.chapterIdx)) {
+      flushBucket();
+      emittedChapters.add(p.chapterIdx);
+      const ch = parsed.chapters[p.chapterIdx];
+      if (ch) {
+        const chTs = ch.time !== null ? ` [${formatPodcastTimestamp(ch.time)}]` : '';
+        out.push(`${out.length ? '\n' : ''}## ${ch.title}${chTs}\n`);
+      }
+    }
+
+    const speakerChanged = p.speaker && p.speaker.toLowerCase() !== bucketSpeaker.toLowerCase();
+    const timeGap = bucketStartTs !== null && p.time !== null && (p.time - bucketStartTs) > 48;
+    if (bucket.length > 0 && (speakerChanged || timeGap || bucketSentenceCount >= 4)) {
+      flushBucket();
+    }
+
+    if (bucket.length === 0) {
+      bucketStartTs = p.time;
+      bucketSpeaker = p.speaker || '';
+    }
+    bucket.push(p.text);
+    const sentences = (p.text.match(/[.!?。！？]+(?:\s|$)/g) || []).length;
+    bucketSentenceCount += Math.max(1, sentences);
+    if (bucket.join(' ').length >= 260) {
+      flushBucket();
+    }
+  }
+  flushBucket();
+  return out.join('\n\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+function handlePodcastSubtitleImport(event, textareaId, statusId) {
+  const file = event && event.target && event.target.files ? event.target.files[0] : null;
+  if (event && event.target) event.target.value = '';
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    const converted = parseSubtitleFileToTranscript(String(reader.result || ''), file.name);
+    const ta = document.getElementById(textareaId);
+    if (ta) ta.value = converted;
+    const st = statusId ? document.getElementById(statusId) : null;
+    if (st) {
+      const count = converted ? converted.split('\n').filter(Boolean).length : 0;
+      st.textContent = `Imported ${file.name} (${count} line${count === 1 ? '' : 's'}). Click "Merge Paragraphs" for clean reading blocks.`;
+      st.className = 'pod-form-status is-ok';
+      st.classList.remove('hidden');
+    }
+  };
+  reader.readAsText(file);
+}
+
+function mergePodcastTranscriptInTextarea(textareaId, statusId) {
+  const ta = document.getElementById(textareaId);
+  if (!ta || !ta.value.trim()) return;
+  const merged = mergeShortTranscriptLines(ta.value);
+  ta.value = merged;
+  const st = statusId ? document.getElementById(statusId) : null;
+  if (st) {
+    const paraCount = merged.split(/\n{2,}/).filter(s => s.trim() && !s.trim().startsWith('#')).length;
+    st.textContent = `Merged into ${paraCount} reading paragraph${paraCount === 1 ? '' : 's'}.`;
+    st.className = 'pod-form-status is-ok';
+    st.classList.remove('hidden');
+  }
+}
+
+/* ========================================================================
+   CLOUDFLARE R2 PODCAST FETCH / SAVE / BACKUP RESTORE (3 ROLLING SLOTS)
+   ======================================================================== */
+async function fetchArtPodcastCatalog(force = false) {
+  if (podcastFetchInFlight && !force) return;
+  podcastFetchInFlight = true;
+  hasFetchedPodcastCatalog = true;
+  try {
+    const token = typeof getAuthorAccessTokenSafe === 'function' ? await getAuthorAccessTokenSafe() : '';
+    const res = await fetch(`${R2_UPLOAD_ENDPOINT}/art-podcast`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      cache: 'no-store'
+    });
+    if (!res.ok) {
+      hasFetchedPodcastCatalog = false;
+      return;
+    }
+    const data = await res.json();
+    if (Array.isArray(data)) {
+      if (token) {
+        artHasSyncedAdminPodcasts = true;
+        if (typeof podcastNeedsAdminCatalogRefresh !== 'undefined') {
+          podcastNeedsAdminCatalogRefresh = false;
+        }
+      } else {
+        artHasSyncedAdminPodcasts = false;
+      }
+      artPodcastEpisodes = isAuthorAuthenticated ? data : data.filter(ep => ep && !ep.hidden);
+      if (activePodcastId && !artPodcastEpisodes.some(ep => ep && String(ep.id) === String(activePodcastId))) {
+        activePodcastId = null;
+      }
+      if (currentView === 'chapter' && activeBookId === 'art' && artActiveTab === 'podcast') {
+        renderChapterContent('art');
+        setTimeout(() => syncButterflyToCloseButton(false), 60);
+      } else {
+        if (typeof refreshMomentLinkedTrackSlots === 'function') refreshMomentLinkedTrackSlots();
+        if (typeof refreshNotePodcastSlots === 'function') refreshNotePodcastSlots();
+        if (typeof syncFolioDockRail === 'function') syncFolioDockRail();
+      }
+    }
+  } catch (err) {
+    hasFetchedPodcastCatalog = false;
+    console.warn('Podcast catalog sync skipped:', err);
+  } finally {
+    podcastFetchInFlight = false;
+  }
+}
+
+async function saveArtPodcastCatalogToR2(updatedEpisodes, opts = {}) {
+  const client = ensureSupabaseClient();
+  if (!client || !isAuthorAuthenticated) {
+    throw new Error('Author login required.');
+  }
+  if (!opts.forceOverwrite && !artHasSyncedAdminPodcasts) {
+    fetchArtPodcastCatalog(true);
+    throw new Error('Cloud podcast catalog is still syncing your Admin session — please click Save again in 1 second.');
+  }
+  const { data: sessionData } = await client.auth.getSession();
+  const accessToken = sessionData && sessionData.session ? sessionData.session.access_token : '';
+
+  const headers = {
+    'Authorization': `Bearer ${accessToken}`,
+    'Content-Type': 'application/json'
+  };
+  if (opts.forceOverwrite) {
+    headers['X-Confirm-Bulk-Shrink'] = '1';
+  }
+
+  const res = await fetch(`${R2_UPLOAD_ENDPOINT}/art-podcast`, {
+    method: 'PUT',
+    headers,
+    body: JSON.stringify(updatedEpisodes)
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(json.error || `Podcast save failed (${res.status})`);
+  }
+  return json;
+}
+
+async function artRestorePodcastCatalogFromCloudBackup() {
+  if (!isAuthorAuthenticated) return;
+  const token = typeof getAuthorAccessTokenSafe === 'function' ? await getAuthorAccessTokenSafe() : '';
+  if (!token) {
+    alert('Please sign in as Admin first.');
+    return;
+  }
+  try {
+    const checkRes = await fetch(`${R2_UPLOAD_ENDPOINT}/art-podcast-backup`, {
+      headers: { Authorization: `Bearer ${token}` },
+      cache: 'no-store'
+    });
+    const info = await checkRes.json().catch(() => ({}));
+    if (!checkRes.ok || !info.ok) {
+      alert(`Podcast backup check failed: ${info.error || 'Deploy latest worker.js first'}`);
+      return;
+    }
+    const slots = Array.isArray(info.slots) ? info.slots : [];
+    if (!info.exists || slots.length === 0) {
+      alert('No previous Podcast snapshot was found in R2 yet.');
+      return;
+    }
+
+    let chosenSlot = slots[0].slot;
+    if (slots.length > 1) {
+      const lines = slots.map(s => {
+        const ts = s.uploadedAt ? new Date(s.uploadedAt).toLocaleString() : 'Unknown time';
+        const sample = Array.isArray(s.sampleTitles) && s.sampleTitles.length ? s.sampleTitles.slice(0, 3).join(', ') : '';
+        return `${s.slot}. [${ts}] ${s.episodeCount} episode(s) — ${sample}`;
+      }).join('\n');
+      const rawPick = prompt(`Found ${slots.length} Podcast snapshot(s) in R2:\n\n${lines}\n\nEnter snapshot number to restore (default ${slots[0].slot}):`, String(slots[0].slot));
+      if (rawPick === null) return;
+      const num = Number(rawPick.trim());
+      if (slots.some(s => s.slot === num)) {
+        chosenSlot = num;
+      } else {
+        alert('Invalid snapshot number.');
+        return;
+      }
+    } else {
+      const s = slots[0];
+      const ts = s.uploadedAt ? new Date(s.uploadedAt).toLocaleString() : 'Unknown time';
+      const preview = Array.isArray(s.sampleTitles) ? s.sampleTitles.map(t => `• ${t}`).join('\n') : '';
+      if (!confirm(`Found ${s.episodeCount} episode(s) in previous Podcast R2 backup (${ts}):\n\n${preview}\n\nRestore now?`)) return;
+    }
+
+    const restoreRes = await fetch(`${R2_UPLOAD_ENDPOINT}/art-podcast-restore`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({ slot: chosenSlot })
+    });
+    const restored = await restoreRes.json().catch(() => ({}));
+    if (!restoreRes.ok || !restored.ok || !Array.isArray(restored.episodes)) {
+      alert(`Podcast restore failed: ${restored.error || 'Unknown error'}`);
+      return;
+    }
+    artPodcastEpisodes = restored.episodes;
+    hasFetchedPodcastCatalog = true;
+    artHasSyncedAdminPodcasts = true;
+    if (typeof podcastNeedsAdminCatalogRefresh !== 'undefined') podcastNeedsAdminCatalogRefresh = false;
+    if (currentView === 'chapter' && activeBookId === 'art' && artActiveTab === 'podcast') {
+      renderChapterContent('art');
+    }
+    if (typeof refreshMomentLinkedTrackSlots === 'function') refreshMomentLinkedTrackSlots();
+    if (typeof refreshNotePodcastSlots === 'function') refreshNotePodcastSlots();
+    alert(`✓ Restored ${restored.restoredCount} podcast episode(s) from R2 snapshot #${restored.slot || chosenSlot}!`);
+  } catch (err) {
+    alert(`Podcast restore error: ${err.message || err}`);
+  }
+}
+
+/* ========================================================================
+   SHARED AUDIO PLAYBACK CONTROLS FOR PODCAST
+   ======================================================================== */
+function selectPodcastEpisode(epId, autoPlay = true, startSec = null) {
+  const ep = getPodcastEpisodeById(epId);
+  const audio = document.getElementById('vinyl-audio-engine');
+  if (!ep || !audio) return;
+  if (ep.hidden && !isAuthorAuthenticated) return;
+
+  const isSameEpisode =
+    activeAudioKind === 'podcast' &&
+    String(activePodcastId) === String(ep.id) &&
+    audio.dataset.trackId === `pod:${ep.id}` &&
+    Boolean(audio.src);
+
+  if (isSameEpisode && startSec === null) {
+    toggleVinylPlayPause();
+    return;
+  }
+
+  activeAudioKind = 'podcast';
+  activePodcastId = ep.id;
+  extractedVinylId = null;
+  audio.muted = false;
+  if (!Number.isFinite(audio.volume) || audio.volume <= 0) {
+    audio.volume = 0.85;
+  }
+  audio.playbackRate = podcastPlaybackRate;
+  syncMediaSessionHandlersForKind();
+
+  const saved = getPodcastSavedProgress(ep.id);
+  const desiredSeek = (startSec !== null && Number.isFinite(Number(startSec)))
+    ? Math.max(0, Number(startSec))
+    : (saved.time > 3 && (!saved.duration || saved.time < saved.duration - 8) ? saved.time : 0);
+
+  if (isSameEpisode) {
+    try {
+      audio.currentTime = desiredSeek;
+    } catch (_e) {}
+    if (autoPlay) {
+      audio.playbackRate = podcastPlaybackRate;
+      audio.play().catch(err => console.warn('Podcast playback awaiting interaction:', err));
+    }
+    syncVinylProgressOnly(true);
+    syncTopCapsuleVisuals();
+    syncPodcastPlayingUi();
+    return;
+  }
+
+  const safeAudioUrl = sanitizeSafeMediaUrl(ep.audioUrl);
+  if (!safeAudioUrl) return;
+
+  podcastPendingStartSec = desiredSeek > 0 ? desiredSeek : null;
+  audio.dataset.trackId = `pod:${ep.id}`;
+  audio.dataset.rawUrl = safeAudioUrl;
+  delete audio.dataset.corsFallbackFor;
+  // Direct streaming avoids any WebKit/CORS silence bug on long podcast MP3 files
+  audio.removeAttribute('crossorigin');
+  audio.crossOrigin = null;
+  audio.src = safeAudioUrl;
+
+  if (autoPlay) {
+    audio.play().catch(err => console.warn('Podcast playback awaiting interaction:', err));
+  }
+
+  syncTopVinylDockForRoute();
+  syncTopCapsuleVisuals();
+  syncArtShelfPlayingState();
+  syncPodcastPlayingUi();
+}
+
+function seekPodcastByDelta(deltaSec) {
+  const audio = document.getElementById('vinyl-audio-engine');
+  if (!audio || activeAudioKind !== 'podcast' || !activePodcastId) return;
+  const cur = Number.isFinite(audio.currentTime) ? audio.currentTime : 0;
+  const dur = Number.isFinite(audio.duration) ? audio.duration : 0;
+  const next = dur > 0 ? Math.max(0, Math.min(dur, cur + deltaSec)) : Math.max(0, cur + deltaSec);
+  try { audio.currentTime = next; } catch (_e) {}
+  savePodcastProgressLocal(activePodcastId, next, dur);
+  syncVinylProgressOnly(true);
+}
+
+function seekPodcastToTime(sec, epIdOverride = null) {
+  const targetEpId = epIdOverride || activePodcastDetailId || activePodcastId;
+  if (!targetEpId) return;
+  const cleanSec = Math.max(0, Number(sec) || 0);
+  podcastTranscriptAutoFollow = true;
+  if (activeAudioKind === 'podcast' && String(activePodcastId) === String(targetEpId)) {
+    const audio = document.getElementById('vinyl-audio-engine');
+    if (audio && audio.dataset.trackId === `pod:${targetEpId}` && audio.src) {
+      try { audio.currentTime = cleanSec; } catch (_e) {}
+      if (audio.paused) {
+        audio.playbackRate = podcastPlaybackRate;
+        audio.play().catch(() => {});
+      }
+      savePodcastProgressLocal(targetEpId, cleanSec, audio.duration);
+      syncVinylProgressOnly(true);
+      syncPodcastTranscriptHighlight(cleanSec, true);
+      return;
+    }
+  }
+  selectPodcastEpisode(targetEpId, true, cleanSec);
+}
+
+function seekPodcastByPercent(pctVal) {
+  const audio = document.getElementById('vinyl-audio-engine');
+  const epId = activePodcastDetailId || activePodcastId;
+  if (!audio || !epId) return;
+  if (activeAudioKind !== 'podcast' || String(activePodcastId) !== String(epId) || !Number.isFinite(audio.duration) || audio.duration <= 0) {
+    const ep = getPodcastEpisodeById(epId);
+    const estDur = (ep && ep.durationSec) || 0;
+    if (estDur > 0) {
+      seekPodcastToTime((parseFloat(pctVal) / 100) * estDur, epId);
+    }
+    return;
+  }
+  const nextTime = (parseFloat(pctVal) / 100) * audio.duration;
+  try { audio.currentTime = nextTime; } catch (_e) {}
+  savePodcastProgressLocal(epId, nextTime, audio.duration);
+  syncVinylProgressOnly(true);
+  syncPodcastTranscriptHighlight(nextTime, false);
+}
+
+function cyclePodcastPlaybackRate() {
+  const idx = PODCAST_RATES.indexOf(podcastPlaybackRate);
+  podcastPlaybackRate = PODCAST_RATES[(idx + 1) % PODCAST_RATES.length];
+  const audio = document.getElementById('vinyl-audio-engine');
+  if (audio && activeAudioKind === 'podcast') {
+    audio.playbackRate = podcastPlaybackRate;
+  }
+  const rateLbl = `${podcastPlaybackRate % 1 === 0 ? podcastPlaybackRate : podcastPlaybackRate.toFixed(2).replace(/0$/, '')}×`;
+  document.querySelectorAll('.js-pod-rate-btn').forEach(btn => {
+    btn.textContent = rateLbl;
+  });
+  syncTopCapsuleVisuals();
+}
+
+function syncPodcastPlayingUi() {
+  const epCards = document.querySelectorAll('[data-pod-card-id]');
+  epCards.forEach(card => {
+    const id = card.getAttribute('data-pod-card-id');
+    const isPlayingThis = activeAudioKind === 'podcast' && isVinylPlaying && String(activePodcastId) === String(id);
+    card.classList.toggle('is-playing', isPlayingThis);
+    const btn = card.querySelector('.js-pod-card-playbtn');
+    if (btn) {
+      btn.classList.toggle('is-playing', isPlayingThis);
+      btn.innerHTML = getVinylPlaySvg(isPlayingThis);
+      btn.setAttribute('aria-label', isPlayingThis ? 'Pause episode' : 'Play episode');
+    }
+  });
+
+  if (activePodcastDetailId) {
+    const isDetailPlaying = activeAudioKind === 'podcast' && isVinylPlaying && String(activePodcastId) === String(activePodcastDetailId);
+    const detailBtn = document.getElementById('pod-detail-play-btn');
+    if (detailBtn) {
+      detailBtn.classList.toggle('is-playing', isDetailPlaying);
+      detailBtn.innerHTML = getVinylPlaySvg(isDetailPlaying);
+      detailBtn.setAttribute('aria-label', isDetailPlaying ? 'Pause' : 'Play');
+    }
+    const card = document.getElementById('pod-player-card');
+    if (card) card.classList.toggle('is-playing', isDetailPlaying);
+  }
+
+  if (typeof refreshMomentLinkedTrackSlots === 'function') refreshMomentLinkedTrackSlots();
+  if (typeof refreshNotePodcastSlots === 'function') refreshNotePodcastSlots();
+}
+
+function syncPodcastLiveUi(curSec, durSec, pct) {
+  const now = performance.now();
+  if (activePodcastId && durSec > 0 && now - podcastLastProgressSaveMs > 2500) {
+    podcastLastProgressSaveMs = now;
+    savePodcastProgressLocal(activePodcastId, curSec, durSec);
+  }
+
+  // Update progress bar on Episode List card
+  const listCard = document.querySelector(`[data-pod-card-id="${CSS.escape ? CSS.escape(String(activePodcastId)) : activePodcastId}"]`);
+  if (listCard) {
+    const fill = listCard.querySelector('.pod-card-progress-fill');
+    if (fill) {
+      fill.style.width = `${pct.toFixed(1)}%`;
+      fill.parentElement.classList.toggle('hidden', pct <= 0.2);
+    }
+  }
+
+  if (!activePodcastDetailId || String(activePodcastDetailId) !== String(activePodcastId)) return;
+
+  const scrub = document.getElementById('pod-detail-scrubber');
+  if (scrub) {
+    scrub.value = pct.toFixed(2);
+    scrub.style.setProperty('--pod-pct', `${pct.toFixed(2)}%`);
+  }
+  const elap = document.getElementById('pod-detail-elapsed');
+  const rem = document.getElementById('pod-detail-remaining');
+  if (elap) elap.textContent = formatPodcastTimestamp(curSec);
+  if (rem) rem.textContent = durSec > 0 ? `-${formatPodcastTimestamp(Math.max(0, durSec - curSec))}` : '-00:00';
+
+  const ep = getPodcastEpisodeById(activePodcastDetailId);
+  if (ep && ep.transcriptRaw) {
+    syncPodcastTranscriptHighlight(curSec, false);
+  }
+}
+
+function syncPodcastTranscriptHighlight(curSec, forceScroll = false) {
+  const container = document.getElementById('pod-transcript-list');
+  if (!container) return;
+  const rows = container.querySelectorAll('.pod-para-row[data-para-time]');
+  if (!rows.length) return;
+
+  let activeIdx = -1;
+  for (let i = 0; i < rows.length; i++) {
+    const rawT = rows[i].getAttribute('data-para-time');
+    if (rawT === '' || rawT === null) continue;
+    const t = Number(rawT);
+    if (Number.isFinite(t) && t <= curSec + 0.35) {
+      activeIdx = i;
+    } else if (t > curSec + 0.35) {
+      break;
+    }
+  }
+
+  if (activeIdx === podcastActiveParaIdx && !forceScroll) return;
+  podcastActiveParaIdx = activeIdx;
+
+  rows.forEach((row, idx) => {
+    const isAct = idx === activeIdx;
+    row.classList.toggle('is-active', isAct);
+    row.setAttribute('aria-current', isAct ? 'true' : 'false');
+  });
+
+  // Update chapter subtitle if present
+  if (activeIdx >= 0) {
+    const chLabel = rows[activeIdx].getAttribute('data-chapter-label') || '';
+    const subChEl = document.getElementById('pod-detail-chapter-label');
+    if (subChEl && chLabel) subChEl.textContent = chLabel;
+  }
+
+  if ((podcastTranscriptAutoFollow || forceScroll) && activeIdx >= 0) {
+    const activeRow = rows[activeIdx];
+    const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    podcastIgnoreScrollUntil = Date.now() + 750;
+    try {
+      activeRow.scrollIntoView({ behavior: reduced ? 'auto' : 'smooth', block: 'center' });
+    } catch (_e) {}
+    syncBackToCurrentPill();
+  }
+}
+
+function syncBackToCurrentPill() {
+  const pill = document.getElementById('pod-back-current-pill');
+  if (!pill) return;
+  const show = Boolean(activePodcastDetailId && podcastActiveParaIdx >= 0 && !podcastTranscriptAutoFollow);
+  pill.classList.toggle('is-visible', show);
+}
+
+function jumpBackToCurrentTranscriptPara() {
+  podcastTranscriptAutoFollow = true;
+  const audio = document.getElementById('vinyl-audio-engine');
+  const cur = (audio && activeAudioKind === 'podcast' && String(activePodcastId) === String(activePodcastDetailId))
+    ? (audio.currentTime || 0)
+    : getPodcastSavedProgress(activePodcastDetailId).time;
+  syncPodcastTranscriptHighlight(cur, true);
+  syncBackToCurrentPill();
+}
+
+/* ========================================================================
+   NAVIGATION, TAB SWITCHING & DETAIL OPEN / CLOSE
+   ======================================================================== */
+function setArtTab(nextTab, opts = {}) {
+  const clean = nextTab === 'podcast' ? 'podcast' : 'music';
+  artActiveTab = clean;
+  if (clean === 'music') {
+    activePodcastDetailId = null;
+    podcastChapterMenuOpen = false;
+  }
+  closeArtTrackMenus();
+  closePodcastMenus();
+  if (currentView === 'chapter' && activeBookId === 'art') {
+    renderChapterContent('art');
+    syncTopVinylDockForRoute();
+    if (typeof syncFolioDockRail === 'function') syncFolioDockRail();
+    if (typeof syncMobileWheelScreenLock === 'function') syncMobileWheelScreenLock();
+    if (!opts.skipRoute && typeof syncRouteHash === 'function') syncRouteHash(true);
+    if (typeof updateDocumentTitle === 'function') updateDocumentTitle();
+    setTimeout(() => syncButterflyToCloseButton(false), 60);
+  }
+}
+
+function openPodcastEpisodeDetail(epId, opts = {}) {
+  if (!epId) return;
+  const ep = getPodcastEpisodeById(epId);
+  if (ep && ep.hidden && !isAuthorAuthenticated) return;
+
+  artActiveTab = 'podcast';
+  activePodcastDetailId = String(epId);
+  podcastTranscriptAutoFollow = true;
+  podcastActiveParaIdx = -1;
+  podcastChapterMenuOpen = false;
+  podcastUploadDrawerOpen = false;
+  editingPodcastEpisodeId = null;
+  closePodcastMenus();
+
+  const startSec = opts.startSec !== undefined && opts.startSec !== null && Number.isFinite(Number(opts.startSec))
+    ? Math.max(0, Number(opts.startSec))
+    : null;
+
+  if (currentView !== 'chapter' || activeBookId !== 'art') {
+    switchChapterDirectly('art').then(() => {
+      if (opts.autoPlay || startSec !== null) {
+        selectPodcastEpisode(epId, Boolean(opts.autoPlay !== false), startSec);
+      }
+      if (!opts.skipRoute && typeof syncRouteHash === 'function') syncRouteHash(true);
+      if (typeof updateDocumentTitle === 'function') updateDocumentTitle();
+    });
+    return;
+  }
+
+  renderChapterContent('art');
+  syncTopVinylDockForRoute();
+  if (typeof syncFolioDockRail === 'function') syncFolioDockRail();
+  if (typeof syncMobileWheelScreenLock === 'function') syncMobileWheelScreenLock();
+  if (!opts.skipRoute && typeof syncRouteHash === 'function') syncRouteHash(true);
+  if (typeof updateDocumentTitle === 'function') updateDocumentTitle();
+  try { window.scrollTo({ top: 0, behavior: 'smooth' }); } catch (_e) { window.scrollTo(0, 0); }
+  setTimeout(() => {
+    syncButterflyToCloseButton(false);
+    if (opts.autoPlay) {
+      selectPodcastEpisode(epId, true, startSec);
+    } else if (startSec !== null) {
+      selectPodcastEpisode(epId, false, startSec);
+      setTimeout(() => syncPodcastTranscriptHighlight(startSec, true), 120);
+    }
+  }, 60);
+}
+
+function closePodcastEpisodeDetail(opts = {}) {
+  activePodcastDetailId = null;
+  editingPodcastEpisodeId = null;
+  podcastChapterMenuOpen = false;
+  podcastTranscriptAutoFollow = true;
+  closePodcastMenus();
+  if (currentView === 'chapter' && activeBookId === 'art') {
+    renderChapterContent('art');
+    syncTopVinylDockForRoute();
+    if (typeof syncFolioDockRail === 'function') syncFolioDockRail();
+    if (typeof syncMobileWheelScreenLock === 'function') syncMobileWheelScreenLock();
+    if (!opts.fromHashChange && typeof syncRouteHash === 'function') syncRouteHash(false);
+    if (typeof updateDocumentTitle === 'function') updateDocumentTitle();
+    try { window.scrollTo({ top: 0, behavior: 'auto' }); } catch (_e) {}
+    setTimeout(() => syncButterflyToCloseButton(false), 60);
+  }
+}
+
+function closePodcastMenus() {
+  if (!podcastOpenMenuId && !podcastChapterMenuOpen) return;
+  podcastOpenMenuId = null;
+  podcastChapterMenuOpen = false;
+  document.querySelectorAll('.pod-more-popover.is-open').forEach(p => p.classList.remove('is-open'));
+  document.querySelectorAll('.pod-chapter-popover.is-open').forEach(p => p.classList.remove('is-open'));
+}
+
+function ensurePodcastDocClickListener() {
+  if (podcastDocClickBound) return;
+  podcastDocClickBound = true;
+  document.addEventListener('click', (e) => {
+    if (!podcastOpenMenuId && !podcastChapterMenuOpen) return;
+    if (e.target && e.target.closest && e.target.closest('.pod-more-wrap, .pod-chapter-wrap')) return;
+    closePodcastMenus();
+  });
+}
+
+function togglePodcastMenu(epId, evt) {
+  if (evt) { evt.preventDefault(); evt.stopPropagation(); }
+  if (!isAuthorAuthenticated) return;
+  podcastOpenMenuId = podcastOpenMenuId === epId ? null : epId;
+  document.querySelectorAll('.pod-more-popover').forEach(p => {
+    p.classList.toggle('is-open', p.getAttribute('data-pod-menu-id') === String(podcastOpenMenuId));
+  });
+}
+
+function togglePodcastChapterMenu(evt) {
+  if (evt) { evt.preventDefault(); evt.stopPropagation(); }
+  podcastChapterMenuOpen = !podcastChapterMenuOpen;
+  document.querySelectorAll('.pod-chapter-popover').forEach(p => {
+    p.classList.toggle('is-open', podcastChapterMenuOpen);
+  });
+}
+
+function togglePodcastHiddenFilter() {
+  if (!isAuthorAuthenticated) return;
+  podcastHiddenOnly = !podcastHiddenOnly;
+  renderChapterContent('art');
+  setTimeout(() => syncButterflyToCloseButton(false), 60);
+}
+
+function togglePodcastUploadDrawer(forceState) {
+  if (!isAuthorAuthenticated) return;
+  podcastUploadDrawerOpen = typeof forceState === 'boolean' ? forceState : !podcastUploadDrawerOpen;
+  if (podcastUploadDrawerOpen) {
+    selectedPodcastAudioFile = null;
+    selectedPodcastCoverFile = null;
+    newPodcastHidden = false;
+    newPodcastLinkedNoteIds = [];
+    podcastNotePickerOpen = false;
+  }
+  renderChapterContent('art');
+  setTimeout(() => syncButterflyToCloseButton(false), 60);
+}
+
+/* ========================================================================
+   LINKED NOTES PICKER & BACKLINKED MOMENTS (RESPECTS LOCK & HIDDEN)
+   ======================================================================== */
+function getVisibleNotesForPodcast(ep) {
+  if (!ep || !Array.isArray(ep.linkedNoteIds) || ep.linkedNoteIds.length === 0) return [];
+  if (typeof isNoteSectionLockedForCurrentUser === 'function' && isNoteSectionLockedForCurrentUser()) return [];
+  if (typeof wsVault === 'undefined' || !wsVault || !Array.isArray(wsVault.notes)) {
+    if (typeof loadFeatureModule === 'function') {
+      loadFeatureModule('work').then(() => {
+        if (typeof wsHasFetchedCloudVault !== 'undefined' && !wsHasFetchedCloudVault && typeof wsFetchVaultFromR2 === 'function') {
+          wsFetchVaultFromR2().then(() => {
+            if (currentView === 'chapter' && activeBookId === 'art' && artActiveTab === 'podcast' && activePodcastDetailId) {
+              renderChapterContent('art');
+            }
+          });
+        }
+      }).catch(() => {});
+    }
+    return [];
+  }
+  const folderHiddenMap = new Map(
+    (Array.isArray(wsVault.folders) ? wsVault.folders : []).map(f => [String(f.id), Boolean(f.hidden)])
+  );
+  const noteMap = new Map(wsVault.notes.map(n => [String(n.id), n]));
+  const out = [];
+  for (const nid of ep.linkedNoteIds) {
+    const n = noteMap.get(String(nid));
+    if (!n) continue;
+    const isHidden = Boolean(n.hidden || n.isDraft || folderHiddenMap.get(String(n.folderId)));
+    if (isHidden && !isAuthorAuthenticated) continue;
+    out.push({ id: n.id, title: n.title || 'Untitled Note', zettelId: n.zettelId || '', isHidden });
+  }
+  return out;
+}
+
+function getBacklinkedMomentsForPodcast(epId) {
+  if (!epId || typeof getAllMomentsPosts !== 'function') return [];
+  const target = String(epId);
+  return getAllMomentsPosts().filter(p => {
+    if (!p || !p.linkedTrackId) return false;
+    if (p.isHidden && !isAuthorAuthenticated) return false;
+    const cleanRef = String(p.linkedTrackId).split('@')[0].trim();
+    return cleanRef === target;
+  });
+}
+
+function togglePodcastNotePicker(mode) {
+  if (mode === 'edit') {
+    editPodcastNotePickerOpen = !editPodcastNotePickerOpen;
+  } else {
+    podcastNotePickerOpen = !podcastNotePickerOpen;
+  }
+  if (typeof loadFeatureModule === 'function') {
+    loadFeatureModule('work').then(() => {
+      if (typeof wsHasFetchedCloudVault !== 'undefined' && !wsHasFetchedCloudVault && typeof wsFetchVaultFromR2 === 'function') {
+        wsFetchVaultFromR2().then(() => renderChapterContent('art'));
+      }
+    }).catch(() => {});
+  }
+  renderChapterContent('art');
+}
+
+function togglePodcastLinkedNoteId(mode, noteId) {
+  const cleanId = String(noteId || '');
+  if (!cleanId) return;
+  const list = mode === 'edit' ? editPodcastLinkedNoteIds : newPodcastLinkedNoteIds;
+  const idx = list.indexOf(cleanId);
+  if (idx >= 0) list.splice(idx, 1);
+  else if (list.length < 20) list.push(cleanId);
+  renderChapterContent('art');
+}
+
+function buildPodcastNotePickerHtml(mode, selectedIds, isOpen) {
+  const vaultNotes = (typeof wsVault !== 'undefined' && wsVault && Array.isArray(wsVault.notes)) ? wsVault.notes : [];
+  const chips = selectedIds.map(id => {
+    const found = vaultNotes.find(n => String(n.id) === String(id));
+    const lbl = found ? (found.title || 'Note') : id;
+    return `<span class="pod-linked-note-chip">
+      <span>${escapeHtmlSafely(lbl)}</span>
+      <button type="button" onclick="togglePodcastLinkedNoteId('${mode}', '${escapeHtmlSafely(id)}')" class="pod-chip-x" aria-label="Remove">✕</button>
+    </span>`;
+  }).join('');
+
+  const drawer = isOpen
+    ? `<div class="pod-note-picker-box">
+        ${vaultNotes.length === 0
+          ? `<p class="art-muted-meta">Loading notes...</p>`
+          : vaultNotes.slice(0, 40).map(n => {
+              const checked = selectedIds.includes(String(n.id));
+              return `<button type="button" onclick="togglePodcastLinkedNoteId('${mode}', '${escapeHtmlSafely(n.id)}')" class="pod-note-picker-row ${checked ? 'is-selected' : ''}">
+                <span class="truncate">${checked ? '✓ ' : ''}${escapeHtmlSafely(n.title || 'Untitled Note')}</span>
+              </button>`;
+            }).join('')
+        }
+      </div>`
+    : '';
+
+  return `
+    <div class="space-y-1.5">
+      <div class="flex flex-wrap items-center gap-1.5">
+        <button type="button" onclick="togglePodcastNotePicker('${mode}')" class="art-toolbar-pill cursor-pointer">
+          ${isOpen ? 'Hide Notes' : 'Link Notes'} (${selectedIds.length})
+        </button>
+        ${chips}
+      </div>
+      ${drawer}
+    </div>
+  `;
+}
+
+async function openNoteFromPodcast(noteId) {
+  if (!noteId || (typeof isNoteSectionLockedForCurrentUser === 'function' && isNoteSectionLockedForCurrentUser())) return;
+  if (typeof ensureBookModulesLoaded === 'function') await ensureBookModulesLoaded('work').catch(() => {});
+  if (typeof wsOpenCardFromExternal === 'function') wsOpenCardFromExternal(noteId);
+  await switchChapterDirectly('work');
+  if (typeof wsRenderWorkspace === 'function') wsRenderWorkspace({ resetContentScroll: true });
+}
+
+async function openMomentFromPodcast(momentId) {
+  if (!momentId) return;
+  await switchChapterDirectly('moment');
+  if (typeof focusMomentCardById === 'function') {
+    setTimeout(() => focusMomentCardById(momentId, { openDetail: true }), 140);
+  }
+}
+
+/* ========================================================================
+   ADMIN UPLOAD / EDIT / HIDE / DELETE EPISODES
+   ======================================================================== */
+function handlePodcastAudioPick(event) {
+  const file = event && event.target && event.target.files ? event.target.files[0] : null;
+  if (event && event.target) event.target.value = '';
+  if (!file) return;
+  selectedPodcastAudioFile = file;
+  const tInp = document.getElementById('pod-title-input');
+  if (tInp && !tInp.value.trim()) tInp.value = file.name.replace(/\.[^/.]+$/, '');
+  const sum = document.getElementById('pod-picked-summary');
+  if (sum) {
+    const mb = (file.size / (1024 * 1024)).toFixed(1);
+    sum.textContent = `Audio: ${file.name} (${mb} MB)${selectedPodcastCoverFile ? ` · Cover: ${selectedPodcastCoverFile.name}` : ''}`;
+    sum.classList.remove('hidden');
+  }
+}
+
+function handlePodcastCoverPick(event, epId = '') {
+  const file = event && event.target && event.target.files ? event.target.files[0] : null;
+  if (event && event.target) event.target.value = '';
+  if (!file) return;
+  if (epId) {
+    selectedEditPodcastCoverFile = file;
+    const lbl = document.getElementById(`pod-edit-cover-name-${epId}`);
+    if (lbl) lbl.textContent = `New cover: ${file.name}`;
+  } else {
+    selectedPodcastCoverFile = file;
+    const sum = document.getElementById('pod-picked-summary');
+    if (sum) {
+      sum.textContent = `${selectedPodcastAudioFile ? `Audio: ${selectedPodcastAudioFile.name} · ` : ''}Cover: ${file.name}`;
+      sum.classList.remove('hidden');
+    }
+  }
+}
+
+function probeLocalAudioDuration(file) {
+  return new Promise((resolve) => {
+    try {
+      const url = URL.createObjectURL(file);
+      const a = document.createElement('audio');
+      a.preload = 'metadata';
+      const done = (val) => {
+        try { URL.revokeObjectURL(url); } catch (_e) {}
+        resolve(Number.isFinite(val) && val > 0 ? Math.round(val) : 0);
+      };
+      a.onloadedmetadata = () => done(a.duration);
+      a.onerror = () => done(0);
+      a.src = url;
+      setTimeout(() => done(0), 5000);
+    } catch (_e) {
+      resolve(0);
+    }
+  });
+}
+
+async function publishNewPodcastEpisode() {
+  if (!ensureSupabaseClient() || !isAuthorAuthenticated) return;
+  const statusEl = document.getElementById('pod-composer-status');
+  const btn = document.getElementById('btn-publish-pod');
+  const setStatus = (msg, cls = 'is-info') => {
+    if (!statusEl) return;
+    statusEl.textContent = msg;
+    statusEl.className = `pod-form-status ${cls}`;
+    statusEl.classList.remove('hidden');
+  };
+
+  if (!selectedPodcastAudioFile) {
+    setStatus('Please choose an audio file (MP3, M4A, WAV) first.', 'is-err');
+    return;
+  }
+
+  const title = (document.getElementById('pod-title-input')?.value || '').trim();
+  const epNum = (document.getElementById('pod-num-input')?.value || '').trim();
+  const host = (document.getElementById('pod-host-input')?.value || '').trim() || 'Rudy';
+  const pubDate = (document.getElementById('pod-date-input')?.value || '').trim() || new Date().toISOString().slice(0, 10);
+  const subtitle = (document.getElementById('pod-subtitle-input')?.value || '').trim();
+  const summary = (document.getElementById('pod-summary-input')?.value || '').trim();
+  const transcriptRaw = (document.getElementById('pod-transcript-input')?.value || '').trim();
+
+  if (btn) { btn.disabled = true; btn.textContent = 'Uploading...'; }
+  setStatus('Uploading podcast audio & cover to Cloudflare R2...');
+
+  try {
+    const durationSec = await probeLocalAudioDuration(selectedPodcastAudioFile);
+    const audioUpload = await uploadSingleFileToR2(selectedPodcastAudioFile);
+    let coverUpload = { url: '', key: '' };
+    if (selectedPodcastCoverFile) {
+      const optCover = await compressCoverArtForSpeed(selectedPodcastCoverFile);
+      coverUpload = await uploadSingleFileToR2(optCover);
+    }
+
+    const nextEp = {
+      id: `ep-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      episodeNumber: epNum || `EP. ${String(artPodcastEpisodes.length + 1).padStart(2, '0')}`,
+      title: title || selectedPodcastAudioFile.name.replace(/\.[^/.]+$/, ''),
+      subtitle,
+      summary,
+      host,
+      publishedAt: pubDate,
+      durationSec,
+      audioUrl: audioUpload.url,
+      audioKey: audioUpload.key,
+      coverUrl: coverUpload.url || '',
+      coverKey: coverUpload.key || '',
+      accent: '#0a84ff',
+      transcriptRaw,
+      linkedNoteIds: newPodcastLinkedNoteIds.slice(0, 20),
+      hidden: Boolean(newPodcastHidden),
+      createdAt: new Date().toISOString()
+    };
+
+    const updated = [nextEp, ...artPodcastEpisodes];
+    await saveArtPodcastCatalogToR2(updated);
+    artPodcastEpisodes = updated;
+    selectedPodcastAudioFile = null;
+    selectedPodcastCoverFile = null;
+    newPodcastHidden = false;
+    newPodcastLinkedNoteIds = [];
+    podcastNotePickerOpen = false;
+    podcastUploadDrawerOpen = false;
+    renderChapterContent('art');
+    if (typeof syncFolioDockRail === 'function') syncFolioDockRail();
+    setTimeout(() => syncButterflyToCloseButton(false), 60);
+  } catch (err) {
+    setStatus(`Publish failed: ${err.message || 'Check worker.js deployment.'}`, 'is-err');
+    if (btn) { btn.disabled = false; btn.textContent = 'Publish Episode'; }
+  }
+}
+
+function toggleEditPodcastEpisode(epIdOrNull) {
+  editingPodcastEpisodeId = epIdOrNull ? String(epIdOrNull) : null;
+  selectedEditPodcastCoverFile = null;
+  editPodcastNotePickerOpen = false;
+  if (editingPodcastEpisodeId) {
+    const ep = getPodcastEpisodeById(editingPodcastEpisodeId);
+    editPodcastLinkedNoteIds = ep && Array.isArray(ep.linkedNoteIds) ? ep.linkedNoteIds.slice() : [];
+  } else {
+    editPodcastLinkedNoteIds = [];
+  }
+  closePodcastMenus();
+  renderChapterContent('art');
+  setTimeout(() => syncButterflyToCloseButton(false), 60);
+}
+
+async function saveEditedPodcastEpisode(epId) {
+  if (!isAuthorAuthenticated) return;
+  const existing = getPodcastEpisodeById(epId);
+  if (!existing) return;
+  const saveBtn = document.getElementById(`pod-save-edit-btn-${epId}`);
+  const statusEl = document.getElementById(`pod-edit-status-${epId}`);
+  if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = 'Saving...'; }
+
+  try {
+    let newCoverUrl = existing.coverUrl || '';
+    let newCoverKey = existing.coverKey || '';
+    const oldCoverKey = existing.coverKey || '';
+    if (selectedEditPodcastCoverFile) {
+      const optCover = await compressCoverArtForSpeed(selectedEditPodcastCoverFile);
+      const uploaded = await uploadSingleFileToR2(optCover);
+      newCoverUrl = uploaded.url || newCoverUrl;
+      newCoverKey = uploaded.key || '';
+    }
+
+    const updated = artPodcastEpisodes.map(ep => {
+      if (String(ep.id) !== String(epId)) return ep;
+      return {
+        ...ep,
+        episodeNumber: (document.getElementById(`pod-edit-num-${epId}`)?.value || '').trim(),
+        title: (document.getElementById(`pod-edit-title-${epId}`)?.value || '').trim() || ep.title,
+        subtitle: (document.getElementById(`pod-edit-subtitle-${epId}`)?.value || '').trim(),
+        summary: (document.getElementById(`pod-edit-summary-${epId}`)?.value || '').trim(),
+        host: (document.getElementById(`pod-edit-host-${epId}`)?.value || '').trim() || 'Rudy',
+        publishedAt: (document.getElementById(`pod-edit-date-${epId}`)?.value || '').trim(),
+        transcriptRaw: (document.getElementById(`pod-edit-transcript-${epId}`)?.value || '').trim(),
+        linkedNoteIds: editPodcastLinkedNoteIds.slice(0, 20),
+        coverUrl: newCoverUrl,
+        coverKey: newCoverKey,
+        hidden: Boolean(document.getElementById(`pod-edit-hidden-${epId}`)?.checked)
+      };
+    });
+
+    await saveArtPodcastCatalogToR2(updated);
+    if (selectedEditPodcastCoverFile && oldCoverKey && oldCoverKey !== newCoverKey) {
+      const client = ensureSupabaseClient();
+      if (client) {
+        const { data: sData } = await client.auth.getSession();
+        const token = sData && sData.session ? sData.session.access_token : '';
+        fetch(`${R2_UPLOAD_ENDPOINT}/art-music-file?key=${encodeURIComponent(oldCoverKey)}`, {
+          method: 'DELETE',
+          headers: { 'Authorization': `Bearer ${token}` }
+        }).catch(() => {});
+      }
+    }
+    artPodcastEpisodes = updated;
+    selectedEditPodcastCoverFile = null;
+    editingPodcastEpisodeId = null;
+    renderChapterContent('art');
+    syncTopCapsuleVisuals();
+    if (typeof refreshMomentLinkedTrackSlots === 'function') refreshMomentLinkedTrackSlots();
+    if (typeof refreshNotePodcastSlots === 'function') refreshNotePodcastSlots();
+    setTimeout(() => syncButterflyToCloseButton(false), 60);
+  } catch (err) {
+    if (statusEl) {
+      statusEl.textContent = `Save failed: ${err.message || err}`;
+      statusEl.className = 'pod-form-status is-err';
+      statusEl.classList.remove('hidden');
+    }
+    if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = 'Save Changes'; }
+  }
+}
+
+async function togglePodcastEpisodeHidden(epId) {
+  if (!isAuthorAuthenticated) return;
+  const target = getPodcastEpisodeById(epId);
+  if (!target) return;
+  const updated = artPodcastEpisodes.map(ep =>
+    String(ep.id) === String(epId) ? { ...ep, hidden: !Boolean(ep.hidden) } : ep
+  );
+  try {
+    await saveArtPodcastCatalogToR2(updated);
+    artPodcastEpisodes = updated;
+    if (podcastHiddenOnly && !artPodcastEpisodes.some(e => e && e.hidden)) podcastHiddenOnly = false;
+    closePodcastMenus();
+    renderChapterContent('art');
+    if (typeof refreshMomentLinkedTrackSlots === 'function') refreshMomentLinkedTrackSlots();
+    if (typeof refreshNotePodcastSlots === 'function') refreshNotePodcastSlots();
+  } catch (err) {
+    console.error('Toggle podcast visibility failed:', err);
+  }
+}
+
+async function deletePodcastEpisode(epId, btnEl) {
+  const client = ensureSupabaseClient();
+  if (!client || !isAuthorAuthenticated || !epId) return;
+  if (btnEl && btnEl.dataset.confirm !== 'true') {
+    btnEl.dataset.confirm = 'true';
+    btnEl.textContent = 'Confirm Delete?';
+    setTimeout(() => {
+      if (btnEl && btnEl.dataset.confirm === 'true') {
+        btnEl.dataset.confirm = 'false';
+        btnEl.textContent = 'Delete';
+      }
+    }, 3000);
+    return;
+  }
+  const target = getPodcastEpisodeById(epId);
+  const remaining = artPodcastEpisodes.filter(e => String(e.id) !== String(epId));
+  try {
+    await saveArtPodcastCatalogToR2(remaining);
+    const { data: sData } = await client.auth.getSession();
+    const token = sData && sData.session ? sData.session.access_token : '';
+    [target && target.audioKey, target && target.coverKey].filter(Boolean).forEach(k => {
+      fetch(`${R2_UPLOAD_ENDPOINT}/art-music-file?key=${encodeURIComponent(k)}`, {
+        method: 'DELETE',
+        headers: { 'Authorization': `Bearer ${token}` }
+      }).catch(() => {});
+    });
+    if (activeAudioKind === 'podcast' && String(activePodcastId) === String(epId)) {
+      const audio = document.getElementById('vinyl-audio-engine');
+      if (audio) {
+        audio.pause();
+        audio.removeAttribute('src');
+        delete audio.dataset.trackId;
+        audio.load();
+      }
+      isVinylPlaying = false;
+      activePodcastId = null;
+      activeAudioKind = 'music';
+    }
+    artPodcastEpisodes = remaining;
+    if (String(activePodcastDetailId) === String(epId)) activePodcastDetailId = null;
+    editingPodcastEpisodeId = null;
+    closePodcastMenus();
+    renderChapterContent('art');
+    syncTopVinylDockForRoute();
+  } catch (err) {
+    console.error('Delete podcast episode failed:', err);
+  }
+}
+
+/* ========================================================================
+   RENDERERS: SEGMENTED SWITCH, EPISODE LIST (1–2), DETAIL + TRANSCRIPT (3–4)
+   ======================================================================== */
+function buildArtModeSegmentedHtml(activeTab) {
+  return `
+    <div class="art-mode-segmented" role="tablist" aria-label="Art section mode">
+      <button
+        type="button"
+        role="tab"
+        aria-selected="${activeTab === 'music' ? 'true' : 'false'}"
+        onclick="setArtTab('music')"
+        class="art-mode-seg-btn ${activeTab === 'music' ? 'is-active' : ''}"
+      >Music</button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected="${activeTab === 'podcast' ? 'true' : 'false'}"
+        onclick="setArtTab('podcast')"
+        class="art-mode-seg-btn ${activeTab === 'podcast' ? 'is-active' : ''}"
+      >Podcast</button>
+    </div>
+  `;
+}
+
+function buildPodcastCoverFallbackSvg() {
+  return `
+    <svg viewBox="0 0 80 80" class="pod-cover-fallback-svg" aria-hidden="true">
+      <rect width="80" height="80" fill="rgba(15,23,42,0.55)" />
+      <path d="M12 40 L20 40 L24 31 L28 49 L33 22 L38 58 L43 27 L48 53 L53 34 L57 45 L61 40 L68 40"
+        fill="none" stroke="url(#podWaveG)" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" />
+      <defs>
+        <linearGradient id="podWaveG" x1="0%" y1="0%" x2="100%" y2="0%">
+          <stop offset="0%" stop-color="#94a3b8" stop-opacity="0.55" />
+          <stop offset="50%" stop-color="#60a5fa" stop-opacity="0.95" />
+          <stop offset="100%" stop-color="#94a3b8" stop-opacity="0.55" />
+        </linearGradient>
+      </defs>
+    </svg>
+  `;
+}
+
+function buildPodcastCoverMarkup(ep) {
+  const safeCover = sanitizeSafeMediaUrl(ep && ep.coverUrl);
+  const safeTitle = escapeHtmlSafely((ep && ep.title) || 'Podcast');
+  if (safeCover) {
+    return `<img src="${escapeHtmlSafely(safeCover)}" alt="${safeTitle}" loading="lazy" decoding="async" onerror="this.remove();" class="pod-cover-img" />`;
+  }
+  return buildPodcastCoverFallbackSvg();
+}
+
+function buildPodcastAdminEditorFormHtml(ep) {
+  const isEdit = Boolean(ep);
+  const id = isEdit ? ep.id : 'new';
+  const taId = isEdit ? `pod-edit-transcript-${id}` : 'pod-transcript-input';
+  const statusId = isEdit ? `pod-edit-status-${id}` : 'pod-composer-status';
+  const mode = isEdit ? 'edit' : 'new';
+  const selectedNotes = isEdit ? editPodcastLinkedNoteIds : newPodcastLinkedNoteIds;
+  const isPickerOpen = isEdit ? editPodcastNotePickerOpen : podcastNotePickerOpen;
+
+  return `
+    <div class="pod-editor-sheet">
+      <div class="pod-editor-head">
+        <h3 class="pod-editor-title">${isEdit ? 'Edit Episode' : 'Add Podcast Episode'}</h3>
+        <button type="button" onclick="${isEdit ? `toggleEditPodcastEpisode(null)` : `togglePodcastUploadDrawer(false)`}" class="art-more-btn" aria-label="Close">✕</button>
+      </div>
+      <div class="pod-form-grid">
+        <input id="${isEdit ? `pod-edit-num-${id}` : 'pod-num-input'}" type="text" maxlength="24" value="${escapeHtmlSafely(ep ? (ep.episodeNumber || '') : '')}" placeholder="EP. 01" class="art-glass-input" />
+        <input id="${isEdit ? `pod-edit-date-${id}` : 'pod-date-input'}" type="date" value="${escapeHtmlSafely(ep ? (ep.publishedAt || '') : new Date().toISOString().slice(0, 10))}" class="art-glass-input" />
+        <input id="${isEdit ? `pod-edit-host-${id}` : 'pod-host-input'}" type="text" maxlength="80" value="${escapeHtmlSafely(ep ? (ep.host || 'Rudy') : 'Rudy')}" placeholder="Host (e.g. Rudy)" class="art-glass-input" />
+      </div>
+      <input id="${isEdit ? `pod-edit-title-${id}` : 'pod-title-input'}" type="text" maxlength="140" value="${escapeHtmlSafely(ep ? (ep.title || '') : '')}" placeholder="Episode Title" class="art-glass-input" />
+      <input id="${isEdit ? `pod-edit-subtitle-${id}` : 'pod-subtitle-input'}" type="text" maxlength="160" value="${escapeHtmlSafely(ep ? (ep.subtitle || '') : '')}" placeholder="Show / Subtitle (optional)" class="art-glass-input" />
+      <textarea id="${isEdit ? `pod-edit-summary-${id}` : 'pod-summary-input'}" rows="2" maxlength="2000" placeholder="Short episode description (1–2 sentences shown in list card)..." class="art-glass-input art-glass-textarea">${escapeHtmlSafely(ep ? (ep.summary || '') : '')}</textarea>
+
+      <div class="flex flex-wrap items-center gap-2">
+        ${!isEdit ? `
+          <label class="art-toolbar-pill is-accent cursor-pointer">
+            <span>Audio File</span>
+            <input type="file" accept="audio/*,.mp3,.m4a,.wav,.aac,.ogg" onchange="handlePodcastAudioPick(event)" class="hidden" />
+          </label>
+        ` : ''}
+        <label class="art-toolbar-pill cursor-pointer">
+          <span>${isEdit ? 'Replace Cover' : 'Cover Art'}</span>
+          <input type="file" accept="image/*" onchange="handlePodcastCoverPick(event, '${isEdit ? escapeHtmlSafely(id) : ''}')" class="hidden" />
+        </label>
+        <label class="pod-hidden-toggle">
+          <input id="${isEdit ? `pod-edit-hidden-${id}` : 'pod-hidden-input'}" type="checkbox" ${(isEdit ? ep.hidden : newPodcastHidden) ? 'checked' : ''} ${!isEdit ? 'onchange="newPodcastHidden = this.checked"' : ''} />
+          <span>🔒 Only Me</span>
+        </label>
+        ${isEdit ? `<span id="pod-edit-cover-name-${escapeHtmlSafely(id)}" class="art-muted-meta truncate"></span>` : `<span id="pod-picked-summary" class="art-muted-meta hidden truncate"></span>`}
+      </div>
+
+      ${buildPodcastNotePickerHtml(mode, selectedNotes, isPickerOpen)}
+
+      <div class="space-y-1.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <span class="pod-form-label">Transcript (optional — supports [00:12], ## Chapter, Speaker:, .srt/.vtt)</span>
+          <div class="flex items-center gap-1.5">
+            <label class="art-toolbar-pill cursor-pointer">
+              <span>Import .srt/.vtt</span>
+              <input type="file" accept=".srt,.vtt,.txt" onchange="handlePodcastSubtitleImport(event, '${taId}', '${statusId}')" class="hidden" />
+            </label>
+            <button type="button" onclick="mergePodcastTranscriptInTextarea('${taId}', '${statusId}')" class="art-toolbar-pill cursor-pointer">
+              Merge Paragraphs
+            </button>
+          </div>
+        </div>
+        <textarea id="${taId}" rows="7" placeholder="## 01. Opening [00:00]&#10;[00:05] Rudy: Welcome back to the show..." class="art-glass-input art-glass-textarea pod-transcript-textarea">${escapeHtmlSafely(ep ? (ep.transcriptRaw || '') : '')}</textarea>
+      </div>
+
+      <p id="${statusId}" class="pod-form-status hidden"></p>
+
+      <div class="flex items-center justify-end gap-2">
+        <button type="button" onclick="${isEdit ? `toggleEditPodcastEpisode(null)` : `togglePodcastUploadDrawer(false)`}" class="art-toolbar-pill cursor-pointer">Cancel</button>
+        <button id="${isEdit ? `pod-save-edit-btn-${escapeHtmlSafely(id)}` : 'btn-publish-pod'}" type="button" onclick="${isEdit ? `saveEditedPodcastEpisode('${escapeHtmlSafely(id)}')` : `publishNewPodcastEpisode()`}" class="art-play-pill cursor-pointer">
+          ${isEdit ? 'Save Changes' : 'Publish Episode'}
+        </button>
+      </div>
+    </div>
+  `;
+}
+
+function buildPodcastListViewHtml() {
+  const hiddenCount = isAuthorAuthenticated ? artPodcastEpisodes.filter(e => e && e.hidden).length : 0;
+  const visible = getVisiblePodcastEpisodes();
+
+  const headerBar = `
+    <div class="pod-list-header">
+      <div class="art-mode-segmented-wrap">
+        ${buildArtModeSegmentedHtml('podcast')}
+      </div>
+      ${isAuthorAuthenticated ? `
+        <div class="pod-list-admin-actions">
+          ${(hiddenCount > 0 || podcastHiddenOnly) ? `
+            <button type="button" onclick="togglePodcastHiddenFilter()" class="art-toolbar-pill ${podcastHiddenOnly ? 'is-hidden-filter-active' : ''}">
+              🔒 Hidden (${hiddenCount})
+            </button>
+          ` : ''}
+          <button type="button" onclick="togglePodcastUploadDrawer()" class="art-toolbar-pill is-accent ${podcastUploadDrawerOpen ? 'is-active' : ''}">
+            ${podcastUploadDrawerOpen ? 'Close' : '+ Add Episode'}
+          </button>
+        </div>
+      ` : ''}
+    </div>
+  `;
+
+  const uploadSheet = (isAuthorAuthenticated && podcastUploadDrawerOpen)
+    ? buildPodcastAdminEditorFormHtml(null)
+    : '';
+
+  let listContent = '';
+  if (artPodcastEpisodes.length === 0 && !hasFetchedPodcastCatalog) {
+    listContent = `
+      <div class="pod-empty-state">
+        <div class="rudy-skeleton-box w-20 h-20 rounded-2xl"></div>
+        <span class="rudy-skeleton-line w-48 h-4 block"></span>
+      </div>
+    `;
+  } else if (visible.length === 0) {
+    listContent = `
+      <div class="pod-empty-state">
+        <p class="font-serif-editorial italic text-xl text-white/80">
+          ${podcastHiddenOnly ? 'No hidden episodes.' : 'No podcast episodes yet.'}
+        </p>
+        ${isAuthorAuthenticated && !podcastHiddenOnly
+          ? `<button type="button" onclick="togglePodcastUploadDrawer(true)" class="art-play-pill cursor-pointer">+ Add First Episode</button>`
+          : ''
+        }
+      </div>
+    `;
+  } else {
+    const cardsHtml = visible.map(ep => {
+      const saved = getPodcastSavedProgress(ep.id);
+      const isPlayingThis = activeAudioKind === 'podcast' && isVinylPlaying && String(activePodcastId) === String(ep.id);
+      const isActive = activeAudioKind === 'podcast' && String(activePodcastId) === String(ep.id);
+      const audio = document.getElementById('vinyl-audio-engine');
+      const liveCur = isActive && audio && Number.isFinite(audio.currentTime) ? audio.currentTime : saved.time;
+      const liveDur = isActive && audio && Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : (saved.duration || ep.durationSec || 0);
+      const pct = liveDur > 0 ? Math.min(100, (liveCur / liveDur) * 100) : 0;
+
+      const metaParts = [
+        ep.episodeNumber ? ep.episodeNumber.toUpperCase() : '',
+        ep.publishedAt ? formatPodcastDateShort(ep.publishedAt) : '',
+        ep.durationSec ? formatPodcastDurationMin(ep.durationSec) : ''
+      ].filter(Boolean).join(' · ');
+
+      const safeId = escapeHtmlSafely(ep.id);
+      const safeTitle = escapeHtmlSafely(ep.title || 'Untitled Episode');
+      const safeSummary = escapeHtmlSafely(ep.summary || '');
+
+      return `
+        <article
+          data-pod-card-id="${safeId}"
+          onclick="openPodcastEpisodeDetail('${safeId}')"
+          class="pod-card ${isPlayingThis ? 'is-playing' : ''} ${ep.hidden && isAuthorAuthenticated ? 'is-art-hidden' : ''}"
+          role="button"
+          tabindex="0"
+          onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openPodcastEpisodeDetail('${safeId}');}"
+        >
+          <div class="pod-card-cover">${buildPodcastCoverMarkup(ep)}</div>
+          <div class="pod-card-body">
+            <div class="pod-card-meta-row">
+              ${metaParts ? `<span class="pod-card-meta">${escapeHtmlSafely(metaParts)}</span>` : ''}
+              ${ep.hidden && isAuthorAuthenticated ? `<span class="rudy-hidden-badge">🔒 Hidden</span>` : ''}
+            </div>
+            <h3 class="pod-card-title">${safeTitle}</h3>
+            ${safeSummary ? `<p class="pod-card-summary">${safeSummary}</p>` : ''}
+            <div class="pod-card-progress-track ${pct > 0.2 ? '' : 'hidden'}" aria-hidden="true">
+              <div class="pod-card-progress-fill" style="width:${pct.toFixed(1)}%;"></div>
+            </div>
+          </div>
+          <div class="pod-card-actions" onclick="event.stopPropagation()">
+            <button
+              type="button"
+              onclick="selectPodcastEpisode('${safeId}', true)"
+              class="pod-card-play-btn js-pod-card-playbtn ${isPlayingThis ? 'is-playing' : ''}"
+              aria-label="${isPlayingThis ? 'Pause episode' : 'Play episode'}"
+            >${getVinylPlaySvg(isPlayingThis)}</button>
+          </div>
+        </article>
+      `;
+    }).join('');
+    listContent = `
+      <div class="pod-list-section-label">Episodes</div>
+      <div class="pod-list">${cardsHtml}</div>
+    `;
+  }
+
+  return `
+    <div id="art-stage-shell" class="art-stage-shell pod-stage-shell">
+      ${headerBar}
+      ${uploadSheet}
+      ${listContent}
+    </div>
+  `;
+}
+
+function buildPodcastDetailViewHtml(epId) {
+  const ep = getPodcastEpisodeById(epId);
+  if (!ep || (ep.hidden && !isAuthorAuthenticated)) {
+    return `
+      <div class="pod-stage-shell">
+        <div class="pod-detail-topbar">
+          <button type="button" onclick="closePodcastEpisodeDetail()" class="pod-back-btn">‹ Episodes</button>
+        </div>
+        <div class="pod-empty-state">
+          <p class="font-serif-editorial italic text-xl text-white/80">
+            ${!hasFetchedPodcastCatalog ? 'Loading episode...' : 'Episode not found.'}
+          </p>
+        </div>
+      </div>
+    `;
+  }
+
+  const parsed = parsePodcastTranscript(ep.transcriptRaw || '');
+  const isPlayingThis = activeAudioKind === 'podcast' && isVinylPlaying && String(activePodcastId) === String(ep.id);
+  const isActiveAudio = activeAudioKind === 'podcast' && String(activePodcastId) === String(ep.id);
+  const audio = document.getElementById('vinyl-audio-engine');
+  const saved = getPodcastSavedProgress(ep.id);
+  const curSec = isActiveAudio && audio && Number.isFinite(audio.currentTime) ? audio.currentTime : saved.time;
+  const durSec = isActiveAudio && audio && Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : (saved.duration || ep.durationSec || 0);
+  const pct = durSec > 0 ? Math.min(100, (curSec / durSec) * 100) : 0;
+  const remMin = durSec > 0 ? Math.max(1, Math.round((durSec - curSec) / 60)) : 0;
+  const rateLbl = `${podcastPlaybackRate % 1 === 0 ? podcastPlaybackRate : podcastPlaybackRate.toFixed(2).replace(/0$/, '')}×`;
+
+  const chapterList = parsed.chapters;
+  const hasChapters = chapterList.length >= 2;
+  const activeChLabel = hasChapters ? `Chapter 1 of ${chapterList.length}` : '';
+
+  const centerHeaderHtml = hasChapters
+    ? `
+      <div class="pod-chapter-wrap">
+        <button type="button" onclick="togglePodcastChapterMenu(event)" class="pod-nowplaying-btn">
+          <span>Now Playing</span>
+          <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>
+        </button>
+        <div class="pod-chapter-popover ${podcastChapterMenuOpen ? 'is-open' : ''}">
+          ${chapterList.map((ch, idx) => `
+            <button type="button" onclick="closePodcastMenus(); seekPodcastToTime(${ch.time !== null ? ch.time : 0}, '${escapeHtmlSafely(ep.id)}')" class="pod-chapter-item">
+              <span class="truncate">${idx + 1}. ${escapeHtmlSafely(ch.title)}</span>
+              ${ch.time !== null ? `<span class="pod-chapter-item-ts">${formatPodcastTimestamp(ch.time)}</span>` : ''}
+            </button>
+          `).join('')}
+        </div>
+      </div>
+    `
+    : `<span class="pod-nowplaying-label">Now Playing</span>`;
+
+  const adminMenuHtml = isAuthorAuthenticated
+    ? `
+      <div class="pod-more-wrap">
+        <button type="button" onclick="togglePodcastMenu('${escapeHtmlSafely(ep.id)}', event)" class="art-more-btn" aria-label="Episode options">
+          <svg class="w-4 h-4" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <circle cx="5" cy="12" r="1.8"></circle><circle cx="12" cy="12" r="1.8"></circle><circle cx="19" cy="12" r="1.8"></circle>
+          </svg>
+        </button>
+        <div class="pod-more-popover ${podcastOpenMenuId === ep.id ? 'is-open' : ''}" data-pod-menu-id="${escapeHtmlSafely(ep.id)}">
+          <button type="button" class="art-more-item" onclick="togglePodcastEpisodeHidden('${escapeHtmlSafely(ep.id)}')">${ep.hidden ? '👁 Unhide' : '🔒 Hide'}</button>
+          <button type="button" class="art-more-item" onclick="toggleEditPodcastEpisode('${escapeHtmlSafely(ep.id)}')">Edit Episode</button>
+          <button type="button" class="art-more-item is-danger" data-confirm="false" onclick="deletePodcastEpisode('${escapeHtmlSafely(ep.id)}', this)">Delete</button>
+        </div>
+      </div>
+    `
+    : `<span class="pod-topbar-spacer" aria-hidden="true"></span>`;
+
+  const subMetaParts = [
+    ep.subtitle || '',
+    ep.host || 'Rudy'
+  ].filter(Boolean).join(' · ');
+
+  const timeMetaParts = [
+    remMin > 0 ? `${remMin} min left` : (ep.durationSec ? formatPodcastDurationMin(ep.durationSec).toLowerCase() : ''),
+    activeChLabel
+  ].filter(Boolean).join(' · ');
+
+  const editSheetHtml = (isAuthorAuthenticated && editingPodcastEpisodeId === ep.id)
+    ? buildPodcastAdminEditorFormHtml(ep)
+    : '';
+
+  // Build Transcript blocks grouped with chapter eyebrows (matching Mockups 3 & 4)
+  let transcriptHtml = '';
+  if (parsed.paragraphs.length > 0) {
+    const emittedCh = new Set();
+    const parts = [];
+    for (let i = 0; i < parsed.paragraphs.length; i++) {
+      const p = parsed.paragraphs[i];
+      if (p.chapterIdx >= 0 && !emittedCh.has(p.chapterIdx)) {
+        emittedCh.add(p.chapterIdx);
+        const ch = chapterList[p.chapterIdx];
+        if (ch) {
+          parts.push(`
+            <div class="pod-chapter-eyebrow">
+              <span>${escapeHtmlSafely(ch.title.toUpperCase())}</span>
+              ${ch.time !== null ? `<span class="pod-chapter-eyebrow-ts">${formatPodcastTimestamp(ch.time)}</span>` : ''}
+            </div>
+          `);
+        }
+      }
+      const chObj = p.chapterIdx >= 0 ? chapterList[p.chapterIdx] : null;
+      const chLbl = chObj ? `Chapter ${chObj.index + 1} of ${chapterList.length}` : '';
+      const tsStr = p.time !== null ? formatPodcastTimestamp(p.time) : '';
+      const isClickable = p.time !== null;
+      parts.push(`
+        <div
+          class="pod-para-row ${i === podcastActiveParaIdx ? 'is-active' : ''} ${isClickable ? 'is-clickable' : ''}"
+          data-para-idx="${i}"
+          data-para-time="${p.time !== null ? p.time : ''}"
+          data-chapter-label="${escapeHtmlSafely(chLbl)}"
+          ${isClickable ? `onclick="seekPodcastToTime(${p.time}, '${escapeHtmlSafely(ep.id)}')"` : ''}
+        >
+          <span class="pod-para-ts">${tsStr}</span>
+          <div class="pod-para-body">
+            ${p.showSpeaker ? `<span class="pod-para-speaker">${escapeHtmlSafely(p.speaker)}</span>` : ''}
+            <p class="pod-para-text">${escapeHtmlSafely(p.text)}</p>
+          </div>
+        </div>
+      `);
+    }
+    transcriptHtml = `
+      <section class="pod-transcript-section" aria-label="Episode Transcript">
+        <div class="pod-transcript-kicker">TRANSCRIPT</div>
+        <div id="pod-transcript-list" class="pod-transcript-list">
+          ${parts.join('')}
+        </div>
+      </section>
+    `;
+  } else if (ep.summary) {
+    transcriptHtml = `
+      <section class="pod-transcript-section">
+        <div class="pod-transcript-kicker">SHOW NOTES</div>
+        <p class="pod-shownotes-body">${escapeHtmlSafely(ep.summary)}</p>
+      </section>
+    `;
+  }
+
+  const linkedNotes = getVisibleNotesForPodcast(ep);
+  const notesHtml = linkedNotes.length > 0
+    ? `
+      <section class="pod-links-section">
+        <div class="pod-transcript-kicker">REFERENCED NOTES</div>
+        <div class="pod-note-chips">
+          ${linkedNotes.map(n => `
+            <button type="button" onclick="openNoteFromPodcast('${escapeHtmlSafely(n.id)}')" class="pod-ref-chip">
+              <span>↗</span>
+              ${n.zettelId ? `<span class="pod-ref-zettel">${escapeHtmlSafely(n.zettelId)}</span>` : ''}
+              <span class="truncate">${escapeHtmlSafely(n.title)}</span>
+              ${n.isHidden && isAuthorAuthenticated ? `<span class="rudy-hidden-badge">🔒</span>` : ''}
+            </button>
+          `).join('')}
+        </div>
+      </section>
+    `
+    : '';
+
+  const backlinkedMoments = getBacklinkedMomentsForPodcast(ep.id);
+  const momentsHtml = backlinkedMoments.length > 0
+    ? `
+      <section class="pod-links-section">
+        <div class="pod-transcript-kicker">MENTIONED IN MOMENTS · ${backlinkedMoments.length}</div>
+        <div class="pod-note-chips">
+          ${backlinkedMoments.slice(0, 8).map(m => {
+            const snippet = String(m.rawContent || '').replace(/\s+/g, ' ').trim().slice(0, 32) || 'View moment';
+            return `
+              <button type="button" onclick="openMomentFromPodcast('${escapeHtmlSafely(String(m.dbId || ''))}')" class="pod-ref-chip">
+                ${m.isHidden && isAuthorAuthenticated ? `<span>🔒</span>` : ''}
+                <span class="truncate">${escapeHtmlSafely((m.date ? m.date.split('·')[0].trim() + ' · ' : '') + snippet)}</span>
+                <span>↗</span>
+              </button>
+            `;
+          }).join('')}
+        </div>
+      </section>
+    `
+    : '';
+
+  const skipBackSvg = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path><path d="M3 3v5h5"></path><text x="12" y="15.5" text-anchor="middle" font-size="7.5" font-weight="600" fill="currentColor" stroke="none">15</text></svg>`;
+  const skipFwdSvg = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"></path><path d="M21 3v5h-5"></path><text x="12" y="15.5" text-anchor="middle" font-size="7.5" font-weight="600" fill="currentColor" stroke="none">15</text></svg>`;
+
+  return `
+    <div id="art-stage-shell" class="art-stage-shell pod-stage-shell pod-detail-shell" style="--pod-cover-rgb: ${podcastCurrentCoverRgb};">
+      <div class="pod-detail-topbar">
+        <button type="button" onclick="closePodcastEpisodeDetail()" class="pod-back-btn">‹ Episodes</button>
+        ${centerHeaderHtml}
+        ${adminMenuHtml}
+      </div>
+
+      ${editSheetHtml}
+
+      <div id="pod-player-card" class="pod-player-card ${isPlayingThis ? 'is-playing' : ''}">
+        <div class="pod-player-top">
+          <div class="pod-player-cover">${buildPodcastCoverMarkup(ep)}</div>
+          <div class="pod-player-meta">
+            <div class="pod-player-kicker-row">
+              ${ep.episodeNumber ? `<span class="pod-player-ep-badge">${escapeHtmlSafely(ep.episodeNumber)}</span>` : ''}
+              ${ep.hidden && isAuthorAuthenticated ? `<span class="rudy-hidden-badge">🔒 Hidden</span>` : ''}
+            </div>
+            <h2 class="pod-player-title">${escapeHtmlSafely(ep.title || 'Untitled Episode')}</h2>
+            ${subMetaParts ? `<p class="pod-player-sub">${escapeHtmlSafely(subMetaParts)}</p>` : ''}
+            <p id="pod-detail-chapter-label" class="pod-player-sub2">${escapeHtmlSafely(timeMetaParts)}</p>
+          </div>
+          <div class="pod-player-controls">
+            <button type="button" onclick="seekPodcastByDelta(-15)" class="pod-skip-btn" aria-label="Rewind 15 seconds" title="Back 15s">${skipBackSvg}</button>
+            <button id="pod-detail-play-btn" type="button" onclick="selectPodcastEpisode('${escapeHtmlSafely(ep.id)}', true)" class="pod-main-play-btn ${isPlayingThis ? 'is-playing' : ''}" aria-label="${isPlayingThis ? 'Pause' : 'Play'}">${getVinylPlaySvg(isPlayingThis)}</button>
+            <button type="button" onclick="seekPodcastByDelta(15)" class="pod-skip-btn" aria-label="Forward 15 seconds" title="Forward 15s">${skipFwdSvg}</button>
+            <button type="button" onclick="cyclePodcastPlaybackRate()" class="pod-rate-btn js-pod-rate-btn" aria-label="Change playback speed" title="Playback speed">${rateLbl}</button>
+          </div>
+        </div>
+
+        <div class="pod-scrubber-wrap">
+          <input
+            id="pod-detail-scrubber"
+            type="range"
+            min="0"
+            max="100"
+            step="0.1"
+            value="${pct.toFixed(2)}"
+            oninput="seekPodcastByPercent(this.value)"
+            aria-label="Episode progress"
+            class="pod-scrubber"
+            style="--pod-pct: ${pct.toFixed(2)}%;"
+          />
+          <div class="pod-time-row">
+            <span id="pod-detail-elapsed" class="pod-time-elapsed">${formatPodcastTimestamp(curSec)}</span>
+            <span id="pod-detail-remaining" class="pod-time-remaining">${durSec > 0 ? `-${formatPodcastTimestamp(Math.max(0, durSec - curSec))}` : '-00:00'}</span>
+          </div>
+        </div>
+      </div>
+
+      ${transcriptHtml}
+      ${notesHtml}
+      ${momentsHtml}
+
+      <button
+        id="pod-back-current-pill"
+        type="button"
+        onclick="jumpBackToCurrentTranscriptPara()"
+        class="pod-back-current-pill"
+        aria-label="Back to current transcript position"
+      >
+        <span class="pod-mini-wave" aria-hidden="true"><span></span><span></span><span></span></span>
+        <span>Back to current</span>
+      </button>
+    </div>
+  `;
+}
+
+function initPodcastDetailInteractions() {
+  ensurePodcastDocClickListener();
+  const ep = getPodcastEpisodeById(activePodcastDetailId);
+  if (ep) {
+    const isLight = document.documentElement.classList.contains('theme-light');
+    extractDominantRgbFromCover(ep.coverUrl, ep.accent || '#0a84ff', (rawRgb) => {
+      const boosted = boostCoverRgbForRuler(rawRgb, isLight);
+      podcastCurrentCoverRgb = boosted;
+      const shell = document.getElementById('art-stage-shell');
+      if (shell) shell.style.setProperty('--pod-cover-rgb', boosted);
+    });
+  }
+
+  if (!podcastScrollListenerBound) {
+    podcastScrollListenerBound = true;
+    window.addEventListener('scroll', () => {
+      if (!activePodcastDetailId || currentView !== 'chapter' || activeBookId !== 'art' || artActiveTab !== 'podcast') return;
+      if (Date.now() < podcastIgnoreScrollUntil) return;
+      if (podcastTranscriptAutoFollow && podcastActiveParaIdx >= 0) {
+        podcastTranscriptAutoFollow = false;
+        syncBackToCurrentPill();
+      }
+    }, { passive: true });
+    window.addEventListener('wheel', () => {
+      if (!activePodcastDetailId || currentView !== 'chapter' || activeBookId !== 'art' || artActiveTab !== 'podcast') return;
+      if (podcastTranscriptAutoFollow && podcastActiveParaIdx >= 0) {
+        podcastTranscriptAutoFollow = false;
+        syncBackToCurrentPill();
+      }
+    }, { passive: true });
+    window.addEventListener('touchmove', () => {
+      if (!activePodcastDetailId || currentView !== 'chapter' || activeBookId !== 'art' || artActiveTab !== 'podcast') return;
+      if (podcastTranscriptAutoFollow && podcastActiveParaIdx >= 0) {
+        podcastTranscriptAutoFollow = false;
+        syncBackToCurrentPill();
+      }
+    }, { passive: true });
+  }
+
+  const audio = document.getElementById('vinyl-audio-engine');
+  const cur = (activeAudioKind === 'podcast' && String(activePodcastId) === String(activePodcastDetailId) && audio && Number.isFinite(audio.currentTime))
+    ? audio.currentTime
+    : getPodcastSavedProgress(activePodcastDetailId).time;
+  if (cur > 0) {
+    syncPodcastTranscriptHighlight(cur, false);
+  }
+  syncBackToCurrentPill();
 }

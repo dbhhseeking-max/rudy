@@ -13431,3 +13431,1462 @@ html.theme-light .profile-bento-feature-card .text-white\/35 {
   .zk-x-dial-shell { height: 70px; }
   .zk-list-area { max-height: none; }
 }
+
+
+/* ==========================================================================
+   ART PODCAST & TRANSCRIPT — iOS FROSTED GLASS (ZERO NESTED BLUR)
+   Matches reference mockups:
+   - List cards: squircle cover, EP · DATE · MIN, summary, 3px blue progress
+   - Detail player card: cover-color ambient glow, 15s skip, blue play, rate
+   - Transcript: 2-col timestamp gutter, 3px Apple Blue left bar, Back pill
+   ========================================================================== */
+
+/* Top Music | Podcast Segmented Control (No nested backdrop-filter) */
+.art-mode-segmented {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  flex-shrink: 0;
+}
+
+.art-mode-seg-btn {
+  padding: 0.32rem 0.92rem;
+  border-radius: 9999px;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.2;
+  color: rgba(243, 241, 236, 0.62);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  transition: background 220ms cubic-bezier(0.22, 1, 0.36, 1), color 180ms ease, box-shadow 220ms ease;
+}
+
+.art-mode-seg-btn:hover {
+  color: #ffffff;
+}
+
+.art-mode-seg-btn.is-active {
+  background: rgba(255, 255, 255, 0.92);
+  color: #0c0d0f;
+  font-weight: 600;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.28);
+}
+
+html.theme-light .art-mode-segmented {
+  background: rgba(0, 0, 0, 0.06);
+  border-color: rgba(0, 0, 0, 0.06);
+}
+
+html.theme-light .art-mode-seg-btn {
+  color: rgba(28, 28, 30, 0.58);
+}
+
+html.theme-light .art-mode-seg-btn:hover {
+  color: #1c1c1e;
+}
+
+html.theme-light .art-mode-seg-btn.is-active {
+  background: #ffffff;
+  color: #1c1c1e;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.10);
+}
+
+/* Podcast Stage Shell */
+.pod-stage-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  width: 100%;
+  position: relative;
+}
+
+.pod-list-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  padding-right: 44px;
+}
+
+.pod-list-admin-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+.pod-list-section-label {
+  font-size: 13px;
+  font-weight: 500;
+  color: rgba(243, 241, 236, 0.55);
+  margin-top: 0.2rem;
+  margin-bottom: -0.35rem;
+}
+
+html.theme-light .pod-list-section-label {
+  color: rgba(28, 28, 30, 0.52);
+}
+
+/* Episode List Cards (Mockups 1 & 2) */
+.pod-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.pod-card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 1rem 1.15rem;
+  border-radius: 18px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  cursor: pointer;
+  transition: background 180ms ease, border-color 180ms ease, transform 180ms ease;
+}
+
+.pod-card:hover {
+  background: rgba(255, 255, 255, 0.075);
+  border-color: rgba(255, 255, 255, 0.16);
+}
+
+.pod-card.is-playing {
+  border-color: rgba(10, 132, 255, 0.42);
+  background: rgba(10, 132, 255, 0.06);
+}
+
+.pod-card.is-art-hidden {
+  border-style: dashed;
+  border-color: rgba(251, 191, 36, 0.42);
+  opacity: 0.78;
+}
+
+html.theme-light .pod-card {
+  background: rgba(255, 255, 255, 0.72);
+  border-color: rgba(0, 0, 0, 0.08);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.04);
+}
+
+html.theme-light .pod-card:hover {
+  background: rgba(255, 255, 255, 0.92);
+  border-color: rgba(0, 122, 255, 0.25);
+}
+
+html.theme-light .pod-card.is-playing {
+  border-color: rgba(0, 122, 255, 0.45);
+  background: rgba(0, 122, 255, 0.05);
+}
+
+.pod-card-cover {
+  width: 76px;
+  height: 76px;
+  border-radius: 14px;
+  overflow: hidden;
+  flex-shrink: 0;
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.08), rgba(10, 132, 255, 0.14));
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+html.theme-light .pod-card-cover {
+  border-color: rgba(0, 0, 0, 0.08);
+}
+
+.pod-cover-img,
+.pod-cover-fallback-svg {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.pod-card-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.26rem;
+}
+
+.pod-card-meta-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.pod-card-meta {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 10.5px;
+  letter-spacing: 0.06em;
+  color: rgba(243, 241, 236, 0.52);
+  text-transform: uppercase;
+}
+
+html.theme-light .pod-card-meta {
+  color: rgba(28, 28, 30, 0.50);
+}
+
+.pod-card-title {
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.015em;
+  color: #f5f5f7;
+  margin: 0;
+}
+
+html.theme-light .pod-card-title {
+  color: #1c1c1e;
+}
+
+.pod-card-summary {
+  font-size: 13.5px;
+  line-height: 1.48;
+  color: rgba(243, 241, 236, 0.62);
+  margin: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+html.theme-light .pod-card-summary {
+  color: rgba(28, 28, 30, 0.64);
+}
+
+.pod-card-progress-track {
+  margin-top: 0.45rem;
+  width: 100%;
+  height: 3px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.pod-card-progress-track.hidden {
+  display: none;
+}
+
+html.theme-light .pod-card-progress-track {
+  background: rgba(0, 0, 0, 0.10);
+}
+
+.pod-card-progress-fill {
+  height: 100%;
+  border-radius: 9999px;
+  background: #0a84ff;
+  transition: width 220ms linear;
+}
+
+html.theme-light .pod-card-progress-fill {
+  background: #007aff;
+}
+
+.pod-card-actions {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+}
+
+.pod-card-play-btn {
+  width: 42px;
+  height: 42px;
+  border-radius: 9999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.12);
+  color: #f5f5f7;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 180ms ease, transform 160ms ease, box-shadow 180ms ease, border-color 180ms ease;
+}
+
+.pod-card-play-btn:hover {
+  background: rgba(255, 255, 255, 0.22);
+  transform: scale(1.05);
+}
+
+.pod-card-play-btn.is-playing {
+  background: #0a84ff;
+  border-color: rgba(10, 132, 255, 0.8);
+  color: #ffffff;
+  box-shadow: 0 6px 20px rgba(10, 132, 255, 0.36);
+}
+
+html.theme-light .pod-card-play-btn {
+  background: rgba(0, 0, 0, 0.06);
+  border-color: rgba(0, 0, 0, 0.08);
+  color: #1c1c1e;
+}
+
+html.theme-light .pod-card-play-btn:hover {
+  background: rgba(0, 0, 0, 0.10);
+}
+
+html.theme-light .pod-card-play-btn.is-playing {
+  background: #007aff;
+  border-color: #007aff;
+  color: #ffffff;
+}
+
+.pod-empty-state {
+  min-height: 280px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1rem;
+  text-align: center;
+}
+
+/* ==========================================================================
+   EPISODE DETAIL & TRANSCRIPT VIEW (MOCKUPS 3 & 4)
+   ========================================================================== */
+.pod-detail-shell {
+  gap: 1.25rem;
+  padding-bottom: 2.5rem;
+}
+
+.pod-detail-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding-right: 44px;
+  min-height: 32px;
+}
+
+.pod-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.25rem 0.5rem 0.25rem 0;
+  font-size: 14px;
+  font-weight: 500;
+  color: rgba(243, 241, 236, 0.72);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  transition: color 150ms ease;
+}
+
+.pod-back-btn:hover {
+  color: #0a84ff;
+}
+
+html.theme-light .pod-back-btn {
+  color: rgba(28, 28, 30, 0.68);
+}
+
+html.theme-light .pod-back-btn:hover {
+  color: #007aff;
+}
+
+.pod-nowplaying-label {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #f5f5f7;
+}
+
+html.theme-light .pod-nowplaying-label {
+  color: #1c1c1e;
+}
+
+.pod-chapter-wrap,
+.pod-more-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.pod-nowplaying-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.28rem 0.65rem;
+  border-radius: 9999px;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #f5f5f7;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  transition: background 150ms ease;
+}
+
+.pod-nowplaying-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+html.theme-light .pod-nowplaying-btn {
+  color: #1c1c1e;
+}
+
+html.theme-light .pod-nowplaying-btn:hover {
+  background: rgba(0, 0, 0, 0.05);
+}
+
+.pod-chapter-popover,
+.pod-more-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  z-index: 60;
+  display: none;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 220px;
+  max-width: 300px;
+  padding: 6px;
+  border-radius: 14px;
+  background: rgba(24, 28, 36, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
+}
+
+.pod-chapter-popover {
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.pod-more-popover {
+  right: 0;
+  min-width: 148px;
+}
+
+.pod-chapter-popover.is-open,
+.pod-more-popover.is-open {
+  display: flex;
+}
+
+html.theme-light .pod-chapter-popover,
+html.theme-light .pod-more-popover {
+  background: rgba(255, 255, 255, 0.96);
+  border-color: rgba(0, 0, 0, 0.10);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.12);
+}
+
+.pod-chapter-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.48rem 0.7rem;
+  border-radius: 9px;
+  font-size: 12.5px;
+  color: #f3f1ec;
+  background: transparent;
+  border: none;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pod-chapter-item:hover {
+  background: rgba(255, 255, 255, 0.10);
+}
+
+.pod-chapter-item-ts {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 10.5px;
+  color: rgba(243, 241, 236, 0.52);
+  flex-shrink: 0;
+}
+
+html.theme-light .pod-chapter-item {
+  color: #1c1c1e;
+}
+
+html.theme-light .pod-chapter-item:hover {
+  background: rgba(0, 0, 0, 0.06);
+}
+
+html.theme-light .pod-chapter-item-ts {
+  color: rgba(28, 28, 30, 0.50);
+}
+
+.pod-topbar-spacer {
+  width: 32px;
+  flex-shrink: 0;
+}
+
+/* Player Card with Subtle Cover-Color Ambient Glow */
+.pod-player-card {
+  position: relative;
+  border-radius: 18px;
+  padding: 1.15rem 1.25rem 1rem;
+  background:
+    radial-gradient(ellipse 68% 95% at 14% 35%, rgba(var(--pod-cover-rgb, 10, 132, 255), 0.18), transparent 68%),
+    radial-gradient(ellipse 55% 80% at 88% 85%, rgba(var(--pod-cover-rgb, 10, 132, 255), 0.10), transparent 72%),
+    rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  display: flex;
+  flex-direction: column;
+  gap: 0.95rem;
+}
+
+html.theme-light .pod-player-card {
+  background:
+    radial-gradient(ellipse 68% 95% at 14% 35%, rgba(var(--pod-cover-rgb, 0, 122, 255), 0.12), transparent 68%),
+    rgba(255, 255, 255, 0.80);
+  border-color: rgba(0, 0, 0, 0.08);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.05);
+}
+
+.pod-player-top {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 1rem;
+}
+
+.pod-player-cover {
+  width: 64px;
+  height: 64px;
+  border-radius: 14px;
+  overflow: hidden;
+  background: rgba(15, 23, 42, 0.6);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.pod-player-meta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.18rem;
+}
+
+.pod-player-kicker-row {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.pod-player-ep-badge {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: rgba(243, 241, 236, 0.56);
+}
+
+html.theme-light .pod-player-ep-badge {
+  color: rgba(28, 28, 30, 0.54);
+}
+
+.pod-player-title {
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 16.5px;
+  font-weight: 600;
+  line-height: 1.28;
+  letter-spacing: -0.015em;
+  color: #f5f5f7;
+  margin: 0;
+}
+
+html.theme-light .pod-player-title {
+  color: #1c1c1e;
+}
+
+.pod-player-sub,
+.pod-player-sub2 {
+  font-size: 12.5px;
+  line-height: 1.35;
+  color: rgba(243, 241, 236, 0.58);
+  margin: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pod-player-sub2 {
+  font-size: 11.5px;
+  color: rgba(243, 241, 236, 0.44);
+}
+
+html.theme-light .pod-player-sub {
+  color: rgba(28, 28, 30, 0.62);
+}
+
+html.theme-light .pod-player-sub2 {
+  color: rgba(28, 28, 30, 0.46);
+}
+
+.pod-player-controls {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  flex-shrink: 0;
+}
+
+.pod-skip-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 9999px;
+  border: none;
+  background: transparent;
+  color: rgba(243, 241, 236, 0.84);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 5px;
+  cursor: pointer;
+  transition: color 150ms ease, background 150ms ease, transform 140ms ease;
+}
+
+.pod-skip-btn svg {
+  width: 22px;
+  height: 22px;
+}
+
+.pod-skip-btn:hover {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.10);
+}
+
+html.theme-light .pod-skip-btn {
+  color: rgba(28, 28, 30, 0.80);
+}
+
+html.theme-light .pod-skip-btn:hover {
+  color: #1c1c1e;
+  background: rgba(0, 0, 0, 0.06);
+}
+
+.pod-main-play-btn {
+  width: 48px;
+  height: 48px;
+  border-radius: 9999px;
+  border: none;
+  background: #0a84ff;
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  box-shadow: 0 8px 24px rgba(10, 132, 255, 0.38);
+  transition: background 160ms ease, transform 140ms ease, box-shadow 160ms ease;
+}
+
+.pod-main-play-btn:hover {
+  background: #2390ff;
+  transform: scale(1.04);
+}
+
+.pod-main-play-btn svg {
+  width: 18px;
+  height: 18px;
+}
+
+html.theme-light .pod-main-play-btn {
+  background: #007aff;
+  box-shadow: 0 6px 18px rgba(0, 122, 255, 0.28);
+}
+
+.pod-rate-btn {
+  min-width: 46px;
+  padding: 0.32rem 0.62rem;
+  border-radius: 9999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.08);
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: #5ac8fa;
+  cursor: pointer;
+  transition: background 150ms ease, border-color 150ms ease;
+}
+
+.pod-rate-btn:hover {
+  background: rgba(10, 132, 255, 0.18);
+  border-color: rgba(10, 132, 255, 0.45);
+}
+
+html.theme-light .pod-rate-btn {
+  background: rgba(0, 122, 255, 0.09);
+  border-color: rgba(0, 122, 255, 0.22);
+  color: #007aff;
+}
+
+/* Interactive Scrubber */
+.pod-scrubber-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.pod-scrubber {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 4px;
+  border-radius: 9999px;
+  background: linear-gradient(
+    to right,
+    #0a84ff 0%,
+    #0a84ff var(--pod-pct, 0%),
+    rgba(255, 255, 255, 0.16) var(--pod-pct, 0%),
+    rgba(255, 255, 255, 0.16) 100%
+  );
+  outline: none;
+  cursor: pointer;
+  transition: height 140ms ease;
+}
+
+.pod-scrubber:hover {
+  height: 6px;
+}
+
+html.theme-light .pod-scrubber {
+  background: linear-gradient(
+    to right,
+    #007aff 0%,
+    #007aff var(--pod-pct, 0%),
+    rgba(0, 0, 0, 0.12) var(--pod-pct, 0%),
+    rgba(0, 0, 0, 0.12) 100%
+  );
+}
+
+.pod-scrubber::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 9999px;
+  background: #0a84ff;
+  border: 2px solid #ffffff;
+  box-shadow: 0 0 10px rgba(10, 132, 255, 0.65);
+  cursor: pointer;
+}
+
+.pod-scrubber::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border-radius: 9999px;
+  background: #0a84ff;
+  border: 2px solid #ffffff;
+  box-shadow: 0 0 10px rgba(10, 132, 255, 0.65);
+  cursor: pointer;
+}
+
+.pod-time-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.pod-time-elapsed {
+  color: #0a84ff;
+}
+
+html.theme-light .pod-time-elapsed {
+  color: #007aff;
+}
+
+.pod-time-remaining {
+  color: rgba(243, 241, 236, 0.48);
+}
+
+html.theme-light .pod-time-remaining {
+  color: rgba(28, 28, 30, 0.48);
+}
+
+/* Transcript Section (Mockups 3 & 4 — Signature 3px Apple Blue Left Bar) */
+.pod-transcript-section,
+.pod-links-section {
+  max-width: 660px;
+  width: 100%;
+  margin: 0.45rem auto 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.pod-transcript-kicker {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #0a84ff;
+}
+
+html.theme-light .pod-transcript-kicker {
+  color: #007aff;
+}
+
+.pod-shownotes-body {
+  font-size: 15.5px;
+  line-height: 1.72;
+  color: rgba(243, 241, 236, 0.82);
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+html.theme-light .pod-shownotes-body {
+  color: rgba(28, 28, 30, 0.84);
+}
+
+.pod-transcript-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.pod-chapter-eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  color: rgba(243, 241, 236, 0.78);
+  padding: 1rem 0 0.35rem 56px;
+}
+
+.pod-chapter-eyebrow:first-child {
+  padding-top: 0.15rem;
+}
+
+.pod-chapter-eyebrow-ts {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 11px;
+  font-weight: 400;
+  color: rgba(243, 241, 236, 0.44);
+  font-variant-numeric: tabular-nums;
+}
+
+html.theme-light .pod-chapter-eyebrow {
+  color: rgba(28, 28, 30, 0.76);
+}
+
+html.theme-light .pod-chapter-eyebrow-ts {
+  color: rgba(28, 28, 30, 0.42);
+}
+
+.pod-para-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: 52px minmax(0, 1fr);
+  gap: 0.6rem;
+  padding: 0.68rem 0.65rem 0.68rem 0.85rem;
+  border-radius: 10px;
+  opacity: 0.56;
+  transition: opacity 220ms ease, background 180ms ease;
+}
+
+.pod-para-row.is-clickable {
+  cursor: pointer;
+}
+
+.pod-para-row.is-clickable:hover {
+  opacity: 0.86;
+  background: rgba(255, 255, 255, 0.035);
+}
+
+html.theme-light .pod-para-row.is-clickable:hover {
+  background: rgba(0, 0, 0, 0.03);
+}
+
+.pod-para-row.is-active {
+  opacity: 1;
+}
+
+.pod-para-row.is-active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0.62rem;
+  bottom: 0.62rem;
+  width: 3px;
+  border-radius: 9999px;
+  background: #0a84ff;
+  box-shadow: 0 0 12px rgba(10, 132, 255, 0.55);
+}
+
+html.theme-light .pod-para-row.is-active::before {
+  background: #007aff;
+  box-shadow: none;
+}
+
+.pod-para-ts {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 11px;
+  line-height: 1.95;
+  font-variant-numeric: tabular-nums;
+  color: rgba(243, 241, 236, 0.48);
+  user-select: none;
+}
+
+.pod-para-row.is-active .pod-para-ts {
+  color: #5ac8fa;
+}
+
+html.theme-light .pod-para-ts {
+  color: rgba(28, 28, 30, 0.46);
+}
+
+html.theme-light .pod-para-row.is-active .pod-para-ts {
+  color: #007aff;
+}
+
+.pod-para-body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.22rem;
+}
+
+.pod-para-speaker {
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: rgba(243, 241, 236, 0.88);
+}
+
+html.theme-light .pod-para-speaker {
+  color: rgba(28, 28, 30, 0.85);
+}
+
+.pod-para-text {
+  font-size: 15.8px;
+  line-height: 1.68;
+  color: #f5f5f7;
+  margin: 0;
+}
+
+html.theme-light .pod-para-text {
+  color: #1c1c1e;
+}
+
+/* Floating Back to Current Pill (Mockups 3 & 4) */
+.pod-back-current-pill {
+  position: fixed;
+  right: max(1.25rem, calc((100vw - 820px) / 2 + 1.25rem));
+  bottom: 1.5rem;
+  z-index: 45;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.55rem 0.98rem;
+  border-radius: 9999px;
+  background: rgba(34, 38, 46, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #64b5ff;
+  font-size: 12.5px;
+  font-weight: 500;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.44);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  cursor: pointer;
+  opacity: 0;
+  transform: translateY(12px);
+  pointer-events: none;
+  transition: opacity 200ms ease, transform 220ms cubic-bezier(0.22, 1, 0.36, 1), background 160ms ease;
+}
+
+.pod-back-current-pill.is-visible {
+  opacity: 1;
+  transform: translateY(0);
+  pointer-events: auto;
+}
+
+.pod-back-current-pill:hover {
+  background: rgba(44, 50, 62, 0.94);
+}
+
+html.theme-light .pod-back-current-pill {
+  background: rgba(255, 255, 255, 0.90);
+  border-color: rgba(0, 0, 0, 0.10);
+  color: #007aff;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.12);
+}
+
+.pod-mini-wave {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 12px;
+}
+
+.pod-mini-wave span {
+  width: 2px;
+  border-radius: 9999px;
+  background: currentColor;
+  animation: artEqPulse 0.95s ease-in-out infinite;
+}
+
+.pod-mini-wave span:nth-child(1) { height: 6px; animation-delay: 0s; }
+.pod-mini-wave span:nth-child(2) { height: 11px; animation-delay: 0.2s; }
+.pod-mini-wave span:nth-child(3) { height: 7px; animation-delay: 0.4s; }
+
+/* Referenced Notes & Backlinked Moments Chips */
+.pod-note-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.pod-ref-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  max-width: 100%;
+  padding: 0.42rem 0.8rem;
+  border-radius: 9999px;
+  font-size: 12.5px;
+  color: rgba(243, 241, 236, 0.86);
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  cursor: pointer;
+  transition: background 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+
+.pod-ref-chip:hover {
+  background: rgba(10, 132, 255, 0.14);
+  border-color: rgba(10, 132, 255, 0.42);
+  color: #ffffff;
+}
+
+.pod-ref-zettel {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 10.5px;
+  color: #5ac8fa;
+}
+
+html.theme-light .pod-ref-chip {
+  background: rgba(255, 255, 255, 0.82);
+  border-color: rgba(0, 0, 0, 0.10);
+  color: #1c1c1e;
+}
+
+html.theme-light .pod-ref-chip:hover {
+  border-color: rgba(0, 122, 255, 0.45);
+  color: #007aff;
+}
+
+/* Admin Editor Sheet */
+.pod-editor-sheet {
+  border-radius: 18px;
+  padding: 1rem 1.15rem;
+  background: rgba(22, 26, 33, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  display: flex;
+  flex-direction: column;
+  gap: 0.72rem;
+}
+
+html.theme-light .pod-editor-sheet {
+  background: rgba(255, 255, 255, 0.86);
+  border-color: rgba(0, 0, 0, 0.10);
+}
+
+.pod-editor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.pod-editor-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: #f5f5f7;
+  margin: 0;
+}
+
+html.theme-light .pod-editor-title {
+  color: #1c1c1e;
+}
+
+.pod-form-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+
+.pod-form-label {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 10.5px;
+  color: rgba(243, 241, 236, 0.54);
+}
+
+html.theme-light .pod-form-label {
+  color: rgba(28, 28, 30, 0.56);
+}
+
+.pod-transcript-textarea {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.pod-hidden-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.34rem 0.7rem;
+  border-radius: 9999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  font-size: 11.5px;
+  color: #fcd34d;
+  cursor: pointer;
+}
+
+.pod-form-status {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 11.5px;
+  margin: 0;
+  color: #5ac8fa;
+}
+
+.pod-form-status.is-err { color: #ff6961; }
+.pod-form-status.is-ok { color: #34d399; }
+
+.pod-note-picker-box {
+  max-height: 170px;
+  overflow-y: auto;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(0, 0, 0, 0.32);
+  padding: 0.35rem;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pod-note-picker-row {
+  width: 100%;
+  text-align: left;
+  padding: 0.4rem 0.65rem;
+  border-radius: 8px;
+  font-size: 12.5px;
+  color: rgba(243, 241, 236, 0.80);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+}
+
+.pod-note-picker-row:hover { background: rgba(255, 255, 255, 0.08); }
+.pod-note-picker-row.is-selected { color: #5ac8fa; background: rgba(10, 132, 255, 0.15); }
+
+.pod-linked-note-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.25rem 0.6rem;
+  border-radius: 9999px;
+  font-size: 11.5px;
+  color: #5ac8fa;
+  background: rgba(10, 132, 255, 0.14);
+  border: 1px solid rgba(10, 132, 255, 0.35);
+}
+
+.pod-chip-x {
+  background: none;
+  border: none;
+  color: inherit;
+  opacity: 0.7;
+  cursor: pointer;
+  padding: 0;
+}
+
+/* Shared Floating Capsule Squircle Style in Podcast Mode */
+#top-vinyl-dock.is-podcast-mode #top-fly-target,
+#top-vinyl-dock.is-podcast-mode #top-fly-target-mini {
+  border-radius: 8px;
+  background: none;
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+}
+
+#top-vinyl-dock.is-podcast-mode .js-disc-label {
+  width: 100%;
+  height: 100%;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.20);
+}
+
+/* Embedded Podcast Cards in Moments & Notes */
+.moment-podcast-card,
+.ws-podcast-card {
+  display: flex;
+  align-items: center;
+  gap: 0.85rem;
+  max-width: 520px;
+  padding: 0.72rem 0.9rem;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  transition: border-color 180ms ease, background 180ms ease;
+}
+
+.ws-podcast-card {
+  margin: 1rem 0;
+  max-width: 560px;
+}
+
+.moment-podcast-card.is-playing,
+.ws-podcast-card.is-playing {
+  border-color: rgba(10, 132, 255, 0.48);
+  background: rgba(10, 132, 255, 0.08);
+}
+
+html.theme-light .moment-podcast-card,
+html.theme-light .ws-podcast-card {
+  background: rgba(255, 255, 255, 0.82);
+  border-color: rgba(0, 0, 0, 0.09);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.04);
+}
+
+.moment-podcast-cover,
+.ws-podcast-cover {
+  width: 50px;
+  height: 50px;
+  border-radius: 11px;
+  overflow: hidden;
+  flex-shrink: 0;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: linear-gradient(145deg, rgba(10, 132, 255, 0.25), rgba(15, 23, 42, 0.85));
+  padding: 0;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.moment-podcast-cover-fallback,
+.ws-podcast-cover-fallback {
+  font-size: 20px;
+}
+
+.moment-podcast-body,
+.ws-podcast-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.16rem;
+}
+
+.moment-podcast-kicker-row {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.moment-podcast-kicker,
+.ws-podcast-kicker {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  color: #5ac8fa;
+  text-transform: uppercase;
+}
+
+html.theme-light .moment-podcast-kicker,
+html.theme-light .ws-podcast-kicker {
+  color: #007aff;
+}
+
+.moment-podcast-title,
+.ws-podcast-title {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: #f5f5f7;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+html.theme-light .moment-podcast-title,
+html.theme-light .ws-podcast-title {
+  color: #1c1c1e;
+}
+
+.moment-podcast-sub {
+  font-size: 12px;
+  color: rgba(243, 241, 236, 0.56);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+html.theme-light .moment-podcast-sub {
+  color: rgba(28, 28, 30, 0.58);
+}
+
+.moment-podcast-actions,
+.ws-podcast-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-shrink: 0;
+}
+
+.moment-podcast-play-btn,
+.ws-podcast-play-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 9999px;
+  border: 1px solid rgba(10, 132, 255, 0.45);
+  background: rgba(10, 132, 255, 0.16);
+  color: #64b5ff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background 150ms ease, transform 140ms ease;
+}
+
+.moment-podcast-play-btn.is-playing,
+.ws-podcast-play-btn.is-playing {
+  background: #0a84ff;
+  color: #ffffff;
+}
+
+.moment-podcast-transcript-btn,
+.ws-podcast-transcript-btn {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 10.5px;
+  color: rgba(243, 241, 236, 0.62);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  padding: 0.2rem 0.3rem;
+  white-space: nowrap;
+}
+
+.moment-podcast-transcript-btn:hover,
+.ws-podcast-transcript-btn:hover {
+  color: #0a84ff;
+}
+
+html.theme-light .moment-podcast-transcript-btn,
+html.theme-light .ws-podcast-transcript-btn {
+  color: rgba(28, 28, 30, 0.60);
+}
+
+.moment-podcast-empty,
+.ws-podcast-empty {
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 11.5px;
+  color: rgba(243, 241, 236, 0.52);
+}
+
+/* Moment Audio Picker Music | Podcast Mini Toggle */
+.moment-audio-kind-seg {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 9999px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  flex-shrink: 0;
+}
+
+.moment-audio-kind-btn {
+  padding: 0.2rem 0.62rem;
+  border-radius: 9999px;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 10px;
+  color: rgba(243, 241, 236, 0.60);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+}
+
+.moment-audio-kind-btn.is-active {
+  background: #0a84ff;
+  color: #ffffff;
+}
+
+/* Responsive Mobile Refinements (< 640px, Mockup 3) */
+@media (max-width: 639px) {
+  .pod-card {
+    padding: 0.85rem;
+    gap: 0.78rem;
+  }
+
+  .pod-card-cover {
+    width: 64px;
+    height: 64px;
+    border-radius: 12px;
+  }
+
+  .pod-card-title {
+    font-size: 15.5px;
+  }
+
+  .pod-card-play-btn {
+    width: 38px;
+    height: 38px;
+  }
+
+  .pod-player-top {
+    grid-template-columns: 64px minmax(0, 1fr);
+    grid-template-areas:
+      "meta meta"
+      "cover controls";
+    gap: 0.75rem 0.9rem;
+  }
+
+  .pod-player-meta {
+    grid-area: meta;
+  }
+
+  .pod-player-cover {
+    grid-area: cover;
+  }
+
+  .pod-player-controls {
+    grid-area: controls;
+    justify-content: flex-start;
+  }
+
+  .pod-chapter-eyebrow {
+    padding-left: 44px;
+  }
+
+  .pod-para-row {
+    grid-template-columns: 44px minmax(0, 1fr);
+    gap: 0.45rem;
+    padding: 0.6rem 0.4rem 0.6rem 0.72rem;
+  }
+
+  .pod-para-text {
+    font-size: 15px;
+  }
+
+  .pod-form-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .pod-back-current-pill {
+    right: 1rem;
+    bottom: 1.25rem;
+  }
+
+  .moment-podcast-transcript-btn,
+  .ws-podcast-transcript-btn {
+    display: none;
+  }
+}

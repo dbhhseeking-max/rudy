@@ -63,9 +63,10 @@ function ensureSupabaseClient() {
   return supabaseClient;
 }
 
-const SITE_ASSET_VERSION = '20261226-4';
+const SITE_ASSET_VERSION = '20261231-1';
 let wsNeedsAdminVaultRefresh = false;
 let artNeedsAdminCatalogRefresh = false;
+let podcastNeedsAdminCatalogRefresh = false;
 let mentorsNeedsAdminRefresh = false;
 
 function wrapWheelIndex(idx, total) {
@@ -151,8 +152,19 @@ function loadFeatureModule(name) {
 }
 
 async function ensureBookModulesLoaded(bookId) {
-  if (bookId === 'work' || bookId === 'art' || bookId === 'mentors') {
+  if (bookId === 'art' || bookId === 'mentors') {
     await loadFeatureModule(bookId);
+    return;
+  }
+  if (bookId === 'work') {
+    await loadFeatureModule('work');
+    loadFeatureModule('art')
+      .then(() => {
+        if (typeof hasFetchedPodcastCatalog !== 'undefined' && !hasFetchedPodcastCatalog && typeof fetchArtPodcastCatalog === 'function') {
+          fetchArtPodcastCatalog();
+        }
+      })
+      .catch(() => {});
     return;
   }
   if (bookId === 'moment') {
@@ -164,6 +176,9 @@ async function ensureBookModulesLoaded(bookId) {
         }
         if (typeof hasFetchedArtCatalog !== 'undefined' && !hasFetchedArtCatalog && typeof fetchArtVinylCatalog === 'function') {
           fetchArtVinylCatalog();
+        }
+        if (typeof hasFetchedPodcastCatalog !== 'undefined' && !hasFetchedPodcastCatalog && typeof fetchArtPodcastCatalog === 'function') {
+          fetchArtPodcastCatalog();
         }
         if (typeof hasFetchedMentorsList !== 'undefined' && !hasFetchedMentorsList && typeof fetchMentorsList === 'function') {
           fetchMentorsList();
@@ -280,6 +295,10 @@ function extractR2KeyFromMediaUrl(url) {
       !key ||
       /\.json$/i.test(key) ||
       key === 'art-music-catalog.json' ||
+      key === 'art-podcast-catalog.json' ||
+      key === 'art-podcast-catalog.prev.json' ||
+      key === 'art-podcast-catalog.prev2.json' ||
+      key === 'art-podcast-catalog.prev3.json' ||
       key === 'work-notes-vault.json' ||
       key === 'work-notes-vault.prev.json' ||
       key === 'site-config.json' ||
@@ -1186,6 +1205,7 @@ async function handleAuthorLoginSubmit(event) {
       isAuthorAuthenticated = true;
       wsNeedsAdminVaultRefresh = true;
       artNeedsAdminCatalogRefresh = true;
+      podcastNeedsAdminCatalogRefresh = true;
       mentorsNeedsAdminRefresh = true;
       if (typeof syncButterflyBubbleUi === 'function') syncButterflyBubbleUi();
       if (typeof syncNoteLockStateUi === 'function') syncNoteLockStateUi();
@@ -1198,6 +1218,7 @@ async function handleAuthorLoginSubmit(event) {
       if (typeof fetchMentorsList === 'function') fetchMentorsList(true);
       if (typeof wsFetchVaultFromR2 === 'function') wsFetchVaultFromR2(true);
       if (typeof fetchArtVinylCatalog === 'function') fetchArtVinylCatalog(true);
+      if (typeof fetchArtPodcastCatalog === 'function') fetchArtPodcastCatalog(true);
       await switchChapterDirectly('moment');
     }
   } catch (err) {
@@ -1223,6 +1244,7 @@ async function handleAuthorLogout() {
   // Reset admin-only filters and purge cached admin data from browser storage
   if (typeof activeMomentHiddenOnly !== 'undefined') activeMomentHiddenOnly = false;
   if (typeof artHiddenOnly !== 'undefined') artHiddenOnly = false;
+  if (typeof podcastHiddenOnly !== 'undefined') podcastHiddenOnly = false;
   if (typeof zkOpenDrawerId !== 'undefined' && zkOpenDrawerId === '__hidden__') zkOpenDrawerId = '__all__';
   try { localStorage.removeItem(MOMENTS_CACHE_KEY); } catch (_e) {}
   try {
@@ -1234,13 +1256,16 @@ async function handleAuthorLogout() {
   if (typeof wsHasSyncedRealCloudVault !== 'undefined') wsHasSyncedRealCloudVault = false;
   wsNeedsAdminVaultRefresh = false;
   artNeedsAdminCatalogRefresh = false;
+  podcastNeedsAdminCatalogRefresh = false;
   mentorsNeedsAdminRefresh = false;
   if (typeof artHasSyncedAdminCatalog !== 'undefined') artHasSyncedAdminCatalog = false;
+  if (typeof artHasSyncedAdminPodcasts !== 'undefined') artHasSyncedAdminPodcasts = false;
   if (typeof mentorsHasSyncedAdminList !== 'undefined') mentorsHasSyncedAdminList = false;
   if (typeof fetchProfileHeatmapMomentsIndex === 'function') fetchProfileHeatmapMomentsIndex(true);
   if (typeof fetchLiveMoments === 'function') await fetchLiveMoments();
   if (typeof wsFetchVaultFromR2 === 'function') await wsFetchVaultFromR2(true);
   if (typeof fetchArtVinylCatalog === 'function') await fetchArtVinylCatalog(true);
+  if (typeof fetchArtPodcastCatalog === 'function') await fetchArtPodcastCatalog(true);
   if (typeof fetchMomentComments === 'function') await fetchMomentComments();
   if (currentView === 'chapter' && activeBookId) {
     renderChapterContent(activeBookId);
@@ -1263,6 +1288,7 @@ async function initSupabaseSession() {
     if (isAuthorAuthenticated) {
       wsNeedsAdminVaultRefresh = true;
       artNeedsAdminCatalogRefresh = true;
+      podcastNeedsAdminCatalogRefresh = true;
       mentorsNeedsAdminRefresh = true;
     }
     if (typeof syncButterflyBubbleUi === 'function') syncButterflyBubbleUi();
@@ -1274,6 +1300,7 @@ async function initSupabaseSession() {
       if (typeof fetchMentorsList === 'function') fetchMentorsList(true);
       if (typeof wsFetchVaultFromR2 === 'function') wsFetchVaultFromR2(true);
       if (typeof fetchArtVinylCatalog === 'function') fetchArtVinylCatalog(true);
+      if (typeof fetchArtPodcastCatalog === 'function') fetchArtPodcastCatalog(true);
       if (currentView === 'chapter' && activeBookId) {
         renderChapterContent(activeBookId);
       }
@@ -1287,17 +1314,21 @@ async function initSupabaseSession() {
         if (typeof syncNoteLockStateUi === 'function') syncNoteLockStateUi();
         if (!isAuthorAuthenticated && typeof handleMentorsAuthLogout === 'function') {
           artNeedsAdminCatalogRefresh = false;
+          podcastNeedsAdminCatalogRefresh = false;
           mentorsNeedsAdminRefresh = false;
           if (typeof artHasSyncedAdminCatalog !== 'undefined') artHasSyncedAdminCatalog = false;
+          if (typeof artHasSyncedAdminPodcasts !== 'undefined') artHasSyncedAdminPodcasts = false;
           if (typeof mentorsHasSyncedAdminList !== 'undefined') mentorsHasSyncedAdminList = false;
           handleMentorsAuthLogout();
         } else if (isAuthorAuthenticated) {
           wsNeedsAdminVaultRefresh = true;
           artNeedsAdminCatalogRefresh = true;
+          podcastNeedsAdminCatalogRefresh = true;
           mentorsNeedsAdminRefresh = true;
           if (typeof fetchMentorsList === 'function') fetchMentorsList(true);
           if (typeof wsFetchVaultFromR2 === 'function') wsFetchVaultFromR2(true);
           if (typeof fetchArtVinylCatalog === 'function') fetchArtVinylCatalog(true);
+          if (typeof fetchArtPodcastCatalog === 'function') fetchArtPodcastCatalog(true);
         }
         if (typeof fetchMomentComments === 'function') await fetchMomentComments();
         if (currentView === 'chapter' && activeBookId) {

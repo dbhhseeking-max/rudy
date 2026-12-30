@@ -2470,7 +2470,7 @@ async function zkJumpToMomentDetail(momentId) {
 function zkExtractPlainExcerpt(mdText, maxLen = 145) {
   const cleaned = String(mdText || '')
     .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/@\[(?:web|iframe|embed|video|audio|image)[^\]]*\]\([^)]*\)/gi, ' ')
+    .replace(/@\[(?:web|iframe|embed|video|audio|image|podcast)[^\]]*\]\([^)]*\)/gi, ' ')
     .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
     .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
     .replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_m, a, b) => b || a)
@@ -4692,7 +4692,39 @@ function wsBuildEditorPaneHtml(vault, activeNote, canEdit) {
     web:   { label: 'WEBPAGE URL', urlPh: 'https://example.com', capPh: 'Frame height in px (optional, default 460)' }
   };
 
-  const inlineEmbedBarHtml = (canEdit && !isPreview && wsEmbedInsertType && embedMeta[wsEmbedInsertType])
+  const inlineEmbedBarHtml = (canEdit && !isPreview && wsEmbedInsertType === 'podcast')
+    ? (() => {
+        const eps = (typeof artPodcastEpisodes !== 'undefined' && Array.isArray(artPodcastEpisodes)) ? artPodcastEpisodes : [];
+        return `
+          <div class="mx-6 sm:mx-10 mb-3 p-2.5 rounded-xl border border-[#0a84ff]/35 bg-[#111318] flex flex-wrap items-center gap-2">
+            <span class="font-mono-code text-[10px] tracking-wider uppercase text-[#0a84ff] shrink-0">PODCAST</span>
+            <select id="ws-embed-podcast-select" class="flex-1 min-w-[160px] rounded-lg bg-black/50 border border-white/15 px-2.5 py-1.5 text-xs text-[#f3f1ec] focus:outline-none focus:border-[#0a84ff]">
+              ${eps.length === 0
+                ? `<option value="">${(typeof hasFetchedPodcastCatalog !== 'undefined' && hasFetchedPodcastCatalog) ? 'No episodes yet' : 'Loading episodes...'}</option>`
+                : eps.map(ep => `<option value="${wsEscapeAttr(ep.id)}">${escapeHtmlSafely(`${ep.episodeNumber ? ep.episodeNumber + ' · ' : ''}${ep.title || 'Untitled'}${ep.hidden ? ' [Hidden]' : ''}`)}</option>`).join('')
+              }
+            </select>
+            <input
+              id="ws-embed-podcast-ts"
+              type="text"
+              placeholder="Start at (e.g. 04:12)"
+              onkeydown="if (event.key === 'Enter') { event.preventDefault(); wsConfirmInsertEmbed(); }"
+              class="w-36 rounded-lg bg-black/50 border border-white/15 px-2.5 py-1.5 text-xs font-mono-code text-[#f3f1ec] placeholder-white/35 focus:outline-none focus:border-[#0a84ff]"
+            />
+            <button
+              type="button"
+              onclick="wsConfirmInsertEmbed()"
+              class="px-3 py-1.5 rounded-lg bg-[#0a84ff] hover:bg-[#2390ff] text-white font-mono-code text-[10px] font-medium cursor-pointer"
+            >INSERT ↵</button>
+            <button
+              type="button"
+              onclick="wsCancelEmbedInsert()"
+              class="px-2 py-1.5 rounded-lg text-white/45 hover:text-white font-mono-code text-[10px] cursor-pointer"
+            >CANCEL</button>
+          </div>
+        `;
+      })()
+    : (canEdit && !isPreview && wsEmbedInsertType && embedMeta[wsEmbedInsertType])
     ? `
       <div class="mx-6 sm:mx-10 mb-3 p-2.5 rounded-xl border border-[#e4d4a7]/35 bg-[#111318] flex flex-wrap items-center gap-2">
         <span class="font-mono-code text-[10px] tracking-wider uppercase text-[#e4d4a7] shrink-0">${embedMeta[wsEmbedInsertType].label}</span>
@@ -4857,6 +4889,7 @@ function wsBuildEditorPaneHtml(vault, activeNote, canEdit) {
         <button type="button" onclick="wsOpenEmbedInsert('image')" title="Embed External Image" class="px-2 py-0.5 rounded border border-white/12 bg-white/[0.04] hover:border-[#e4d4a7]/45 text-[10px] font-mono-code text-white/65 hover:text-[#e4d4a7] transition cursor-pointer">+ Image</button>
         <button type="button" onclick="wsOpenEmbedInsert('video')" title="Embed External Video" class="px-2 py-0.5 rounded border border-white/12 bg-white/[0.04] hover:border-[#e4d4a7]/45 text-[10px] font-mono-code text-white/65 hover:text-[#e4d4a7] transition cursor-pointer">+ Video</button>
         <button type="button" onclick="wsOpenEmbedInsert('audio')" title="Embed External Audio" class="px-2 py-0.5 rounded border border-white/12 bg-white/[0.04] hover:border-[#e4d4a7]/45 text-[10px] font-mono-code text-white/65 hover:text-[#e4d4a7] transition cursor-pointer">+ Audio</button>
+        <button type="button" onclick="wsOpenEmbedInsert('podcast')" title="Embed Blog Podcast Episode" class="px-2 py-0.5 rounded border border-white/12 bg-white/[0.04] hover:border-[#0a84ff]/55 text-[10px] font-mono-code text-white/65 hover:text-[#0a84ff] transition cursor-pointer">+ Podcast</button>
         <button type="button" onclick="wsOpenEmbedInsert('web')" title="Embed External Webpage" class="px-2 py-0.5 rounded border border-white/12 bg-white/[0.04] hover:border-[#e4d4a7]/45 text-[10px] font-mono-code text-white/65 hover:text-[#e4d4a7] transition cursor-pointer">+ Web</button>
         <span class="inline-flex items-center rounded border border-white/12 overflow-hidden text-[10px] font-mono-code">
           <button type="button" onclick="wsSetMediaStorageTarget('r2')" class="px-1.5 py-0.5 cursor-pointer transition ${wsMediaStorageTarget === 'r2' ? 'bg-[#e4d4a7]/20 text-[#e4d4a7]' : 'text-white/45 hover:text-white'}" title="Upload media to Cloudflare R2">R2</button>
@@ -5301,6 +5334,15 @@ function wsOpenEmbedInsert(type) {
   vault.mode = 'edit';
   wsSaveUiPrefs();
   wsEmbedInsertType = (wsEmbedInsertType === type) ? null : type;
+  if (wsEmbedInsertType === 'podcast' && typeof loadFeatureModule === 'function') {
+    loadFeatureModule('art').then(() => {
+      if (typeof hasFetchedPodcastCatalog !== 'undefined' && !hasFetchedPodcastCatalog && typeof fetchArtPodcastCatalog === 'function') {
+        fetchArtPodcastCatalog().then(() => wsRenderWorkspace());
+      } else {
+        wsRenderWorkspace();
+      }
+    }).catch(() => {});
+  }
   wsRenderWorkspace();
 }
 
@@ -5311,6 +5353,25 @@ function wsCancelEmbedInsert() {
 
 function wsConfirmInsertEmbed() {
   if (!wsCanEditVault() || !wsEmbedInsertType) return;
+  if (wsEmbedInsertType === 'podcast') {
+    const selEl = document.getElementById('ws-embed-podcast-select');
+    const tsEl = document.getElementById('ws-embed-podcast-ts');
+    const epId = selEl ? selEl.value.trim() : '';
+    const tsRaw = tsEl ? tsEl.value.trim() : '';
+    if (!epId) return;
+    let opt = '';
+    if (tsRaw) {
+      const sec = typeof parseTimestampToSeconds === 'function' ? parseTimestampToSeconds(tsRaw) : null;
+      opt = sec !== null && sec > 0 && typeof formatPodcastTimestamp === 'function'
+        ? `|${formatPodcastTimestamp(sec)}`
+        : `|${tsRaw}`;
+    }
+    const snippet = `\n@[podcast${opt}](${epId})\n`;
+    wsEmbedInsertType = null;
+    wsRenderWorkspace();
+    wsInsertAtCursor(snippet);
+    return;
+  }
   const urlEl = document.getElementById('ws-embed-url-input');
   const capEl = document.getElementById('ws-embed-caption-input');
   const url = urlEl ? urlEl.value.trim() : '';
@@ -5680,7 +5741,100 @@ function wsRenderImageEmbedHtml(url, altAndWidth = '') {
  * - ![[https://...]] (Obsidian external media embed)
  * - <iframe src="https://..."></iframe> (safe sanitized iframe)
  */
+function wsRenderPodcastEmbedHtml(epId, optTs = '') {
+  const cleanId = String(epId || '').trim();
+  if (!cleanId) return '';
+  const ep = (typeof artPodcastEpisodes !== 'undefined' && Array.isArray(artPodcastEpisodes))
+    ? artPodcastEpisodes.find(e => e && String(e.id) === cleanId)
+    : null;
+  const safeId = escapeHtmlSafely(cleanId);
+  const safeOpt = escapeHtmlSafely(String(optTs || '').trim());
+  let startSec = null;
+  if (optTs) {
+    if (typeof parseTimestampToSeconds === 'function') {
+      startSec = parseTimestampToSeconds(optTs);
+    } else if (/^\d+$/.test(optTs)) {
+      startSec = Number(optTs);
+    } else {
+      const parts = String(optTs).split(':').map(Number);
+      if (parts.length === 2 && parts.every(Number.isFinite)) startSec = parts[0] * 60 + parts[1];
+      if (parts.length === 3 && parts.every(Number.isFinite)) startSec = parts[0] * 3600 + parts[1] * 60 + parts[2];
+    }
+  }
+  const startLabel = startSec !== null && startSec > 0 && typeof formatPodcastTimestamp === 'function'
+    ? formatPodcastTimestamp(startSec)
+    : String(optTs || '').trim();
+
+  if (!ep) {
+    const stillLoading = typeof hasFetchedPodcastCatalog !== 'undefined' && !hasFetchedPodcastCatalog;
+    if (stillLoading && typeof loadFeatureModule === 'function') {
+      loadFeatureModule('art').then(() => {
+        if (typeof fetchArtPodcastCatalog === 'function') fetchArtPodcastCatalog();
+      }).catch(() => {});
+    }
+    if (!stillLoading && !isAuthorAuthenticated) return '';
+    return `<div class="ws-podcast-card" data-note-podcast-slot="${safeId}" data-note-podcast-ts="${safeOpt}"><span class="ws-podcast-empty">🎙 ${stillLoading ? 'Loading podcast episode...' : 'Podcast episode unavailable.'}</span></div>`;
+  }
+  if (ep.hidden && !isAuthorAuthenticated) return '';
+
+  const isThisPlaying =
+    typeof activeAudioKind !== 'undefined' && activeAudioKind === 'podcast' &&
+    typeof isVinylPlaying !== 'undefined' && Boolean(isVinylPlaying) &&
+    typeof activePodcastId !== 'undefined' && String(activePodcastId) === cleanId;
+  const safeCover = typeof sanitizeSafeMediaUrl === 'function' ? sanitizeSafeMediaUrl(ep.coverUrl) : '';
+  const safeTitle = escapeHtmlSafely(ep.title || 'Untitled Episode');
+  const durStr = ep.durationSec && typeof formatPodcastDurationMin === 'function' ? formatPodcastDurationMin(ep.durationSec) : '';
+  const kicker = startLabel ? `PODCAST · FROM ${startLabel}` : `PODCAST${durStr ? ` · ${durStr}` : ''}`;
+  const startArg = startSec !== null && Number.isFinite(startSec) ? startSec : 'null';
+  const playSvg = isThisPlaying
+    ? `<svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"></rect><rect x="14" y="4" width="4" height="16" rx="1"></rect></svg>`
+    : `<svg class="w-3.5 h-3.5 translate-x-[1px]" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg>`;
+
+  return `
+    <div class="ws-podcast-card ${isThisPlaying ? 'is-playing' : ''}" data-note-podcast-slot="${safeId}" data-note-podcast-ts="${safeOpt}">
+      <button type="button" onclick="playPodcastFromNote('${safeId}', ${startArg})" class="ws-podcast-cover" aria-label="${isThisPlaying ? 'Pause' : 'Play'} ${safeTitle}">
+        ${safeCover ? `<img src="${escapeHtmlSafely(safeCover)}" alt="${safeTitle}" loading="lazy" class="w-full h-full object-cover" />` : `<span class="ws-podcast-cover-fallback">🎙</span>`}
+      </button>
+      <div class="ws-podcast-body">
+        <div class="ws-podcast-kicker">${escapeHtmlSafely(kicker)}${ep.hidden && isAuthorAuthenticated ? ' · 🔒' : ''}</div>
+        <div class="ws-podcast-title">${safeTitle}</div>
+      </div>
+      <div class="ws-podcast-actions">
+        <button type="button" onclick="playPodcastFromNote('${safeId}', ${startArg})" class="ws-podcast-play-btn ${isThisPlaying ? 'is-playing' : ''}" aria-label="${isThisPlaying ? 'Pause' : 'Play'}">${playSvg}</button>
+        <button type="button" onclick="openPodcastFromNote('${safeId}', ${startArg})" class="ws-podcast-transcript-btn">Transcript ↗</button>
+      </div>
+    </div>
+  `;
+}
+
+function refreshNotePodcastSlots() {
+  document.querySelectorAll('[data-note-podcast-slot]').forEach(slot => {
+    const epId = slot.getAttribute('data-note-podcast-slot') || '';
+    const ts = slot.getAttribute('data-note-podcast-ts') || '';
+    if (!epId) return;
+    slot.outerHTML = wsRenderPodcastEmbedHtml(epId, ts);
+  });
+}
+
+async function playPodcastFromNote(epId, startSec = null) {
+  if (!epId) return;
+  if (typeof loadFeatureModule === 'function') await loadFeatureModule('art').catch(() => {});
+  if (typeof selectPodcastEpisode === 'function') selectPodcastEpisode(epId, true, startSec);
+}
+
+async function openPodcastFromNote(epId, startSec = null) {
+  if (!epId) return;
+  if (typeof loadFeatureModule === 'function') await loadFeatureModule('art').catch(() => {});
+  if (typeof openPodcastEpisodeDetail === 'function') openPodcastEpisodeDetail(epId, { startSec });
+}
+
 function wsTryRenderBlockEmbed(trimmedLine) {
+  // 0. Blog Podcast embed: @[podcast](ep-id) or @[podcast|04:12](ep-id)
+  const podMatch = trimmedLine.match(/^@\[podcast(?:\|([^\]]+))?\]\(([^)\s]+)\)$/i);
+  if (podMatch) {
+    return wsRenderPodcastEmbedHtml(podMatch[2].trim(), (podMatch[1] || '').trim());
+  }
+
   // 1. Explicit @[type|opt](url)
   const explicitMatch = trimmedLine.match(/^@\[(web|iframe|embed|video|audio|image)(?:\|([^\]]+))?\]\(([^)\s]+)\)$/i);
   if (explicitMatch) {
@@ -5826,7 +5980,7 @@ function wsComputeReadingStats(mdText) {
     .replace(/```[\s\S]*?```/g, ' ')
     .replace(/`[^`]*`/g, ' ')
     .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .replace(/@\[(?:web|iframe|embed|video|audio|image)[^\]]*\]\([^)]*\)/gi, ' ')
+    .replace(/@\[(?:web|iframe|embed|video|audio|image|podcast)[^\]]*\]\([^)]*\)/gi, ' ')
     .replace(/\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/g, (_m, a, b) => b || a)
     .replace(/[#>*_~=`|-]/g, ' ');
   const cjkMatches = cleaned.match(/[\u4e00-\u9fff\u3400-\u4dbf]/g);
